@@ -1,0 +1,24 @@
+# Production-company plan (16 phases)
+
+Tracks the "video production company in a box" directive. One row per phase. Status: NOT STARTED · IN PROGRESS · DONE (verified) · BLOCKED. Each phase ends in a commit named `phase-N: …`.
+
+Ground rules carried through every phase: the four-case workflow (`docs/PHASE0_BASELINE.md` §4) stays four distinct paths; one canonical timeline; no placeholder presented as real footage; EDIT/EDIT1 untouched (enforced by `isolation.ts` + `isolation.test.ts`).
+
+| # | Phase | Status | Scope decided after inspection |
+|---|---|---|---|
+| 0 | Audit, isolation, baseline | DONE | Git baseline, isolation guard + test, four-case map, capability matrix |
+| 1 | Unified workspace | NOT STARTED | Navigation joining Projects / AI Production / Clients; client context on productions |
+| 2 | Four-case integrity | NOT STARTED | Fix unlabelled-music-as-speech defect (speech/music discriminator in intake); scenario regression tests incl. video + unlabelled music |
+| 3 | Creative intelligence | NOT STARTED | Structured brief; client brand context into concept/script/storyboard prompts |
+| 4 | Media intelligence | NOT STARTED | Speech/music/ambience classification persisted as analysis; reuse in intake and B-roll |
+| 5 | Asset sourcing | NOT STARTED | Provenance view per production (already recorded in `production_assets`); honest provider health |
+| 6 | Editorial intelligence | NOT STARTED | Natural-language revision → validated timeline operations |
+| 7 | Motion graphics | NOT STARTED | Brand-driven caption/title styling (colours, font) from client profile |
+| 8 | Audio post | NOT STARTED | Verify loudness targets per delivery profile |
+| 9 | Captions | NOT STARTED | Verify; multilingual only where providers allow |
+| 10 | Rendering | NOT STARTED | Delivery profiles (Reels 9:16, YouTube 16:9, square ad) with validation |
+| 11 | QC + revisions | NOT STARTED | Frame-sampled vision review of the actual render; revision history/compare |
+| 12 | Client operations | NOT STARTED | Clients + brand profiles (DB, API, UI), feedback memory, templates, review/approve/deliver |
+| 13 | Performance | NOT STARTED | Verify concurrency bounds on 4c/16 GB |
+| 14 | Reliability/security | NOT STARTED | Client-data separation tests, path traversal, recovery |
+| 15 | Acceptance + release | NOT STARTED | All four cases end to end on real media, inspected output, release notes |
