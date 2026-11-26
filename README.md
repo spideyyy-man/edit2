@@ -1,0 +1,48 @@
+# EDIT2
+
+A unified professional video production app: a manual multitrack editor **and** an AI Production mode
+powered by your **local Claude Code** (no API key). Upload footage/audio — or just an idea — then sync,
+cut, caption, add graphics, mix, check and export a real MP4. Every AI/rule decision is inspectable and
+editable. Built as an isolated fork of the proven `EDIT` engine; see **`EDIT2_HANDOFF.md`** for exactly
+what works, what is scaffolded, and what is blocked.
+
+## Run locally (Windows, one click)
+
+**Double-click `START_EDIT2.bat`** — it checks Node/ffmpeg/Claude, does first-run setup, starts the
+server, waits for health, and opens `http://127.0.0.1:8799`. Then `STOP_EDIT2.bat` / `EDIT2_STATUS.bat`.
+
+Requirements: Node 22+, ffmpeg/ffprobe on PATH (or `FFMPEG_PATH`/`FFPROBE_PATH`), and the `claude` CLI
+installed & signed in for AI features (the manual editor works without it).
+
+### Manual / cross-platform
+```bash
+npm install
+npm run build          # builds the web app into apps/web/dist
+npm start              # API + inline worker + built UI on http://127.0.0.1:8799
+# or, for development with hot reload:
+npm run dev            # API on :8799, Vite on :5273 (proxies /api)
+```
+
+With no `DATABASE_URL`, an embedded Postgres (PGlite) is created under `./data`. First start takes ~1 minute while it initialises. Internal package scope is `@cutroom/*`; brand is `BRAND_NAME` (default `EDIT2`).
+
+## Verify
+
+```bash
+npm test               # unit + real-media integration + crash recovery (needs ffmpeg)
+npm run e2e            # Playwright browser journey (uses installed Edge; E2E_CHANNEL=chromium to change)
+npm run test:large     # opt-in 1.1 GB upload test
+npm run typecheck
+```
+
+## Docs
+
+| File | What it covers |
+|---|---|
+| [AGENTS.md](AGENTS.md) | Context for future agent sessions (Claude Code / ChatGPT) |
+| [PROJECT.md](PROJECT.md) | Scope and feature status |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Architecture, data model, decisions |
+| [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) | Phases, status, what's left |
+| [SECURITY.md](SECURITY.md) | Threat model and controls |
+| [TESTING.md](TESTING.md) | Test strategy and latest results |
+| [CHANGELOG.md](CHANGELOG.md) | Changes |
+| [DEPLOYMENT.md](DEPLOYMENT.md) | Environment variables, production setup |

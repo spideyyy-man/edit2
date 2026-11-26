@@ -1,0 +1,53 @@
+@import "tailwindcss";
+
+@theme {
+  --color-canvas: #0c0d0f;
+  --color-panel: #131518;
+  --color-raised: #1a1d21;
+  --color-hover: #22262b;
+  --color-line: #262a30;
+  --color-line-strong: #343a41;
+  --color-fg: #e9e7e4;
+  --color-dim: #9aa0a6;
+  --color-faint: #6b7178;
+  --color-accent: #f2b33d;
+  --color-accent-fg: #1a1406;
+  --color-ok: #52c48c;
+  --color-warn: #e9a23b;
+  --color-bad: #ee6060;
+  --color-info: #6aa7f0;
+  /* track colours: distinct but desaturated so the playhead and selection stay dominant */
+  --color-t-video: #3c5a86;
+  --color-t-broll: #4b6e5b;
+  --color-t-graphics: #7a5a8c;
+  --color-t-caption: #6d6a4a;
+  --color-t-dialogue: #2f6f73;
+  --color-t-music: #6e4f3a;
+  --color-t-sfx: #5c5f73;
+  --font-sans: "Inter", ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --radius-sm: 3px;
+  --radius-md: 5px;
+}
+
+/* Base rules live in the base layer so Tailwind utilities (layered) can override them. */
+@layer base {
+  html, body, #root { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--color-canvas);
+    color: var(--color-fg);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+  :focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
+  ::selection { background: color-mix(in srgb, var(--color-accent) 35%, transparent); }
+  * { scrollbar-width: thin; scrollbar-color: var(--color-line-strong) transparent; }
+  input, select, textarea, button { font: inherit; color: inherit; }
+}
+@layer utilities {
+  .tc { font-family: var(--font-mono); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }

@@ -1,0 +1,30 @@
+{
+  "name": "edit2",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n server,web -c blue,magenta \"npm run dev -w @cutroom/server\" \"npm run dev -w @cutroom/web\"",
+    "build": "npm run build -w @cutroom/web",
+    "start": "npm run start -w @cutroom/server",
+    "test": "vitest run",
+    "test:shard1": "vitest run --shard=1/3",
+    "test:shard2": "vitest run --shard=2/3",
+    "test:shard3": "vitest run --shard=3/3",
+    "typecheck": "tsc -p packages/shared && tsc -p apps/server && tsc -p apps/web",
+    "e2e": "npm run build && playwright test",
+    "test:large": "vitest run apps/server/test/large-upload.test.ts",
+    "test:claude": "vitest run apps/server/test/claude-integration.test.ts"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.49.0",
+    "@types/node": "^22.10.0",
+    "concurrently": "^9.1.0",
+    "typescript": "^5.7.0",
+    "vitest": "^2.1.0"
+  }
+}
