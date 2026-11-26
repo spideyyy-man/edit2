@@ -1,0 +1,214 @@
+import { useEffect, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { CheckCircle2, KeyRound, ShieldCheck, XCircle } from 'lucide-react';
+import { api, type ProviderStatus } from '../api';
+import { useMe } from '../App';
+import { toast } from '../store';
+import { Badge, Button, cx, ErrorNote, Field, Input, Panel, Select, Spinner } from '../ui';
+import { TopBar } from './Dashboard';
+
+type Source = 'app' | 'environment' | 'default';
+interface SettingsView {
+  settings: Record<'brandName' | 'maxUploadMb' | 'maxFilesPerUpload' | 'maxAssetsPerProject' | 'anthropicModel' | 'whisperPython' | 'whisperModel', { value: string | number; source: Source }>;
+  secrets: Record<'openaiApiKey' | 'anthropicApiKey', { set: boolean; hint: string | null; source: Source }>;
+  providers: ProviderStatus;
+}
+interface SystemInfo { ffmpeg: string; ffprobe: string; node: string; platform: string; database: string; storage: string; worker: string; diskFreeGb: number | null; jobs: { queued: number; running: number; failedLast24h: number }; encryptionKey: string }
+
+const SOURCE_LABEL: Record<Source, string> = { app: 'Set here', environment: 'From environment variable', default: 'Default' };
+const PROVIDER_LABEL: Record<'transcription' | 'vision' | 'tts', string> = { transcription: 'Transcription', vision: 'Shot descriptions', tts: 'Narration (voiceover)' };
+
+function SourceTag({ source }: { source: Source }) {
+  return <span className="text-[11px] text-faint">{SOURCE_LABEL[source]}</span>;
+}
+
+function TestResult({ r }: { r: { ok: boolean; message: string } | null }) {
+  if (!r) return null;
+  return (
+    <span className={cx('inline-flex items-center gap-1.5 text-[12px]', r.ok ? 'text-ok' : 'text-bad')} role="status">
+      {r.ok ? <CheckCircle2 size={14} /> : <XCircle size={14} />}{r.message}
+    </span>
+  );
+}
+
+/** One API key: masked current value, replace, test, remove. The full key never comes back from the server. */
+function KeyField({ label, name, provider, view, onSave, help }: {
+  label: string; name: 'openaiApiKey' | 'anthropicApiKey'; provider: 'openai' | 'anthropic'; view: SettingsView; help: React.ReactNode;
+  onSave: (secrets: Record<string, string | null>) => Promise<void>;
+}) {
+  const cur = view.secrets[name];
+  const [value, setValue] = useState('');
+  const [test, setTest] = useState<{ ok: boolean; message: string } | null>(null);
+  const [busy, setBusy] = useState<'save' | 'test' | null>(null);
+  const runTest = async () => {
+    setBusy('test');
+    try { setTest(await api.post('/api/settings/test', { provider, ...(value ? { apiKey: value } : {}) })); } catch (e) { setTest({ ok: false, message: (e as Error).message }); } finally { setBusy(null); }
+  };
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center gap-2">
+        <span className="font-medium">{label}</span>
+        {cur.set ? <Badge tone="ok"><KeyRound size={11} />Key {cur.hint}</Badge> : <Badge tone="warn">Not set</Badge>}
+        {cur.set && <SourceTag source={cur.source} />}
+      </div>
+      <p className="text-[12px] text-dim">{help}</p>
+      <div className="flex flex-wrap items-center gap-2">
+        <Input type="password" autoComplete="off" spellCheck={false} placeholder={cur.set ? 'Paste a new key to replace it' : 'Paste API key'} value={value}
+          onChange={(e) => { setValue(e.target.value); setTest(null); }} className="flex-1 min-w-60 tc" aria-label={`${label} API key`} />
+        <Button onClick={() => void runTest()} busy={busy === 'test'} disabled={!value && !cur.set}>Test</Button>
+        <Button variant="primary" busy={busy === 'save'} disabled={value.trim().length < 10}
+          onClick={async () => { setBusy('save'); try { await onSave({ [name]: value.trim() }); setValue(''); } finally { setBusy(null); } }}>Save key</Button>
+        {cur.source === 'app' && <Button variant="ghost" onClick={() => void onSave({ [name]: null })}>Remove</Button>}
+      </div>
+      <TestResult r={test} />
+    </div>
+  );
+}
+
+export function SettingsPage() {
+  const me = useMe();
+  const qc = useQueryClient();
+  const admin = !!me.data?.isAdmin;
+  const view = useQuery({ queryKey: ['settings'], queryFn: () => api.get<SettingsView>('/api/settings'), enabled: admin });
+  const sys = useQuery({ queryKey: ['system'], queryFn: () => api.get<SystemInfo>('/api/system'), enabled: admin });
+  const [general, setGeneral] = useState<Record<string, string>>({});
+  const [whisper, setWhisper] = useState({ python: '', model: 'base' });
+  const [anthropicModel, setAnthropicModel] = useState('');
+  const [wTest, setWTest] = useState<{ ok: boolean; message: string } | null>(null);
+  useEffect(() => {
+    const s = view.data?.settings;
+    if (!s) return;
+    setGeneral({ brandName: String(s.brandName.value), maxUploadMb: String(s.maxUploadMb.value), maxFilesPerUpload: String(s.maxFilesPerUpload.value), maxAssetsPerProject: String(s.maxAssetsPerProject.value) });
+    setWhisper({ python: String(s.whisperPython.value ?? ''), model: String(s.whisperModel.value) });
+    setAnthropicModel(String(s.anthropicModel.value));
+  }, [view.data]);
+
+  const save = async (body: { settings?: Record<string, unknown>; secrets?: Record<string, string | null> }, ok = 'Settings saved') => {
+    try {
+      const v = await api.put<SettingsView>('/api/settings', body);
+      qc.setQueryData(['settings'], v);
+      void qc.invalidateQueries({ queryKey: ['providers'] });
+      void qc.invalidateQueries({ queryKey: ['me'] });
+      toast('ok', ok);
+    } catch (e) {
+      toast('error', (e as Error).message);
+      throw e;
+    }
+  };
+
+  // ---- account (everyone) ----
+  const [pw, setPw] = useState({ current: '', next: '', confirm: '' });
+  const [pwError, setPwError] = useState<unknown>(null);
+  const changePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwError(null);
+    if (pw.next !== pw.confirm) return setPwError(new Error('The new passwords do not match'));
+    try {
+      await api.post('/api/auth/password', { current: pw.current, next: pw.next });
+      setPw({ current: '', next: '', confirm: '' });
+      toast('ok', 'Password changed. Other devices were signed out.');
+    } catch (err) { setPwError(err); }
+  };
+
+  const v = view.data;
+  return (
+    <div className="h-full flex flex-col">
+      <TopBar />
+      <main className="flex-1 overflow-auto">
+        <div className="max-w-4xl mx-auto px-4 sm:px-6 py-6 flex flex-col gap-4">
+          <div>
+            <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
+            <p className="text-dim">{admin ? 'Changes apply immediately, without a restart. API keys are stored encrypted and are never shown again in full.' : 'Your account. Instance settings are managed by your administrator.'}</p>
+          </div>
+
+          {admin && (view.isLoading ? <Spinner label="Loading settings" /> : view.isError ? <ErrorNote error={view.error} /> : v && (
+            <>
+              <Panel title="AI providers">
+                <div className="flex flex-col gap-6">
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {(['transcription', 'vision', 'tts'] as const).map((k) => (
+                      <div key={k} className="rounded-[var(--radius-sm)] border border-line px-3 py-2">
+                        <div className="flex items-center gap-2"><span className="font-medium">{PROVIDER_LABEL[k]}</span>
+                          {v.providers[k].available ? <Badge tone="ok">Active · {v.providers[k].name}</Badge> : <Badge tone="warn">Off</Badge>}</div>
+                        <p className="text-[12px] text-dim mt-1">{v.providers[k].reason}</p>
+                      </div>
+                    ))}
+                  </div>
+                  <KeyField label="OpenAI" name="openaiApiKey" provider="openai" view={v} onSave={(secrets) => save({ secrets }, 'OpenAI key saved')}
+                    help="Used for speech-to-text (Whisper API) with word timestamps. Audio is sent to OpenAI when you press Transcribe." />
+                  <div className="flex flex-col gap-3">
+                    <KeyField label="Anthropic" name="anthropicApiKey" provider="anthropic" view={v} onSave={(secrets) => save({ secrets }, 'Anthropic key saved')}
+                      help="Used to describe shots from a few still frames per clip, which improves B-roll matching and footage search." />
+                    <div className="flex flex-wrap items-end gap-2">
+                      <Field label="Vision model" hint={<SourceTag source={v.settings.anthropicModel.source} />} className="w-64"><Input value={anthropicModel} onChange={(e) => setAnthropicModel(e.target.value)} className="tc" /></Field>
+                      <Button className="mb-5" disabled={anthropicModel === v.settings.anthropicModel.value} onClick={() => void save({ settings: { anthropicModel } })}>Save model</Button>
+                    </div>
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    <div className="flex items-center gap-2"><span className="font-medium">Local Whisper (offline transcription)</span><SourceTag source={v.settings.whisperPython.source} /></div>
+                    <p className="text-[12px] text-dim">Alternative to OpenAI: runs on this server's CPU. Needs a Python with <code className="tc">faster-whisper</code> installed (<code className="tc">pip install faster-whisper</code>). Used only when no OpenAI key is set.</p>
+                    <div className="flex flex-wrap items-end gap-2">
+                      <Field label="Python executable" className="flex-1 min-w-60"><Input value={whisper.python} placeholder="C:\Python313\python.exe" onChange={(e) => { setWhisper({ ...whisper, python: e.target.value }); setWTest(null); }} className="tc" /></Field>
+                      <Field label="Model (larger = slower)" className="w-44">
+                        <Select value={whisper.model} onChange={(e) => setWhisper({ ...whisper, model: e.target.value })}>{['tiny', 'base', 'small', 'medium', 'large-v3'].map((m) => <option key={m}>{m}</option>)}</Select>
+                      </Field>
+                      <Button onClick={() => void save({ settings: { whisperPython: whisper.python.trim() || null, whisperModel: whisper.model } }).then(async () => setWTest(await api.post('/api/settings/test', { provider: 'whisper' })))}>Save & test</Button>
+                    </div>
+                    <TestResult r={wTest} />
+                  </div>
+                </div>
+              </Panel>
+
+              <Panel title="General">
+                <form className="grid gap-4 sm:grid-cols-2" onSubmit={(e) => {
+                  e.preventDefault();
+                  void save({ settings: { brandName: general.brandName?.trim(), maxUploadMb: Number(general.maxUploadMb), maxFilesPerUpload: Number(general.maxFilesPerUpload), maxAssetsPerProject: Number(general.maxAssetsPerProject) } });
+                }}>
+                  <Field label="Product name" hint={<SourceTag source={v.settings.brandName.source} />}><Input maxLength={40} value={general.brandName ?? ''} onChange={(e) => setGeneral({ ...general, brandName: e.target.value })} /></Field>
+                  <Field label="Max file size (MB)" hint={<SourceTag source={v.settings.maxUploadMb.source} />}><Input type="number" min={1} max={102400} value={general.maxUploadMb ?? ''} onChange={(e) => setGeneral({ ...general, maxUploadMb: e.target.value })} /></Field>
+                  <Field label="Max files per upload" hint={<SourceTag source={v.settings.maxFilesPerUpload.source} />}><Input type="number" min={1} max={200} value={general.maxFilesPerUpload ?? ''} onChange={(e) => setGeneral({ ...general, maxFilesPerUpload: e.target.value })} /></Field>
+                  <Field label="Max files per project" hint={<SourceTag source={v.settings.maxAssetsPerProject.source} />}><Input type="number" min={1} max={10000} value={general.maxAssetsPerProject ?? ''} onChange={(e) => setGeneral({ ...general, maxAssetsPerProject: e.target.value })} /></Field>
+                  <div className="sm:col-span-2 flex gap-2">
+                    <Button type="submit" variant="primary">Save</Button>
+                    <Button type="button" variant="ghost" onClick={() => void save({ settings: { brandName: null, maxUploadMb: null, maxFilesPerUpload: null, maxAssetsPerProject: null } }, 'Reset to defaults')}>Reset to defaults</Button>
+                  </div>
+                </form>
+              </Panel>
+
+              <Panel title="System">
+                {sys.isLoading ? <Spinner /> : sys.data && (
+                  <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 text-[12px]">
+                    {([
+                      ['Media tools', `${sys.data.ffmpeg}`], ['Database', sys.data.database], ['Storage', sys.data.storage], ['Background jobs', `${sys.data.worker} · ${sys.data.jobs.running} running, ${sys.data.jobs.queued} queued, ${sys.data.jobs.failedLast24h} failed in 24 h`],
+                      ['Free disk', sys.data.diskFreeGb === null ? '—' : `${sys.data.diskFreeGb} GB`], ['Secret encryption', sys.data.encryptionKey], ['Runtime', `Node ${sys.data.node} · ${sys.data.platform}`],
+                    ] as const).map(([k, val]) => <div key={k} className="contents"><dt className="text-faint">{k}</dt><dd className="min-w-0 break-words">{val}</dd></div>)}
+                  </dl>
+                )}
+                <p className="text-[11px] text-faint mt-3">Database, storage and the worker are set by the server's environment (see DEPLOYMENT.md); they can't be changed from here.</p>
+              </Panel>
+            </>
+          ))}
+
+          <Panel title="Your account">
+            <div className="flex flex-col gap-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-dim">Signed in as</span><span className="font-medium">{me.data?.email}</span>
+                {admin && <Badge tone="accent"><ShieldCheck size={11} />Administrator</Badge>}
+              </div>
+              <form onSubmit={changePassword} className="grid gap-3 sm:grid-cols-3 items-end">
+                <Field label="Current password"><Input type="password" autoComplete="current-password" required value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} /></Field>
+                <Field label="New password" hint="At least 10 characters"><Input type="password" autoComplete="new-password" required minLength={10} value={pw.next} onChange={(e) => setPw({ ...pw, next: e.target.value })} /></Field>
+                <Field label="Repeat new password"><Input type="password" autoComplete="new-password" required value={pw.confirm} onChange={(e) => setPw({ ...pw, confirm: e.target.value })} /></Field>
+                <div className="sm:col-span-3 flex flex-wrap gap-2 items-center">
+                  <Button type="submit" variant="primary">Change password</Button>
+                  <Button type="button" variant="ghost" onClick={() => void api.post<{ signedOut: number }>('/api/auth/logout-others').then((r) => toast('ok', `Signed out ${r.signedOut} other session(s)`)).catch((e) => toast('error', e.message))}>Sign out other devices</Button>
+                </div>
+              </form>
+              <ErrorNote error={pwError} />
+            </div>
+          </Panel>
+        </div>
+      </main>
+    </div>
+  );
+}

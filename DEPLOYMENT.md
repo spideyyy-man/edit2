@@ -1,0 +1,65 @@
+# Deployment
+
+**Status:** Render blueprint ready in the repo; the service is created when the owner applies it in the Render dashboard (needs their Render account).
+
+## Requirements
+- Node 22+, ffmpeg/ffprobe 6+ (with libass + libx264) on API and worker hosts.
+- PostgreSQL 14+ (`DATABASE_URL`). PGlite is refused in production.
+- Storage: either a persistent disk shared by API and workers (`STORAGE=local`), or an S3-compatible bucket (`STORAGE=s3`) — then each host only needs scratch disk for its cache. Bucket must be private; the app hands out signed URLs.
+- With several API instances, route `/api/uploads/*` with sticky sessions (the per-upload chunk lock is in-process).
+- HTTPS termination in front of the API (cookies are `Secure` in production).
+
+## Render (configured: `render.yaml` + `Dockerfile`)
+1. Render Dashboard → **New → Blueprint** → connect GitHub and select `spideyyy-man/cutroom` → **Apply**.
+2. Render creates: web service `cutroom` (Docker, Starter, 20 GB disk at `/data`), Postgres `cutroom-db`, and a generated `SETTINGS_KEY`. First build takes ~5–10 min.
+3. Open the service URL → register: **the first account becomes the administrator** — do this immediately after deploy.
+4. Settings → AI providers: add OpenAI / Anthropic keys if wanted.
+- Pushing to `main` redeploys automatically. Rollback: Render → service → Deploys → pick an earlier deploy → Rollback.
+- Starter has 512 MB RAM; if 1080p exports fail with out-of-memory, change `plan` to `standard`.
+- A service with a disk runs a single instance (no horizontal scaling) — fine for the inline worker.
+
+## Settings page vs environment
+API keys, local Whisper, vision model, product name and upload limits can be set by an administrator on **Settings** (the first account registered is the administrator). Values saved there override the environment variables below and apply without a restart, including in separate worker processes. Database, storage and worker topology stay environment-only.
+
+## Environment variables
+| Name | Required | Default | Purpose |
+|---|---|---|---|
+| `NODE_ENV` | yes (prod) | development | `production` enables secure cookies, requires DATABASE_URL, trusts proxy |
+| `DATABASE_URL` | prod | — | Postgres connection string |
+| `PORT` / `HOST` | no | 8787 / 127.0.0.1 | listen address (`0.0.0.0` in containers) |
+| `DATA_DIR` | no | ./data | storage, temp files (and PGlite in dev) |
+| `BRAND_NAME` | no | Cutroom | product name shown in UI |
+| `MAX_UPLOAD_MB`, `MAX_FILES_PER_UPLOAD`, `MAX_ASSETS_PER_PROJECT` | no | 4096, 20, 500 | upload limits |
+| `SESSION_DAYS` | no | 14 | session lifetime |
+| `COOKIE_SECURE` | no | on in prod | override cookie `Secure` |
+| `INLINE_WORKER` | no | true | set `false` on API when running a separate worker |
+| `WORKER_CONCURRENCY` | no | 2 | parallel jobs per worker |
+| `JOB_TIMEOUT_MIN` | no | 60 | per-job hard timeout |
+| `FFMPEG_PATH`, `FFPROBE_PATH`, `FFMPEG_THREADS` | no | ffmpeg, ffprobe, 0 | media tools |
+| `STORAGE` | no | local | `s3` stores media in an S3-compatible bucket (AWS S3, Cloudflare R2, MinIO…); `DATA_DIR/storage` becomes a local cache |
+| `S3_BUCKET`, `S3_REGION` | with s3 | —, auto | bucket and region (`auto` for R2) |
+| `S3_ENDPOINT`, `S3_FORCE_PATH_STYLE` | with non-AWS s3 | —, false | custom endpoint (R2/MinIO); path-style for MinIO |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | with s3 | — | credentials (or the standard AWS credential chain) |
+| `SIGNED_URL_TTL_SEC` | no | 900 | lifetime of direct media/download URLs |
+| `STORAGE_CACHE_DAYS` | no | 3 | S3 mode: local cached copies unused this long are evicted |
+| `SETTINGS_KEY` | prod | key file in DATA_DIR | 32-byte base64 key that encrypts API keys saved on the Settings page (`node -e "console.log(crypto.randomBytes(32).toString('base64'))"`). Keep it out of the DB backups |
+| `OPENAI_API_KEY` | optional | — | enables Whisper transcription |
+| `WHISPER_PYTHON`, `WHISPER_MODEL` | optional | —, base | local faster-whisper instead of OpenAI |
+| `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | optional | —, claude-sonnet-5-5 | enables shot descriptions (or run keyless via the local Claude Code CLI) |
+| `PIPER_PATH`, `PIPER_VOICE` | optional | auto-detect `.piper/` | local, keyless TTS for generated narration (Piper binary + `.onnx` voice); used when no `OPENAI_API_KEY` |
+| `VISUAL_ENGINE` | optional | auto | AI-Production scene visuals: `render` (animated Three.js scenes), `image` (one still/card per scene), or `auto` (render when a Chromium is present, else image) |
+| `SCENE_HW_TIMEOUT_MS`, `SCENE_SW_TIMEOUT_MS` | optional | 45000, 90000 | per-scene render budgets: the renderer tries hardware WebGL within the first, then lean software WebGL within the second, then falls back to a still card — so a stalled GPU/GL context degrades gracefully instead of hanging |
+| `SCENE_AUTHOR_TIMEOUT_MS` | optional | 60000 | per-scene budget for Claude to author the Three.js scene code; a stalled generation is killed and falls back to a still |
+| `SCENE_RENDER_MAX` | optional | 4 | how many scenes get the expensive author+render path (the rest are stills); caps total load so a render-engine production finishes in bounded time on a memory-constrained machine |
+
+## Processes
+```bash
+npm ci && npm run build
+NODE_ENV=production INLINE_WORKER=false npm start                    # API + UI
+NODE_ENV=production npm run worker -w @cutroom/server                 # 1..n workers
+```
+Migrations run automatically on start (append-only, transactional). Health: `GET /api/health`.
+
+## Backup / rollback
+- Back up Postgres (PITR) and the storage volume together; restoring one without the other leaves dangling references (QC reports them as missing media).
+- Rollback = deploy previous build; migrations are additive so older code keeps working unless a migration note says otherwise.

@@ -1,0 +1,17 @@
+node_modules/
+dist/
+data/
+.env
+*.log
+test-results/
+playwright-report/
+apps/web/dist/
+# Local runtimes / models (large, machine-specific; reinstall per DEPLOYMENT.md)
+.piper/
+.venv-whisper/
+# Generated media, logs and caches
+e2e-artifacts/
+logs/
+*.mp4
+*.mov
+*.wav

@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cutroom — AI-assisted video editor</title>
+<meta name="description" content="From raw footage and clean audio to an exported MP4: sync, rough cut, B-roll, captions, graphics, mix and quality checks, with every automated decision editable.">
+<style>
+  :root {
+    --canvas: #0c0d0f; --panel: #131518; --raised: #1a1d21; --line: #262a30; --line-strong: #343a41;
+    --fg: #e9e7e4; --dim: #9aa0a6; --faint: #878d94; --accent: #f2b33d; --ok: #52c48c; --warn: #e9a23b;
+    --t1: #3c5a86; --t2: #4b6e5b; --t3: #7a5a8c; --t4: #6d6a4a; --t5: #2f6f73; --t6: #6e4f3a;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--canvas); color: var(--fg); }
+  body { font: 15px/1.55 Inter, ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
+  a { color: var(--accent); }
+  code, .mono { font-family: "JetBrains Mono", ui-monospace, Consolas, monospace; font-size: .9em; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 16px; }
+  header.top { border-bottom: 1px solid var(--line); background: var(--panel); }
+  header.top .wrap { display: flex; align-items: center; gap: 10px; height: 52px; font-weight: 600; }
+  .mark { display: grid; gap: 2px; } .mark i { display: block; height: 3px; } .mark i:first-child { width: 14px; background: var(--accent); } .mark i:last-child { width: 8px; background: var(--fg); }
+  .hero { padding: 64px 0 40px; }
+  .tracks { display: flex; gap: 4px; margin-bottom: 28px; }
+  .tracks span { height: 8px; border-radius: 2px; }
+  h1 { font-size: clamp(28px, 5vw, 46px); line-height: 1.1; letter-spacing: -0.02em; margin: 0 0 16px; max-width: 18ch; }
+  .lede { color: var(--dim); font-size: 17px; max-width: 62ch; margin: 0; }
+  .shot { border: 1px solid var(--line-strong); border-radius: 8px; overflow: hidden; background: #000; }
+  .shot img { display: block; width: 100%; height: auto; }
+  .hero .shot { margin-top: 36px; }
+  section { padding: 48px 0; border-top: 1px solid var(--line); }
+  h2 { font-size: 22px; letter-spacing: -0.01em; margin: 0 0 8px; }
+  .sub { color: var(--dim); margin: 0 0 28px; max-width: 70ch; }
+  .stages { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .stages li { background: var(--panel); padding: 16px; }
+  .stages b { display: block; margin-bottom: 4px; } .stages .n { color: var(--faint); font-family: ui-monospace, Consolas, monospace; font-size: 12px; margin-right: 8px; }
+  .stages p { margin: 0; color: var(--dim); font-size: 14px; }
+  .gallery { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
+  figure { margin: 0; }
+  figcaption { color: var(--dim); font-size: 14px; margin-top: 10px; }
+  figcaption b { color: var(--fg); }
+  .cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 20px; }
+  .card h3 { margin: 0 0 10px; font-size: 16px; }
+  .card ul { margin: 0; padding-left: 18px; color: var(--dim); } .card li { margin: 4px 0; }
+  .tag { display: inline-block; font-size: 12px; border: 1px solid; border-radius: 4px; padding: 0 6px; margin-left: 6px; vertical-align: 1px; }
+  .tag.ok { color: var(--ok); } .tag.warn { color: var(--warn); }
+  pre { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; overflow-x: auto; margin: 0; color: var(--fg); }
+  footer { border-top: 1px solid var(--line); padding: 28px 0 48px; color: var(--faint); font-size: 13px; }
+  @media (max-width: 760px) {
+    .gallery, .cols { grid-template-columns: 1fr; }
+    .hero { padding-top: 40px; }
+  }
+</style>
+</head>
+<body>
+<header class="top"><div class="wrap"><span class="mark" aria-hidden="true"><i></i><i></i></span>Cutroom</div></header>
+
+<main>
+  <div class="wrap hero">
+    <div class="tracks" aria-hidden="true">
+      <span style="width:64px;background:var(--t1)"></span><span style="width:28px;background:var(--t2)"></span><span style="width:44px;background:var(--t3)"></span>
+      <span style="width:90px;background:var(--t4)"></span><span style="width:52px;background:var(--t5)"></span><span style="width:36px;background:var(--t6)"></span>
+    </div>
+    <h1>From raw footage to a finished cut, with every decision in your hands.</h1>
+    <p class="lede">Cutroom is an AI-assisted video editor. Upload camera footage, separately recorded clean audio, B-roll and a brief. It syncs the audio, proposes a rough cut, places B-roll, captions, mixes and renders a checked MP4. Every suggestion shows where it came from, and nothing is final until you approve it.</p>
+    <div class="shot"><img src="img/timeline.png" alt="The multi-track timeline: program monitor above, seven tracks below with video, B-roll, graphics, captions, dialogue, music and sound effects." width="1440" height="900"></div>
+  </div>
+
+  <section>
+    <div class="wrap">
+      <h2>Twelve stages, one shared edit</h2>
+      <p class="sub">Each stage edits the same timeline document, so a change in one place shows up everywhere: re-cutting moves the captions with it, swapping B-roll updates the export.</p>
+      <ol class="stages">
+        <li><b><span class="n">01</span>Brief &amp; settings</b><p>Objective, style, aspect ratio, frame rate, target length.</p></li>
+        <li><b><span class="n">02</span>Media import</b><p>Drag-and-drop, resumable uploads for large files, content-checked, duplicates detected.</p></li>
+        <li><b><span class="n">03</span>Media analysis</b><p>Shots, pauses, black and frozen frames, loudness — measured with ffmpeg.</p></li>
+        <li><b><span class="n">04</span>Audio sync</b><p>Aligns clean audio to scratch audio by matching sound onsets, with a confidence score and manual nudge.</p></li>
+        <li><b><span class="n">05</span>Rough cut</b><p>Proposes cuts for pauses, dead air and filler words; accept or reject each one.</p></li>
+        <li><b><span class="n">06</span>B-roll</b><p>Ranks your own footage against what's being said, and explains every match.</p></li>
+        <li><b><span class="n">07</span>Motion graphics</b><p>Titles, lower thirds, callouts and animated text that stay editable.</p></li>
+        <li><b><span class="n">08</span>Captions</b><p>Generated from the transcript and mapped through your cuts; SRT/VTT in and out.</p></li>
+        <li><b><span class="n">09</span>Sound design</b><p>Per-track mix, ducking under dialogue, fades, EQ, noise reduction.</p></li>
+        <li><b><span class="n">10</span>Timeline</b><p>Drag, trim, split, snap, undo/redo, autosave with conflict detection.</p></li>
+        <li><b><span class="n">11</span>Preview &amp; QC</b><p>Automated checks that link back to the stage that fixes each issue.</p></li>
+        <li><b><span class="n">12</span>Export</b><p>H.264/AAC MP4, rendered in the background and verified after rendering.</p></li>
+      </ol>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <h2>What it looks like</h2>
+      <p class="sub">Screenshots from the running app, using generated test media.</p>
+      <div class="gallery">
+        <figure><div class="shot"><img src="img/roughcut.png" alt="Rough cut stage: settings, a source overview bar showing kept and cut regions, and the current sequence preview." loading="lazy" width="1034" height="597"></div><figcaption><b>Rough cut.</b> Pauses become reviewable suggestions; the bar shows what's kept and cut (50% removed here).</figcaption></figure>
+        <figure><div class="shot"><img src="img/graphics.png" alt="Motion graphics stage with template buttons, a preview and a properties inspector for a lower third." loading="lazy" width="1440" height="900"></div><figcaption><b>Motion graphics.</b> Templates added at the playhead, with every property editable.</figcaption></figure>
+        <figure><div class="shot"><img src="img/analysis.png" alt="Media analysis stage showing clip metadata, detected shots and picture quality results." loading="lazy" width="1034" height="597"></div><figcaption><b>Analysis.</b> Measured results are labelled as measured; AI results name their provider.</figcaption></figure>
+        <figure><div class="shot"><img src="img/export.png" alt="Export stage with settings and an export history entry showing seven passed quality checks and a download button." loading="lazy" width="1440" height="900"></div><figcaption><b>Export.</b> Each render is checked after it's made: decodable, duration, resolution, audio, black and frozen frames, clipping.</figcaption></figure>
+        <figure><div class="shot"><img src="img/import.png" alt="Media import stage with a drop zone and a media library table listing video, audio, image and subtitle files." loading="lazy" width="1034" height="597"></div><figcaption><b>Media import.</b> Files are identified by their content, never by extension.</figcaption></figure>
+        <figure><div class="shot"><img src="img/settings.png" alt="Settings page with AI provider cards for transcription and shot descriptions and fields for API keys." loading="lazy" width="1440" height="900"></div><figcaption><b>Settings.</b> API keys are stored encrypted and tested against the provider before use.</figcaption></figure>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <h2>Honest about what's automatic</h2>
+      <p class="sub">Simulated results are never presented as AI. Each feature says what produced it.</p>
+      <div class="cols">
+        <div class="card">
+          <h3>Works out of the box <span class="tag ok">measured / rule-based</span></h3>
+          <ul>
+            <li>Scene, silence, black-frame, frozen-frame and loudness analysis (ffmpeg)</li>
+            <li>Audio sync by onset cross-correlation, with a confidence score</li>
+            <li>Rough-cut, caption-timing and B-roll ranking rules, each with a stated reason</li>
+            <li>Rendering, mixing, captions and graphics, plus post-render checks</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>Needs a provider key <span class="tag warn">optional</span></h3>
+          <ul>
+            <li>Speech-to-text: OpenAI Whisper API, or local faster-whisper</li>
+            <li>Shot descriptions from keyframes: Anthropic vision</li>
+            <li>Without them: import an SRT/VTT transcript and describe clips yourself</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <h2>Run it</h2>
+      <p class="sub">This page is a static showcase. The editor itself needs a server with ffmpeg; run it locally (Node 22+ and ffmpeg on the PATH):</p>
+<pre><code>npm install
+npm run build
+npm start        # http://127.0.0.1:8787 — the first account becomes the administrator</code></pre>
+    </div>
+  </section>
+</main>
+
+<footer><div class="wrap">Cutroom is a working name. Built with React, Fastify, PostgreSQL and ffmpeg. Screenshots show generated test footage.</div></footer>
+</body>
+</html>

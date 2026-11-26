@@ -1,0 +1,792 @@
+import crypto from 'node:crypto';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { RoughCutRequestSchema, type AssetRole } from '@cutroom/shared';
+import type { AssetRow, Ctx } from '../../http';
+import type { Providers } from '../../providers';
+import { enqueue } from '../../jobs';
+import { loadTimeline } from '../../routes/projects';
+import { projectQc } from '../../qc';
+import { keepRanges, proposeCuts, type EnergyAt, type TranscriptSeg } from '../../editing';
+import { loudnessEnvelope } from '../../media/ffmpeg';
+import { computeSync } from '../../processing';
+import { localImageProvider, renderAmbientBed, selectImageProvider, selectTtsProvider } from '../../providers/media';
+import { renderSceneToVideo, resolveVisualEngine, sceneRenderStatus, SCENE_HW_MS, SCENE_SW_MS, SCENE_AUTHOR_MS, SCENE_RENDER_MAX } from '../../providers/sceneRender';
+import { authorSceneCode, buildSceneHtml } from '../sceneCode';
+import { proposeConcept } from '../creative';
+import { classifyIntake, type AssetSummary, type IntakeResult, type Scenario } from '../intake';
+import { composeProductionTimeline, ingestGenerated, projectFrame, type ComposeScene, type VisualItem } from './compose';
+import { getStages, invalidateStages, logEvent, type ExecCtx, type ProductionRow, type StageDef, type StageExecutor, type StageOutcome, type StageRow } from './engine';
+
+// ---------------------------------------------------------------------------
+// Stage catalog — one definition per stage key (title, kind, whether a human must approve).
+// ---------------------------------------------------------------------------
+
+interface Meta { title: string; kind: 'technical' | 'creative'; approval: boolean }
+
+const META: Record<string, Meta> = {
+  analyze: { title: 'Media analysis', kind: 'technical', approval: false },
+  transcribe: { title: 'Transcription', kind: 'technical', approval: false },
+  sync: { title: 'Audio synchronisation', kind: 'technical', approval: true },
+  concept: { title: 'Creative direction', kind: 'creative', approval: true },
+  script: { title: 'Script', kind: 'creative', approval: true },
+  storyboard: { title: 'Storyboard', kind: 'creative', approval: true },
+  visuals: { title: 'Visual generation', kind: 'creative', approval: true },
+  roughcut: { title: 'Rough cut', kind: 'creative', approval: true },
+  voiceover: { title: 'Voiceover', kind: 'creative', approval: true },
+  music: { title: 'Music', kind: 'creative', approval: true },
+  broll: { title: 'B-roll', kind: 'creative', approval: true },
+  graphics: { title: 'Motion graphics', kind: 'creative', approval: true },
+  captions: { title: 'Captions', kind: 'creative', approval: true },
+  sound: { title: 'Sound design', kind: 'technical', approval: false },
+  compose: { title: 'Composition', kind: 'technical', approval: false },
+  qc: { title: 'Quality check', kind: 'technical', approval: true },
+  export: { title: 'Export', kind: 'technical', approval: false },
+};
+
+// Per-scenario ordered stage lists (directive §5).
+const ORDER: Record<Scenario, string[]> = {
+  video_plus_audio: ['analyze', 'transcribe', 'sync', 'roughcut', 'broll', 'graphics', 'captions', 'sound', 'compose', 'qc', 'export'],
+  audio_only: ['analyze', 'transcribe', 'concept', 'storyboard', 'visuals', 'graphics', 'captions', 'sound', 'compose', 'qc', 'export'],
+  video_only: ['analyze', 'transcribe', 'concept', 'roughcut', 'voiceover', 'music', 'broll', 'graphics', 'captions', 'sound', 'compose', 'qc', 'export'],
+  idea_only: ['concept', 'script', 'storyboard', 'visuals', 'voiceover', 'music', 'graphics', 'captions', 'sound', 'compose', 'qc', 'export'],
+  empty: [],
+};
+
+/**
+ * Builds the persisted stage plan for a scenario. Applicability (and skip reasons) come from the
+ * deterministic intake classifier, so irrelevant stages are never forced on the user. Dependencies
+ * are linear over the *applicable* stages, which keeps downstream invalidation exact.
+ */
+export function planProductionStages(intake: IntakeResult): StageDef[] {
+  const scenario = intake.scenario;
+  const keys = ORDER[scenario] ?? [];
+  const plan = new Map(intake.stagePlan.map((s) => [s.key, s]));
+  const hasSpeech = intake.stagePlan.find((s) => s.key === 'transcript')?.applies ?? false;
+
+  const applies = (key: string): { ok: boolean; why?: string } => {
+    switch (key) {
+      case 'transcribe':
+      case 'captions':
+        return hasSpeech ? { ok: true } : { ok: false, why: plan.get('transcript')?.reason ?? 'No speech to transcribe/caption.' };
+      case 'concept':
+        // A talking-head (footage that already carries speech) is edited + captioned from its own words —
+        // it doesn't need an invented creative concept. Silent footage still gets a concept to work from.
+        return scenario === 'video_only' && hasSpeech
+          ? { ok: false, why: 'Footage already has spoken content — captioning it instead of inventing a concept.' }
+          : { ok: true };
+      case 'voiceover':
+        // Never generate narration over footage that already has its own voice.
+        return scenario === 'video_only' && hasSpeech
+          ? { ok: false, why: 'Footage already has its own voice — not generating narration over it.' }
+          : { ok: true };
+      case 'sync':
+        return plan.get('sync')?.applies ? { ok: true } : { ok: false, why: plan.get('sync')?.reason ?? 'No separate clean audio to align.' };
+      case 'roughcut':
+        return scenario === 'idea_only' ? { ok: false, why: 'No source footage to rough-cut.' } : { ok: true };
+      default:
+        return { ok: true };
+    }
+  };
+
+  const defs: StageDef[] = [];
+  let prevApplicable: string | null = null;
+  for (const key of keys) {
+    const m = META[key]!;
+    const a = applies(key);
+    defs.push({
+      key, title: m.title, kind: m.kind, requiresApproval: m.approval && a.ok,
+      applies: a.ok, skipReason: a.why, dependsOn: prevApplicable ? [prevApplicable] : [],
+    });
+    if (a.ok) prevApplicable = key;
+  }
+  return defs;
+}
+
+// ---------------------------------------------------------------------------
+// Executors — the real per-stage work. Reuse existing infra; degrade honestly.
+// ---------------------------------------------------------------------------
+
+async function assets(ctx: Ctx, projectId: string): Promise<AssetRow[]> {
+  return ctx.db.query<AssetRow>(`SELECT * FROM assets WHERE project_id=$1 AND deleted_at IS NULL ORDER BY created_at`, [projectId]);
+}
+
+function summaries(list: AssetRow[]): AssetSummary[] {
+  return list.map((a) => ({
+    id: a.id, kind: a.kind, role: (a.role as AssetRole) ?? 'other',
+    hasAudio: a.kind === 'audio' ? true : !!a.metadata?.hasAudio, durationSec: Number(a.metadata?.duration) || 0,
+  }));
+}
+
+/**
+ * Waits for the given jobs to reach a terminal state, so a stage does not report completion while a
+ * required upstream job (analysis/transcription) is still running. Bounded; proceeds on timeout.
+ */
+async function waitForJobs(ctx: Ctx, jobIds: string[], signal: AbortSignal, timeoutMs = 10 * 60_000): Promise<void> {
+  if (!jobIds.length) return;
+  const until = Date.now() + timeoutMs;
+  for (;;) {
+    if (signal.aborted) return;
+    const [{ n } = { n: 0 }] = await ctx.db.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM jobs WHERE id = ANY($1::uuid[]) AND status IN ('queued','running')`, [jobIds]);
+    if (n === 0 || Date.now() > until) return;
+    await new Promise((r) => setTimeout(r, 400));
+  }
+}
+
+async function transcriptsFor(ctx: Ctx, projectId: string): Promise<Map<string, TranscriptSeg[]>> {
+  const rows = await ctx.db.query<{ asset_id: string; segments: TranscriptSeg[] }>(
+    'SELECT t.asset_id, t.segments FROM transcripts t JOIN assets a ON a.id=t.asset_id WHERE a.project_id=$1 AND a.deleted_at IS NULL', [projectId]);
+  return new Map(rows.map((r) => [r.asset_id, r.segments]));
+}
+
+const analyze: StageExecutor = async (ec) => {
+  const list = await assets(ec.ctx, ec.production.project_id);
+  const done = await ec.ctx.db.query<{ asset_id: string; kind: string }>(
+    `SELECT r.asset_id, r.kind FROM analysis_results r JOIN assets a ON a.id=r.asset_id WHERE a.project_id=$1`, [ec.production.project_id]);
+  const media = list.filter((a) => a.kind === 'video' || a.kind === 'audio');
+  const analysed = new Set(done.map((d) => d.asset_id));
+  const pending = media.filter((a) => a.status === 'ready' && !analysed.has(a.id));
+  const jobs: string[] = [];
+  for (const a of pending) jobs.push((await enqueue(ec.ctx, 'analyze', { projectId: ec.production.project_id, assetId: a.id, dedupeKey: `analyze:${a.id}` })).id);
+  await ec.log(`Analysing ${pending.length} asset(s)…`);
+  await waitForJobs(ec.ctx, jobs, ec.signal); // don't complete until analysis actually finishes (roughcut depends on it)
+  const after = await ec.ctx.db.query<{ asset_id: string }>(
+    `SELECT DISTINCT asset_id FROM analysis_results r JOIN assets a ON a.id=r.asset_id WHERE a.project_id=$1`, [ec.production.project_id]);
+  return {
+    outputs: { assets: summaries(list), analysed: after.map((d) => d.asset_id) },
+    reasoning: `Analysed ${after.length} of ${media.length} media asset(s) (scenes, silence, loudness, quality).`,
+  };
+};
+
+const transcribe: StageExecutor = async (ec) => {
+  const list = await assets(ec.ctx, ec.production.project_id);
+  const speechy = list.filter((a) => (a.kind === 'audio' || (a.kind === 'video' && a.metadata?.hasAudio)) && a.role !== 'music' && a.role !== 'sfx');
+  if (!ec.providers.transcription) {
+    return { outputs: { provider: null, transcribed: [] }, reasoning: ec.providers.status.transcription.reason, skip: true, skipReason: 'No transcription provider; import SRT/VTT to add a transcript.' };
+  }
+  const have = await ec.ctx.db.query<{ asset_id: string }>(
+    `SELECT t.asset_id FROM transcripts t JOIN assets a ON a.id=t.asset_id WHERE a.project_id=$1`, [ec.production.project_id]);
+  const haveSet = new Set(have.map((h) => h.asset_id));
+  const todo = speechy.filter((a) => a.status === 'ready' && !haveSet.has(a.id));
+  const jobs: string[] = [];
+  for (const a of todo)
+    jobs.push((await enqueue(ec.ctx, 'transcribe', { projectId: ec.production.project_id, assetId: a.id, dedupeKey: `transcribe:${a.id}`, maxAttempts: 1 })).id);
+  await ec.log(`Transcribing ${todo.length} asset(s) with ${ec.providers.transcription.name}…`);
+  await waitForJobs(ec.ctx, jobs, ec.signal); // captions depend on the transcript existing
+  const after = await ec.ctx.db.query<{ asset_id: string }>(
+    `SELECT t.asset_id FROM transcripts t JOIN assets a ON a.id=t.asset_id WHERE a.project_id=$1`, [ec.production.project_id]);
+  return {
+    outputs: { provider: ec.providers.transcription.name, transcribed: after.map((a) => a.asset_id) },
+    reasoning: `Transcribed ${after.length} asset(s) via ${ec.providers.transcription.name}.`,
+  };
+};
+
+const sync: StageExecutor = async (ec) => {
+  const list = await assets(ec.ctx, ec.production.project_id);
+  const video = list.find((a) => a.kind === 'video' && a.metadata?.hasAudio) ?? list.find((a) => a.kind === 'video');
+  const audio = list.find((a) => a.kind === 'audio' && a.role !== 'music' && a.role !== 'sfx');
+  if (!video || !audio) return { outputs: {}, reasoning: 'No video+clean-audio pair to synchronise.', skip: true, skipReason: 'Missing a video/clean-audio pair.' };
+  // Compute the alignment INLINE so the sync record exists before the user approves and before compose.
+  await ec.log(`Aligning "${audio.name}" to "${video.name}"…`);
+  const res = await computeSync(ec.ctx, ec.production.project_id, video.id, audio.id, 60, ec.signal, ec.progress);
+  return {
+    outputs: { videoAssetId: video.id, audioAssetId: audio.id, offsetMs: res.offsetMs, usable: res.usable, confidence: res.confidence },
+    reasoning: `${res.reason} Detected offset ${(res.offsetMs / 1000).toFixed(2)}s${res.confidence != null ? ` (confidence ${Math.round(res.confidence * 100)}%)` : ''}. Approve to use the clean audio.`,
+  };
+};
+
+async function runConcept(ec: ExecCtx): Promise<StageOutcome> {
+  const { settings } = await projectFrame(ec.ctx, ec.production.project_id);
+  const list = await assets(ec.ctx, ec.production.project_id);
+  const descriptions = summaries(list).map((s) => `${s.kind}/${s.role}, ${Math.round(s.durationSec)}s`);
+  const [tr] = await ec.ctx.db.query<{ segments: { text: string }[] }>(
+    'SELECT t.segments FROM transcripts t JOIN assets a ON a.id=t.asset_id WHERE a.project_id=$1 ORDER BY t.created_at LIMIT 1', [ec.production.project_id]);
+  const transcriptExcerpt = tr?.segments?.length ? tr.segments.map((s) => s.text).join(' ').slice(0, 4000) : undefined;
+  const feedback = ec.stage.feedback ? `\n\nThe previous version was rejected with this feedback — address it: ${ec.stage.feedback}` : '';
+  const res = await proposeConcept(ec.providers.claude, {
+    scenario: ec.production.scenario, settings, assetSummaries: descriptions,
+    transcriptExcerpt: (transcriptExcerpt ?? '') + feedback || undefined,
+  }, ec.signal);
+  if (!res.ok || !res.concept) throw new Error(res.reason);
+  return {
+    outputs: { ...res.concept, model: res.model, costUsd: res.costUsd },
+    reasoning: res.reason,
+  };
+}
+
+const concept = runConcept;
+
+const script: StageExecutor = async (ec) => {
+  const c = ec.upstream.concept;
+  if (!c) throw new Error('Concept stage output is missing.');
+  const scenes = Array.isArray(c.scenes) ? c.scenes : [];
+  const lines = scenes.map((s: any, i: number) => ({ scene: i, text: String(s.narration ?? '').trim() })).filter((l: any) => l.text);
+  const fullScript = lines.map((l: any) => l.text).join('\n\n') || String(c.narrative ?? '');
+  return {
+    outputs: { fullScript, lines, needsVoiceover: !!c.needsVoiceover },
+    reasoning: `Assembled a ${lines.length}-line script from the approved concept narration.`,
+  };
+};
+
+const storyboard: StageExecutor = async (ec) => {
+  const c = ec.upstream.concept;
+  if (!c || !Array.isArray(c.scenes)) throw new Error('Concept scenes are missing.');
+  const scenes = c.scenes.map((s: any, i: number) => ({
+    index: Number.isFinite(s.index) ? s.index : i,
+    durationSec: Math.max(1, Number(s.durationSec) || 3),
+    visual: String(s.visual ?? ''),
+    onScreenText: s.onScreenText ? String(s.onScreenText) : undefined,
+    narration: s.narration ? String(s.narration) : undefined,
+    sourceHint: s.sourceHint,
+    purpose: s.purpose ? String(s.purpose) : undefined,
+    imagePrompt: s.imagePrompt ? String(s.imagePrompt) : undefined,
+    mood: s.mood ? String(s.mood) : undefined,
+    stockQuery: s.stockQuery ? String(s.stockQuery) : undefined,
+    sfx: s.sfx ? String(s.sfx) : undefined,
+    transition: s.transition,
+  }));
+  return { outputs: { scenes }, reasoning: `Storyboard of ${scenes.length} scenes derived from the approved concept — each with an image prompt, mood and transition.` };
+};
+
+/** Builds a rich image prompt from the scene blueprint + overall tone, for consistent, relevant visuals. */
+export function buildImagePrompt(scene: any, tone: string): string {
+  const base = String(scene?.imagePrompt || scene?.visual || 'abstract background').trim();
+  const mood = scene?.mood ? ` Mood: ${String(scene.mood)}.` : '';
+  const style = tone ? ` Style: ${tone}.` : '';
+  return `${base}${mood}${style}`.slice(0, 1000);
+}
+
+/**
+ * Produces the scene visuals. Two engines, chosen by resolveVisualEngine:
+ *   - render: local Claude authors an animated Three.js scene per shot, rendered OFFLINE to an MP4
+ *             clip with the bundled Chromium — genuine motion video, no API key, nothing leaves the
+ *             machine. (This is what makes an idea become a rich moving picture, not a flat card.)
+ *   - image:  one still per scene via the image provider (OpenAI/Pollinations/local gradient card).
+ * Each scene degrades independently: a failed render falls back to a still, a failed still to a
+ * local gradient card — every outcome is labelled honestly (source 'real' vs 'rule').
+ * Text (titles, captions) is NOT baked into the clips; the composer lays it on the timeline so it
+ * stays editable and consistent.
+ */
+const visuals: StageExecutor = async (ec) => {
+  const sb = ec.upstream.storyboard?.scenes ?? ec.upstream.concept?.scenes;
+  if (!Array.isArray(sb) || !sb.length) throw new Error('No storyboard scenes to generate visuals for.');
+  const { width, height } = await projectFrame(ec.ctx, ec.production.project_id);
+  const tone = String(ec.upstream.concept?.toneAndStyle ?? '').slice(0, 300);
+  const cfg = ec.ctx.cfg;
+  const provider = selectImageProvider(cfg);
+  const localFallback = localImageProvider();
+  const browser = await sceneRenderStatus(cfg);
+  const engine = resolveVisualEngine(cfg, { claudeAvailable: !!ec.providers.claude, browserAvailable: browser.available });
+
+  const dir = path.join(cfg.tmpDir, `prodvis-${crypto.randomBytes(4).toString('hex')}`);
+  await fsp.mkdir(dir, { recursive: true });
+  const items: VisualItem[] = [];
+  const producedAssets: NonNullable<StageOutcome['producedAssets']> = [];
+  let rendered = 0, stills = 0, fallbacks = 0;
+
+  // Still image for a scene via the image provider, falling back to a local gradient card.
+  async function stillFor(i: number, scene: any, prompt: string): Promise<void> {
+    const out = path.join(dir, `scene-${i}.png`);
+    let used = provider;
+    try {
+      await provider.generate({ prompt, width, height, index: i }, out, cfg, ec.signal);
+    } catch (e) {
+      await ec.log(`Scene ${i + 1}: image provider ${provider.name} failed (${(e as Error).message}); using a local card.`, 'warn');
+      used = localFallback;
+      await used.generate({ prompt, width, height, index: i }, out, cfg, ec.signal);
+    }
+    const fallback = used.source === 'rule';
+    const ing = await ingestGenerated(ec.ctx, ec.production.project_id, out, `AI visual — scene ${i + 1}`, 'broll');
+    items.push({
+      sceneIndex: Number.isFinite(scene.index) ? scene.index : i, assetId: ing.assetId, kind: 'image',
+      durationSec: Math.max(1, Number(scene.durationSec) || 3), provider: used.name, fallback, prompt,
+    });
+    producedAssets.push({ assetId: ing.assetId, provider: used.name, source: used.source, meta: { sceneIndex: i, prompt, fallback } });
+    if (fallback) fallbacks++; else stills++;
+  }
+
+  // Graceful-degradation render strategy, combined across time budgets: hardware WebGL first (fast
+  // when the GPU cooperates, short budget), then lean software WebGL (longer budget), then a still
+  // card. "Learn once" so a doomed path is not re-paid on every scene: once hardware proves unviable
+  // we stop trying it, and if software also fails before any scene has rendered we fall to cards for
+  // the rest — bounding the worst case to ~one probe instead of a per-scene hang.
+  let hwViable = true, renderGaveUp = false, anyRendered = false, renderAttempts = 0;
+  try {
+    for (const [i, scene] of sb.entries()) {
+      await ec.progress(i / sb.length);
+      const prompt = buildImagePrompt(scene, tone);
+      let done = false;
+      // Cap how many scenes get the expensive author+render path; the rest fall to stills. Bounds
+      // total authoring + render load so the stage always finishes in bounded time.
+      if (engine === 'render' && !renderGaveUp && renderAttempts < SCENE_RENDER_MAX) {
+        renderAttempts++;
+        const durationSec = Math.max(2, Math.min(15, Number(scene.durationSec) || 5));
+        // Author the scene code (one retry — Claude's first generation can fail validation). Each
+        // attempt is time-boxed so a stalled generation falls back to a still instead of hanging.
+        let html: string | null = null;
+        for (let attempt = 1; attempt <= 2 && !html && !ec.signal.aborted; attempt++) {
+          try {
+            const authored = await authorSceneCode(
+              ec.providers.claude,
+              { index: i, imagePrompt: scene.imagePrompt, visual: scene.visual, mood: scene.mood, purpose: scene.purpose, transition: scene.transition },
+              tone, width, height, AbortSignal.any([ec.signal, AbortSignal.timeout(SCENE_AUTHOR_MS)]),
+            );
+            if (!authored.ok || !authored.code) throw new Error(authored.reason);
+            html = await buildSceneHtml(authored.code, { width, height });
+          } catch (e) {
+            await ec.log(`Scene ${i + 1}: scene-code attempt ${attempt} failed (${(e as Error).message})${attempt < 2 ? ' — retrying' : '; using a still instead'}.`, 'warn');
+          }
+        }
+        const out = path.join(dir, `scene-${i}.mp4`);
+        const onProgress = (f: number) => { void ec.progress((i + f) / sb.length); };
+        // Tier 1 — hardware WebGL (short budget). Skipped once proven non-viable on this machine.
+        if (html && hwViable && !ec.signal.aborted) {
+          try {
+            await renderSceneToVideo({ html, width, height, fps: 24, durationSec, outPath: out, cfg, signal: ec.signal, onProgress, glBackend: 'hardware', timeoutMs: SCENE_HW_MS });
+            done = true;
+          } catch (e) {
+            if (ec.signal.aborted) break;
+            hwViable = false;
+            await ec.log(`Scene ${i + 1}: hardware GPU rendering not viable (${(e as Error).message}); using software for the rest.`, 'warn');
+          }
+        }
+        // Tier 2 — lean software WebGL (longer budget, fewer frames).
+        if (html && !done && !ec.signal.aborted) {
+          try {
+            await renderSceneToVideo({ html, width, height, fps: 15, durationSec, outPath: out, cfg, signal: ec.signal, onProgress, glBackend: 'software', timeoutMs: SCENE_SW_MS });
+            done = true;
+          } catch (e) {
+            if (ec.signal.aborted) break;
+            if (!anyRendered) { renderGaveUp = true; await ec.log(`Scene ${i + 1}: software render exceeded its budget (${(e as Error).message}); using still cards for the remaining scenes.`, 'warn'); }
+            else await ec.log(`Scene ${i + 1}: render exceeded its budget; using a still for this scene.`, 'warn');
+          }
+        }
+        if (done) {
+          const ing = await ingestGenerated(ec.ctx, ec.production.project_id, out, `AI visual — scene ${i + 1}`, 'broll');
+          items.push({
+            sceneIndex: Number.isFinite(scene.index) ? scene.index : i, assetId: ing.assetId, kind: 'video',
+            durationSec, provider: 'claude-render:three', fallback: false, prompt,
+          });
+          producedAssets.push({ assetId: ing.assetId, provider: 'claude-render:three', source: 'real', meta: { sceneIndex: i, prompt, fallback: false, animated: true } });
+          rendered++; anyRendered = true;
+        }
+      }
+      if (!done) await stillFor(i, scene, prompt);
+    }
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+
+  const total = items.length;
+  const parts: string[] = [];
+  if (rendered) parts.push(`${rendered} animated scene(s) rendered locally by Claude (Three.js, offline, keyless)`);
+  if (stills) parts.push(`${stills} still(s) via ${provider.name}`);
+  if (fallbacks) parts.push(`${fallbacks} local cosmic card(s)`);
+  let note = (parts.join(', ') || 'No visuals produced') + '.';
+  if (engine === 'image' && !browser.available && cfg.visualEngine === 'auto')
+    note += ` (Local animated rendering is off: ${browser.reason})`;
+  if (fallbacks === total && total)
+    note += ' Install a Chromium for local animated rendering, or set OPENAI_API_KEY / MEDIA_REMOTE_ENABLED, for real visuals.';
+
+  return {
+    outputs: { items, engine, provider: rendered ? 'claude-render:three' : provider.name, remote: rendered ? false : provider.remote, rendered, stills, fallbacks },
+    reasoning: note,
+    producedAssets,
+  };
+};
+
+const roughcut: StageExecutor = async (ec) => {
+  const list = await assets(ec.ctx, ec.production.project_id);
+  const video = list.find((a) => a.kind === 'video');
+  if (!video) return { outputs: {}, reasoning: 'No footage to rough-cut.', skip: true, skipReason: 'No video asset.' };
+  const duration = Number(video.metadata?.duration ?? 0);
+  const [sil] = await ec.ctx.db.query<{ data: { silences: { start: number; end: number }[]; noiseDb: number | null } }>(
+    `SELECT data FROM analysis_results WHERE asset_id=$1 AND kind='silence'`, [video.id]);
+  if (!sil || duration <= 0) {
+    return { outputs: { videoAssetId: video.id, keep: [{ start: 0, end: duration }] }, reasoning: 'No silence analysis yet; keeping the full clip. Re-run after analysis to trim silences.' };
+  }
+  const opts = RoughCutRequestSchema.parse({ videoAssetId: video.id });
+  // Transcript-aware pacing: feed the word timings in so filler sounds and stutters are trimmed too,
+  // not just raw silence. The transcript is in source time, like the silence ranges and keep ranges.
+  const [tr] = await ec.ctx.db.query<{ segments: { words?: { text: string; start: number; end: number }[] }[] }>(
+    `SELECT t.segments FROM transcripts t WHERE t.asset_id=$1 ORDER BY t.created_at DESC LIMIT 1`, [video.id]);
+  const words = (tr?.segments ?? []).flatMap((s) => s.words ?? []);
+  // Vocal-energy signal for pacing: a loudness envelope of the footage audio lets an emphatically
+  // DELIVERED line earn a beat even without sentence-final punctuation. Keyless (one low-rate PCM
+  // decode); entirely optional — any failure falls back to transcript-only emphasis.
+  let energyAt: EnergyAt | undefined;
+  if (words.length) {
+    try {
+      await ec.ctx.storage.ensureLocal(video.storage_key);
+      const env = await loudnessEnvelope(ec.ctx.cfg, ec.ctx.storage.pathFor(video.storage_key), duration, ec.signal);
+      const audible = env.rms.filter((v) => v > 0.004).sort((a, b) => a - b);
+      const ref = audible.length ? audible[Math.floor(audible.length * 0.5)]! : 0; // median speech level
+      if (ref > 0) {
+        const at = (t: number) => env.rms[Math.max(0, Math.min(env.rms.length - 1, Math.floor(t / env.hopSec)))] ?? 0;
+        energyAt = (s0, e0) => {
+          let sum = 0, cnt = 0;
+          for (let t = s0; t < e0; t += env.hopSec) { sum += at(t); cnt++; }
+          if (!cnt) return null;
+          return Math.max(0, Math.min(1, ((sum / cnt) / ref - 0.85) / 0.75)); // 0 at/below typical, 1 well above
+        };
+      }
+    } catch { /* energy is optional; pacing uses transcript-only emphasis */ }
+  }
+  // Emphasis-aware pacing: hold a longer beat after an emphasised line, tighten flat stretches. Only
+  // varies how much of each pause is kept (never the speech), so it is safe with synced clean audio.
+  const cuts = proposeCuts(duration, sil.data.silences, {
+    minSilence: opts.minSilence, padding: opts.padding, removeFillers: opts.removeFillers,
+    pacing: opts.maxHold > 0 ? { maxHold: opts.maxHold } : undefined,
+  }, words, energyAt);
+  const keep = keepRanges(duration, cuts.map((c) => ({ start: c.start, end: c.end })));
+  // Count removed time once (union of kept gaps), not the naive sum of possibly-overlapping cut spans.
+  const removed = Math.max(0, duration - keep.reduce((s, r) => s + (r.end - r.start), 0));
+  const fillers = cuts.filter((c) => c.kind === 'filler').length;
+  const pauses = cuts.filter((c) => c.kind === 'silence' || c.kind === 'head' || c.kind === 'tail').length;
+  const beats = cuts.filter((c) => /beat/.test(c.reason)).length;
+  return {
+    outputs: { videoAssetId: video.id, keep, removedSeconds: Math.round(removed), fillerCuts: fillers, pauseCuts: pauses, beatsHeld: beats },
+    reasoning: `Tightened to ${keep.length} segment(s): trimmed ~${Math.round(removed)}s — ${pauses} pause(s)`
+      + (words.length ? ` and ${fillers} filler/stutter cut(s) from the transcript.` : ` (no transcript, so pauses only).`)
+      + (beats ? ` Held a longer beat after ${beats} emphasised line(s) for pacing.` : ''),
+  };
+};
+
+const voiceover: StageExecutor = async (ec) => {
+  const list = await assets(ec.ctx, ec.production.project_id);
+  const uploaded = list.find((a) => a.role === 'voiceover' && a.status === 'ready');
+  if (uploaded) return { outputs: { assetId: uploaded.id, source: 'uploaded' }, reasoning: `Using uploaded voiceover "${uploaded.name}".` };
+  const tts = selectTtsProvider(ec.ctx.cfg);
+  if (!tts) {
+    return {
+      outputs: { source: 'unavailable' },
+      reasoning: 'No text-to-speech provider configured (set OPENAI_API_KEY, or upload a voiceover). Narration stays a written script — the video will not be voiced.',
+      skip: true, skipReason: 'No TTS provider configured.',
+    };
+  }
+  const script = String(
+    ec.upstream.script?.fullScript
+      ?? (Array.isArray(ec.upstream.concept?.scenes) ? ec.upstream.concept.scenes.map((s: any) => s.narration).filter(Boolean).join(' ') : ''),
+  ).trim();
+  if (!script) return { outputs: { source: 'none' }, reasoning: 'No narration text to voice.', skip: true, skipReason: 'No narration text.' };
+  const dir = path.join(ec.ctx.cfg.tmpDir, `tts-${crypto.randomBytes(4).toString('hex')}`);
+  await fsp.mkdir(dir, { recursive: true });
+  try {
+    const out = path.join(dir, 'narration.mp3');
+    await ec.log(`Synthesizing narration with ${tts.name} (voice ${ec.ctx.cfg.ttsVoice})…`);
+    await tts.synthesize({ text: script, voice: ec.ctx.cfg.ttsVoice }, out, ec.ctx.cfg, ec.signal);
+    const ing = await ingestGenerated(ec.ctx, ec.production.project_id, out, 'AI narration', 'voiceover');
+    return {
+      outputs: { assetId: ing.assetId, source: tts.name, remote: tts.remote },
+      reasoning: `Generated spoken narration with ${tts.name} (${tts.remote ? 'remote' : 'local'}).`,
+      producedAssets: [{ assetId: ing.assetId, provider: tts.name, source: 'real' }],
+    };
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+};
+
+const music: StageExecutor = async (ec) => {
+  const list = await assets(ec.ctx, ec.production.project_id);
+  const track = list.find((a) => a.role === 'music');
+  if (track) return { outputs: { assetId: track.id, source: 'uploaded' }, reasoning: `Using uploaded music "${track.name}".` };
+  // Keyless ambient bed so an otherwise-silent GENERATED video (idea-only) is scored instead of mute.
+  // Genuinely-synthesised audio (labelled 'rule', not a licensed track); the loudness QC pass levels it.
+  if (ec.production.scenario === 'idea_only') {
+    const { settings } = await projectFrame(ec.ctx, ec.production.project_id);
+    const seconds = Math.max(8, Math.min(90, Number(settings.targetDurationSec) || 20)) + 2;
+    const dir = path.join(ec.ctx.cfg.tmpDir, `bed-${crypto.randomBytes(4).toString('hex')}`);
+    await fsp.mkdir(dir, { recursive: true });
+    try {
+      const out = path.join(dir, 'ambient.m4a');
+      await ec.log('Synthesising a keyless ambient music bed (offline) to score the piece…');
+      await renderAmbientBed(ec.ctx.cfg, out, seconds, ec.signal, ec.production.id.charCodeAt(0) + ec.production.id.charCodeAt(1));
+      const ing = await ingestGenerated(ec.ctx, ec.production.project_id, out, 'Ambient bed (generated)', 'music');
+      return {
+        outputs: { assetId: ing.assetId, source: 'local:ambient-bed', remote: false },
+        reasoning: 'Generated a keyless ambient music bed (offline synthesis) — no licensed track needed.',
+        producedAssets: [{ assetId: ing.assetId, provider: 'local:ambient-bed', source: 'rule' }],
+      };
+    } finally { await fsp.rm(dir, { recursive: true, force: true }).catch(() => {}); }
+  }
+  const dir = ec.upstream.concept?.musicDirection ?? ec.upstream.storyboard?.musicDirection ?? '';
+  return {
+    outputs: { source: 'unavailable', musicDirection: dir },
+    reasoning: `No music-generation provider is wired. Music direction recorded${dir ? `: "${String(dir).slice(0, 160)}"` : ''}. Upload a track to score the piece.`,
+    skip: true, skipReason: 'No music generator; upload a track to use one.',
+  };
+};
+
+const broll: StageExecutor = async (ec) => {
+  const list = await assets(ec.ctx, ec.production.project_id);
+  const candidates = list.filter((a) => a.role === 'broll' && (a.kind === 'video' || a.kind === 'image'));
+  if (!candidates.length) return { outputs: { items: [] }, reasoning: 'No B-roll assets uploaded.', skip: true, skipReason: 'No B-roll assets.' };
+  return { outputs: { items: candidates.map((a) => ({ assetId: a.id, name: a.name })) }, reasoning: `${candidates.length} B-roll asset(s) available for the cut.` };
+};
+
+const graphics: StageExecutor = async (ec) => {
+  const sb = ec.upstream.storyboard?.scenes ?? ec.upstream.concept?.scenes ?? [];
+  const titles = (Array.isArray(sb) ? sb : []).filter((s: any) => s.onScreenText).map((s: any) => String(s.onScreenText));
+  return { outputs: { titles }, reasoning: titles.length ? `${titles.length} on-screen title/lower-third(s) planned from the storyboard.` : 'No on-screen graphics planned.' };
+};
+
+const captions: StageExecutor = async (ec) => {
+  // For footage with speech, captions come from the transcript at compose time; for idea/audio they
+  // come from scene narration. This stage records the intended source so the user can approve it.
+  const hasTranscript = (await ec.ctx.db.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM transcripts t JOIN assets a ON a.id=t.asset_id WHERE a.project_id=$1`, [ec.production.project_id]))[0]?.n ?? 0;
+  const narration = (ec.upstream.script?.lines ?? ec.upstream.concept?.scenes ?? []) as any[];
+  const from = hasTranscript ? 'transcript' : narration.length ? 'narration' : 'none';
+  return { outputs: { from }, reasoning: from === 'none' ? 'No speech or narration to caption.' : `Captions will be built from the ${from}.` };
+};
+
+const sound: StageExecutor = async (ec) => {
+  const dir = ec.upstream.concept?.musicDirection ?? '';
+  return { outputs: { musicDirection: dir, ducking: true }, reasoning: 'Sound layout: dialogue over a ducked music bed; limiter on the master at export.' };
+};
+
+const compose: StageExecutor = async (ec) => {
+  const list = await assets(ec.ctx, ec.production.project_id);
+  const scenario = ec.production.scenario;
+  const sb = (ec.upstream.storyboard?.scenes ?? ec.upstream.concept?.scenes ?? []) as any[];
+  const visualItems = (ec.upstream.visuals?.items ?? []) as VisualItem[];
+  const scenes: ComposeScene[] = (Array.isArray(sb) ? sb : []).map((s: any, i: number) => ({
+    index: Number.isFinite(s.index) ? s.index : i,
+    durationSec: Math.max(1, Number(s.durationSec) || 3),
+    onScreenText: s.onScreenText ? String(s.onScreenText) : undefined,
+    narration: s.narration ? String(s.narration) : undefined,
+    title: i === 0,
+  }));
+  const footage = list.filter((a) => a.kind === 'video' && a.status === 'ready');
+  const music = list.find((a) => a.role === 'music' && a.status === 'ready') ?? null;
+  const transcripts = await transcriptsFor(ec.ctx, ec.production.project_id);
+  const captionsFrom = ec.upstream.captions?.from ?? 'none';
+
+  // Scenario-specific audio sources.
+  let primaryAudio: AssetRow | null = null;
+  let audioIsSpeech = false;
+  let sync: { audioAsset: AssetRow; offsetSec: number } | null = null;
+  let voiceover: AssetRow | null = null;
+
+  if (scenario === 'audio_only') {
+    primaryAudio = list.find((a) => a.kind === 'audio') ?? null;
+    const content = ec.production.config?.intake?.audioContent as string | undefined;
+    audioIsSpeech = content ? ['narration', 'podcast', 'mixed'].includes(content) : true;
+  }
+  if (scenario === 'video_plus_audio') {
+    const [rec] = await ec.ctx.db.query<{ audio_asset_id: string; offset_ms: number }>(
+      'SELECT audio_asset_id, offset_ms FROM sync_records WHERE project_id=$1 ORDER BY updated_at DESC LIMIT 1', [ec.production.project_id]);
+    if (rec) {
+      // The production's sync stage was approved to reach compose, so mark the record approved for QC too.
+      await ec.ctx.db.query('UPDATE sync_records SET approved=true WHERE project_id=$1 AND audio_asset_id=$2', [ec.production.project_id, rec.audio_asset_id]);
+      const audioAsset = list.find((a) => a.id === rec.audio_asset_id);
+      if (audioAsset) sync = { audioAsset, offsetSec: rec.offset_ms / 1000 };
+    }
+  }
+  if (scenario === 'video_only' || scenario === 'idea_only') {
+    voiceover = list.find((a) => a.role === 'voiceover' && a.status === 'ready') ?? null;
+  }
+
+  const rc = ec.upstream.roughcut;
+  const footageSegments = rc?.videoAssetId && Array.isArray(rc.keep)
+    ? rc.keep.map((k: { start: number; end: number }) => ({ assetId: rc.videoAssetId as string, start: k.start, end: k.end }))
+    : undefined;
+
+  const res = await composeProductionTimeline(ec.ctx, ec.production.project_id, ec.production.created_by, {
+    scenario, scenes, visuals: visualItems, footage, footageSegments,
+    primaryAudio, audioIsSpeech, sync, voiceover, music,
+    transcripts, wantCaptions: captionsFrom !== 'none', addCaptionsFromNarration: captionsFrom === 'narration',
+  });
+  await ec.ctx.db.query(`UPDATE projects SET stage='timeline' WHERE id=$1`, [ec.production.project_id]);
+  const fps = (await projectFrame(ec.ctx, ec.production.project_id)).settings.fps;
+  const audioDesc = res.hasAudio ? `audio on ${res.audioTracks.join(' + ')}${res.narrated ? '' : ' (not narrated)'}` : 'no audio (silent)';
+  return {
+    outputs: { ...res },
+    reasoning: `Composed a ${(res.durationFrames / fps).toFixed(1)}s timeline (${res.clipCount} clips, revision ${res.revision}) — ${audioDesc}.${res.warnings.length ? ' ' + res.warnings.join(' ') : ''}`,
+  };
+};
+
+interface ProdFinding { severity: 'error' | 'warning' | 'info'; code: string; message: string; hint?: string }
+
+/** AI-production-aware quality findings on top of the shared timeline checks — actionable, not pass/fail. */
+async function productionFindings(ec: ExecCtx, tl: import('@cutroom/shared').Timeline): Promise<ProdFinding[]> {
+  const out: ProdFinding[] = [];
+  const fps = tl.fps;
+  const duration = Math.max(0, ...tl.tracks.flatMap((t) => t.clips.map((c) => c.start + c.duration))) / fps;
+  const { settings, width, height } = await projectFrame(ec.ctx, ec.production.project_id);
+
+  // Aspect ratio of the composed frame must match the project format.
+  if (tl.width !== width || tl.height !== height)
+    out.push({ severity: 'error', code: 'aspect', message: `Composed frame ${tl.width}×${tl.height} does not match the project format ${width}×${height}.`, hint: 'Re-run composition.' });
+
+  // Placeholder (non-AI) visuals.
+  const fallbacks = Number(ec.upstream.visuals?.fallbacks ?? 0);
+  const totalVis = Array.isArray(ec.upstream.visuals?.items) ? ec.upstream.visuals.items.length : 0;
+  if (fallbacks > 0)
+    out.push({
+      severity: 'warning', code: 'placeholder_visuals',
+      message: `${fallbacks} of ${totalVis} scene visual(s) are local cosmic cards (procedural fallback), not generated/animated.`,
+      hint: 'Set OPENAI_API_KEY (IMAGE_PROVIDER=openai) or MEDIA_REMOTE_ENABLED=true, then regenerate the scenes.',
+    });
+
+  // Scenario-aware narration / captions expectations.
+  const compose = ec.upstream.compose as { narrated?: boolean; hasAudio?: boolean } | undefined;
+  const captionCount = tl.tracks.filter((t) => t.kind === 'caption').flatMap((t) => t.clips).length;
+  const scenario = ec.production.scenario;
+  const expectsSpeech = scenario === 'video_plus_audio' || scenario === 'idea_only'
+    || (scenario === 'audio_only' && ec.production.config?.intake?.audioContent !== 'music');
+  if (expectsSpeech && compose && !compose.narrated && captionCount === 0)
+    out.push({
+      severity: 'warning', code: 'no_words',
+      message: 'This video has neither spoken narration nor captions, but the scenario expects speech.',
+      hint: scenario === 'idea_only' ? 'Set OPENAI_API_KEY to voice the narration, or enable captions.' : 'Add captions or a voiceover.',
+    });
+  if (scenario === 'audio_only' && ec.production.config?.intake?.audioContent === 'music' && captionCount > 0)
+    out.push({ severity: 'info', code: 'music_captions', message: 'Captions were added to music-only content.', hint: 'Usually music videos have no captions.' });
+
+  // Pacing vs the requested target duration.
+  const target = Number(settings.targetDurationSec ?? 0);
+  if (target > 0 && duration > 0 && (duration < target * 0.5 || duration > target * 1.75))
+    out.push({ severity: 'info', code: 'pacing', message: `Final length ${duration.toFixed(1)}s differs from the ${target}s target.`, hint: 'Adjust scene durations or the target.' });
+  if (duration > 0 && duration < 3)
+    out.push({ severity: 'warning', code: 'too_short', message: `The video is only ${duration.toFixed(1)}s long.`, hint: 'Most viewers expect at least a few seconds per idea.' });
+
+  // Audio clipping from loudness analysis of any asset used on the timeline.
+  const usedIds = new Set(tl.tracks.flatMap((t) => t.clips.map((c) => c.assetId)).filter(Boolean) as string[]);
+  if (usedIds.size) {
+    const loud = await ec.ctx.db.query<{ asset_id: string; data: { clipping?: boolean; maxDb?: number } }>(
+      `SELECT asset_id, data FROM analysis_results WHERE kind='loudness' AND asset_id = ANY($1::uuid[])`, [[...usedIds]]);
+    if (loud.some((l) => l.data?.clipping))
+      out.push({ severity: 'warning', code: 'clipping', message: 'Source audio clips (peaks at/over 0 dB) in the mix.', hint: 'Lower the clip volume or replace the source.' });
+  }
+  return out;
+}
+
+const qc: StageExecutor = async (ec) => {
+  const tl = await loadTimeline(ec.ctx, ec.production.project_id);
+  const base = (await projectQc(ec.ctx, ec.production.project_id, tl.data)).map((i) => ({ severity: i.severity, code: i.stage, message: i.message } as ProdFinding));
+  const prod = await productionFindings(ec, tl.data);
+  const issues = [...prod, ...base];
+  const errors = issues.filter((i) => i.severity === 'error');
+  const warnings = issues.filter((i) => i.severity === 'warning');
+  return {
+    outputs: { revision: tl.revision, issues, errorCount: errors.length, warningCount: warnings.length },
+    reasoning: errors.length
+      ? `${errors.length} blocking issue(s) to fix before export: ${errors[0]!.message}`
+      : warnings.length
+        ? `No blocking errors, but ${warnings.length} quality note(s) to review — e.g. ${warnings[0]!.message}`
+        : `Quality checks passed with ${issues.length} informational note(s). Approve to export.`,
+  };
+};
+
+const exportStage: StageExecutor = async (ec) => {
+  const tl = await loadTimeline(ec.ctx, ec.production.project_id);
+  const blocking = (await projectQc(ec.ctx, ec.production.project_id, tl.data)).filter((i) => i.severity === 'error');
+  if (blocking.length) throw new Error(`Fix ${blocking.length} QC error(s) before export: ${blocking[0]!.message}`);
+  const exportId = crypto.randomUUID();
+  // Export at the project's chosen resolution/fps (the renderer takes the aspect from the project and
+  // the resolution from these settings) — honour the user's format instead of forcing 1080p.
+  const { settings: ps } = await projectFrame(ec.ctx, ec.production.project_id);
+  const settings = { resolution: ps.resolution, fps: ps.fps, quality: 'standard', audioBitrateKbps: 192, burnCaptions: true, preview: false };
+  await ec.ctx.db.query('INSERT INTO exports(id, project_id, settings, timeline_revision) VALUES ($1,$2,$3,$4)', [
+    exportId, ec.production.project_id, JSON.stringify(settings), tl.revision]);
+  const job = await enqueue(ec.ctx, 'render', { projectId: ec.production.project_id, payload: { exportId, settings, timeline: tl.data }, maxAttempts: 2 });
+  await ec.ctx.db.query('UPDATE exports SET job_id=$2 WHERE id=$1', [exportId, job.id]);
+  await ec.ctx.db.query(`UPDATE projects SET stage='export' WHERE id=$1`, [ec.production.project_id]);
+  return { outputs: { exportId, jobId: job.id, revision: tl.revision }, reasoning: `Render queued (export ${exportId.slice(0, 8)}) at ${ps.resolution} ${ps.aspect}. The MP4 appears in the project exports when it finishes.` };
+};
+
+export const defaultRegistry: Record<string, StageExecutor> = {
+  analyze, transcribe, sync, concept, script, storyboard, visuals, roughcut, voiceover, music, broll, graphics, captions, sound, compose, qc, export: exportStage,
+};
+
+/** Re-derives intake for a project (used when creating a production). */
+export async function intakeForProject(
+  ctx: Ctx, projectId: string, idea: string, forceScenario?: IntakeResult['scenario'],
+): Promise<IntakeResult> {
+  const list = await assets(ctx, projectId);
+  return classifyIntake({ assets: summaries(list), idea, forceScenario: forceScenario === 'empty' ? undefined : forceScenario });
+}
+
+/**
+ * Regenerates one scene's visual with the configured image provider (a fresh candidate), keeping the
+ * previous asset as an alternate. Scene-scoped: only invalidates downstream stages when visuals was
+ * already approved (so an approved composition is rebuilt with the new image).
+ */
+export async function regenerateSceneVisual(
+  ctx: Ctx, production: ProductionRow, sceneIndex: number, providers?: Providers,
+): Promise<{ ok: boolean; reason: string; assetId?: string; provider?: string; fallback?: boolean }> {
+  const stages = await getStages(ctx, production.id);
+  const visualsStage = stages.find((s) => s.stage_key === 'visuals');
+  if (!visualsStage || visualsStage.status === 'SKIPPED') return { ok: false, reason: 'This production has no visual-generation stage.' };
+  const storyboard = (stages.find((s) => s.stage_key === 'storyboard')?.outputs?.scenes
+    ?? stages.find((s) => s.stage_key === 'concept')?.outputs?.scenes ?? []) as any[];
+  const scene = storyboard.find((s) => Number(s?.index) === sceneIndex) ?? storyboard[sceneIndex];
+  if (!scene) return { ok: false, reason: `Scene ${sceneIndex + 1} not found in the storyboard.` };
+  const tone = String(stages.find((s) => s.stage_key === 'concept')?.outputs?.toneAndStyle ?? '').slice(0, 300);
+  const { width, height } = await projectFrame(ctx, production.project_id);
+  const provider = selectImageProvider(ctx.cfg);
+  const prompt = buildImagePrompt(scene, tone);
+  const dir = path.join(ctx.cfg.tmpDir, `regen-${crypto.randomBytes(4).toString('hex')}`);
+  await fsp.mkdir(dir, { recursive: true });
+  const engine = resolveVisualEngine(ctx.cfg, { claudeAvailable: !!providers?.claude, browserAvailable: (await sceneRenderStatus(ctx.cfg)).available });
+  try {
+    let made: { assetId: string; provider: string; source: string; kind: 'image' | 'video'; fallback: boolean; durationSec: number } | null = null;
+
+    // Prefer an animated local render (keeps a regenerated scene consistent with the rest).
+    if (engine === 'render' && providers?.claude) {
+      try {
+        const authored = await authorSceneCode(
+          providers.claude,
+          { index: sceneIndex, imagePrompt: scene.imagePrompt, visual: scene.visual, mood: scene.mood, purpose: scene.purpose, transition: scene.transition },
+          tone, width, height, AbortSignal.timeout(240_000),
+        );
+        if (!authored.ok || !authored.code) throw new Error(authored.reason);
+        const html = await buildSceneHtml(authored.code, { width, height });
+        const out = path.join(dir, 'scene.mp4');
+        const dsec = Math.max(2, Math.min(15, Number(scene.durationSec) || 5));
+        const rsig = AbortSignal.timeout(300_000);
+        // Same tiered strategy as the visuals stage: hardware WebGL first, then lean software.
+        try {
+          await renderSceneToVideo({ html, width, height, fps: 24, durationSec: dsec, outPath: out, cfg: ctx.cfg, signal: rsig, glBackend: 'hardware', timeoutMs: SCENE_HW_MS });
+        } catch {
+          await renderSceneToVideo({ html, width, height, fps: 15, durationSec: dsec, outPath: out, cfg: ctx.cfg, signal: rsig, glBackend: 'software', timeoutMs: SCENE_SW_MS });
+        }
+        const ing = await ingestGenerated(ctx, production.project_id, out, `AI visual — scene ${sceneIndex + 1} (regenerated)`, 'broll');
+        made = { assetId: ing.assetId, provider: 'claude-render:three', source: 'real', kind: 'video', fallback: false, durationSec: dsec };
+      } catch (e) {
+        await logEvent(ctx, production.id, 'visuals', 'warn', `Scene ${sceneIndex + 1} re-render failed (${(e as Error).message}); using a still.`);
+      }
+    }
+
+    // Still-image path (chosen engine, or render fallback).
+    if (!made) {
+      const out = path.join(dir, 'scene.png');
+      let used = provider;
+      try { await provider.generate({ prompt, width, height, index: sceneIndex }, out, ctx.cfg, AbortSignal.timeout(120_000)); }
+      catch { used = localImageProvider(); await used.generate({ prompt, width, height, index: sceneIndex }, out, ctx.cfg, AbortSignal.timeout(120_000)); }
+      const ing = await ingestGenerated(ctx, production.project_id, out, `AI visual — scene ${sceneIndex + 1} (regenerated)`, 'broll');
+      made = { assetId: ing.assetId, provider: used.name, source: used.source, kind: 'image', fallback: used.source === 'rule', durationSec: Math.max(1, Number(scene.durationSec) || 3) };
+    }
+
+    const items: any[] = Array.isArray(visualsStage.outputs?.items) ? [...visualsStage.outputs.items] : [];
+    const idx = items.findIndex((it) => Number(it.sceneIndex) === sceneIndex);
+    const prev = idx >= 0 ? items[idx] : null;
+    const alternates = [...(prev?.alternates ?? []), prev?.assetId].filter(Boolean).slice(-5);
+    const newItem = { sceneIndex, assetId: made.assetId, kind: made.kind, durationSec: prev?.durationSec ?? made.durationSec, provider: made.provider, fallback: made.fallback, prompt, alternates };
+    if (idx >= 0) items[idx] = newItem; else items.push(newItem);
+    await ctx.db.query('UPDATE production_stages SET outputs=$2, updated_at=now() WHERE id=$1', [visualsStage.id, JSON.stringify({ ...(visualsStage.outputs ?? {}), items })]);
+    await ctx.db.query('INSERT INTO production_assets(production_id, stage_key, asset_id, provider, source, meta) VALUES ($1,$2,$3,$4,$5,$6)', [
+      production.id, 'visuals', made.assetId, made.provider, made.source, JSON.stringify({ sceneIndex, prompt, fallback: made.fallback, regenerated: true })]);
+    await logEvent(ctx, production.id, 'visuals', 'info', `Regenerated scene ${sceneIndex + 1} visual with ${made.provider}${made.fallback ? ' (local fallback)' : ''}.`);
+    // Only composition (and its export chain) consumes the generated visuals — not graphics/captions.
+    if (visualsStage.status === 'APPROVED') await invalidateStages(ctx, production.id, ['compose', 'qc', 'export'], `Scene ${sceneIndex + 1} visual regenerated`);
+    return { ok: true, reason: `Regenerated scene ${sceneIndex + 1} with ${made.provider}.`, assetId: made.assetId, provider: made.provider, fallback: made.fallback };
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+export { summaries as assetSummaries, assets as projectAssets };
+export type { StageRow };

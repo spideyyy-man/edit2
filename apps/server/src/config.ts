@@ -1,0 +1,195 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+
+/**
+ * Local, keyless speech-to-text runs faster-whisper in a Python interpreter. If WHISPER_PYTHON is not
+ * set, auto-detect a `.venv-whisper` created in the repo root (see README / setup), so captioning works
+ * out of the box once that venv exists — no API key, nothing leaves the machine.
+ */
+function detectWhisperPython(): string {
+  if (process.env.WHISPER_PYTHON) return process.env.WHISPER_PYTHON;
+  for (const rel of ['.venv-whisper/Scripts/python.exe', '.venv-whisper/bin/python', '.venv-whisper/bin/python3']) {
+    const p = path.join(root, rel);
+    try { if (fs.existsSync(p)) return p; } catch { /* ignore */ }
+  }
+  return '';
+}
+
+/**
+ * Local, keyless text-to-speech via a bundled Piper binary + voice model. If PIPER_PATH is not set,
+ * auto-detect a `.piper` folder in the repo root (the Piper executable and the first .onnx voice in it),
+ * so generated narration can be voiced offline with no API key. Empty = no local TTS (narration stays
+ * a written script unless an OpenAI key is set).
+ */
+function detectPiper(): { path: string; voice: string } {
+  const binFromEnv = process.env.PIPER_PATH;
+  const candidates = binFromEnv ? [binFromEnv] : ['.piper/piper/piper.exe', '.piper/piper/piper', '.piper/piper.exe', '.piper/piper'].map((r) => path.join(root, r));
+  let bin = '';
+  for (const p of candidates) { try { if (fs.existsSync(p)) { bin = p; break; } } catch { /* ignore */ } }
+  let voice = process.env.PIPER_VOICE ?? '';
+  if (bin && !voice) {
+    try {
+      const dir = path.join(root, '.piper');
+      const onnx = fs.readdirSync(dir).find((f) => f.toLowerCase().endsWith('.onnx'));
+      if (onnx) voice = path.join(dir, onnx);
+    } catch { /* ignore */ }
+  }
+  return { path: bin, voice };
+}
+
+function num(name: string, fallback: number): number {
+  const v = process.env[name];
+  if (v === undefined || v === '') return fallback;
+  const n = Number(v);
+  if (!Number.isFinite(n)) throw new Error(`Env ${name} must be a number`);
+  return n;
+}
+
+export interface Config {
+  env: 'development' | 'production' | 'test';
+  port: number;
+  host: string;
+  /** Postgres URL. Empty = embedded PGlite in dataDir (dev/test only). */
+  databaseUrl: string;
+  dataDir: string;
+  storageDir: string;
+  tmpDir: string;
+  maxUploadBytes: number;
+  maxFilesPerUpload: number;
+  maxAssetsPerProject: number;
+  cookieSecure: boolean;
+  sessionDays: number;
+  /** Run the job worker inside the API process. */
+  inlineWorker: boolean;
+  workerConcurrency: number;
+  ffmpeg: string;
+  ffprobe: string;
+  ffmpegThreads: number;
+  jobTimeoutMs: number;
+  webDist: string;
+  brandName: string;
+  openaiApiKey: string;
+  anthropicApiKey: string;
+  anthropicModel: string;
+  whisperPython: string;
+  whisperModel: string;
+  /**
+   * Caption script for speech-to-text: 'auto' (default) and 'latin' romanise an Indic-script
+   * transcript to Latin letters (e.g. Tamil → "Tanglish"); 'native' keeps the original script.
+   * Latin-script languages (English, etc.) are unaffected.
+   */
+  captionScript: string;
+  /** Autonomous QC loudness revision: re-render rounds (0–3, default 1) and the target mean dBFS. */
+  qcReviseRounds: number;
+  qcTargetDb: number;
+  /** Path to the Claude Code CLI executable. Empty = auto-detect on PATH. Never hard-coded. */
+  claudeCliPath: string;
+  /** Model override for CLI tasks. Empty = the CLI's own default. */
+  claudeModel: string;
+  /** Master switch for local Claude Code integration. */
+  claudeEnabled: boolean;
+  /**
+   * Opt-in: allow AI Production media providers that send prompts/data to a remote service
+   * (e.g. Pollinations image generation, stock search). OFF by default so a production's creative
+   * content never leaves the machine without the user turning this on. Local generation always works.
+   */
+  mediaRemoteEnabled: boolean;
+  /** Which image generator AI Production uses: 'auto' | 'local' | 'pollinations' | 'openai'. */
+  imageProvider: string;
+  /** OpenAI image model when imageProvider resolves to openai (e.g. dall-e-3, gpt-image-1). */
+  openaiImageModel: string;
+  /** OpenAI TTS voice id for generated narration (alloy, echo, fable, onyx, nova, shimmer). */
+  ttsVoice: string;
+  /** Local Piper TTS executable (keyless narration). Empty = no local TTS. Auto-detected under `.piper`. */
+  piperPath: string;
+  /** Piper voice model (.onnx) paired with piperPath. Its sibling `.onnx.json` config is used automatically. */
+  piperVoice: string;
+  /** Pexels API key — enables genuine stock photo + video search/retrieval. Empty = unavailable. */
+  pexelsApiKey: string;
+  /** Jamendo client id — enables Creative-Commons music search/retrieval. Empty = unavailable. */
+  jamendoClientId: string;
+  /**
+   * How AI Production produces scene visuals: 'auto' | 'render' | 'image'.
+   *  - render: local Claude authors an animated HTML/Three.js scene, rendered offline to video
+   *            (keyless, no external calls). Needs a Chromium (bundled with Playwright) + Claude.
+   *  - image:  single still per scene via the image provider (OpenAI/Pollinations/local card).
+   *  - auto:   use the render engine when Claude + a browser are available, else the image provider.
+   */
+  visualEngine: string;
+  /**
+   * Chromium executable for offline scene rendering. Empty = auto-resolve (Playwright's bundled
+   * browser, or any installed ms-playwright chrome build). Never a remote download at render time.
+   */
+  chromePath: string;
+  storage: 'local' | 's3';
+  s3: { bucket: string; region: string; endpoint: string; forcePathStyle: boolean; accessKeyId: string; secretAccessKey: string };
+  signedUrlTtlSec: number;
+  cacheDays: number;
+}
+
+export function loadConfig(overrides: Partial<Config> = {}): Config {
+  const env = (process.env.NODE_ENV as Config['env']) ?? 'development';
+  const dataDir = path.resolve(process.env.DATA_DIR ?? path.join(root, 'data'));
+  const cfg: Config = {
+    env,
+    port: num('PORT', 8799),
+    host: process.env.HOST ?? '127.0.0.1',
+    databaseUrl: process.env.DATABASE_URL ?? '',
+    dataDir,
+    storageDir: path.join(dataDir, 'storage'),
+    tmpDir: path.join(dataDir, 'tmp'),
+    maxUploadBytes: num('MAX_UPLOAD_MB', 4096) * 1024 * 1024,
+    maxFilesPerUpload: num('MAX_FILES_PER_UPLOAD', 20),
+    maxAssetsPerProject: num('MAX_ASSETS_PER_PROJECT', 500),
+    cookieSecure: process.env.COOKIE_SECURE ? process.env.COOKIE_SECURE === 'true' : env === 'production',
+    sessionDays: num('SESSION_DAYS', 14),
+    inlineWorker: (process.env.INLINE_WORKER ?? 'true') === 'true',
+    workerConcurrency: num('WORKER_CONCURRENCY', 2),
+    ffmpeg: process.env.FFMPEG_PATH ?? 'ffmpeg',
+    ffprobe: process.env.FFPROBE_PATH ?? 'ffprobe',
+    ffmpegThreads: num('FFMPEG_THREADS', 0),
+    jobTimeoutMs: num('JOB_TIMEOUT_MIN', 60) * 60_000,
+    webDist: path.join(root, 'apps/web/dist'),
+    brandName: process.env.BRAND_NAME ?? 'EDIT2',
+    openaiApiKey: process.env.OPENAI_API_KEY ?? '',
+    anthropicApiKey: process.env.ANTHROPIC_API_KEY ?? '',
+    anthropicModel: process.env.ANTHROPIC_MODEL ?? 'claude-sonnet-5-5',
+    whisperPython: detectWhisperPython(),
+    whisperModel: process.env.WHISPER_MODEL ?? 'base',
+    captionScript: (process.env.CAPTION_SCRIPT ?? 'auto').toLowerCase(),
+    qcReviseRounds: Math.max(0, Math.min(3, num('QC_REVISE_ROUNDS', 1))),
+    qcTargetDb: num('QC_TARGET_DB', -18),
+    claudeCliPath: process.env.CLAUDE_CLI_PATH ?? '',
+    claudeModel: process.env.CLAUDE_MODEL ?? '',
+    // Off by default under NODE_ENV=test so the suite is deterministic and never spends
+    // subscription credits on the local CLI. Set CLAUDE_ENABLED=true to opt a test in.
+    claudeEnabled: (process.env.CLAUDE_ENABLED ?? (env === 'test' ? 'false' : 'true')) === 'true',
+    mediaRemoteEnabled: (process.env.MEDIA_REMOTE_ENABLED ?? 'false') === 'true',
+    imageProvider: (process.env.IMAGE_PROVIDER ?? 'auto').toLowerCase(),
+    openaiImageModel: process.env.OPENAI_IMAGE_MODEL ?? 'dall-e-3',
+    ttsVoice: process.env.TTS_VOICE ?? 'alloy',
+    ...(() => { const p = detectPiper(); return { piperPath: p.path, piperVoice: p.voice }; })(),
+    pexelsApiKey: process.env.PEXELS_API_KEY ?? '',
+    jamendoClientId: process.env.JAMENDO_CLIENT_ID ?? '',
+    visualEngine: (process.env.VISUAL_ENGINE ?? 'auto').toLowerCase(),
+    chromePath: process.env.CHROME_PATH ?? process.env.PLAYWRIGHT_CHROME_PATH ?? '',
+    storage: process.env.STORAGE === 's3' ? 's3' : 'local',
+    s3: {
+      bucket: process.env.S3_BUCKET ?? '',
+      region: process.env.S3_REGION ?? 'auto',
+      endpoint: process.env.S3_ENDPOINT ?? '',
+      forcePathStyle: process.env.S3_FORCE_PATH_STYLE === 'true',
+      accessKeyId: process.env.S3_ACCESS_KEY_ID ?? '',
+      secretAccessKey: process.env.S3_SECRET_ACCESS_KEY ?? '',
+    },
+    signedUrlTtlSec: num('SIGNED_URL_TTL_SEC', 900),
+    cacheDays: num('STORAGE_CACHE_DAYS', 3),
+    ...overrides,
+  };
+  if (cfg.storage === 's3' && !cfg.s3.bucket) throw new Error('STORAGE=s3 requires S3_BUCKET');
+  if (cfg.env === 'production' && !cfg.databaseUrl) throw new Error('DATABASE_URL is required in production');
+  return cfg;
+}

@@ -1,0 +1,33 @@
+# Render Blueprint: Dashboard → New → Blueprint → pick this repo.
+# Creates the web service (Docker), a Postgres database and a persistent disk for media.
+services:
+  - type: web
+    name: cutroom
+    runtime: docker
+    plan: starter            # 512 MB RAM. If 1080p exports fail with out-of-memory, switch to "standard".
+    region: oregon
+    healthCheckPath: /api/health
+    autoDeploy: true
+    disk:
+      name: cutroom-media
+      mountPath: /data
+      sizeGB: 20
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: cutroom-db
+          property: connectionString
+      - key: SETTINGS_KEY      # encrypts API keys saved on the Settings page
+        generateValue: true
+      - key: WORKER_CONCURRENCY
+        value: "1"
+      - key: FFMPEG_THREADS
+        value: "2"
+      - key: MAX_UPLOAD_MB
+        value: "4096"
+
+databases:
+  - name: cutroom-db
+    plan: basic-256mb
+    databaseName: cutroom
+    user: cutroom

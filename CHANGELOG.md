@@ -1,0 +1,350 @@
+# Changelog
+
+## 0.5.15 — 2026-11-22 — Test-suite memory hardening (sharded full run) + full-suite verification
+- **The full suite now completes on the 16 GB dev machine without an OOM kill.** Prior full runs were
+  killed under system memory pressure. Diagnosed with a PID probe: the forks pool **already** recycles a
+  **fresh child process per test file** (consecutive files get distinct PIDs even with
+  `fileParallelism:false`), so per-file native/WASM memory is reclaimed on process exit — there was **no
+  monotonic worker leak to fix**. The real risk was peak RSS + blast radius of one ~13 min run. Fix:
+  `vitest.config.ts` pins `poolOptions.forks.singleFork:false` (guards the verified recycling against a
+  future regression to the memory-bad single-process mode) with a comment; `package.json` adds
+  `test:shard1/2/3` (`vitest run --shard=n/3`) so a full run can be done as 3 separate node invocations —
+  each a bounded pass whose peak is one shard, and a memory kill loses only one shard, not the run.
+- **Verified.** Full suite run as 3 shards, all green: **122 tests passed, 0 failed, 2 intentionally
+  skipped** (`large-upload`, `claude-integration` — both opt-in/key-gated), ~457 s total (139 + 251 + 68),
+  no memory kill. This is also the clean full-suite confirmation for 0.5.14 (vocal-energy emphasis).
+
+## 0.5.14 — 2026-11-21 — Pacing listens to the delivery (vocal-energy emphasis)
+- **Emphasis now hears how a line was said, not just what it was.** 0.5.13 scored emphasis from the
+  transcript (punctuation, content words, dwell). It now also folds in the **vocal energy** of the
+  delivered line: a loudness envelope of the footage audio is measured (`loudnessEnvelope` — one keyless,
+  low-rate PCM decode, RMS per 50 ms), normalised against the clip's median speech level, so a line
+  delivered with energy earns a longer beat **even with no sentence-final punctuation**. When the
+  envelope is available the weights become punctuation 0.30 / content 0.25 / dwell 0.20 / **energy 0.25**;
+  with no audio envelope it degrades exactly to 0.13's transcript-only score. `media/ffmpeg.ts`
+  (`loudnessEnvelope`), `editing.ts` (`phraseEmphasis` + `EnergyAt`), `ai/production/stages.ts` (builds
+  the envelope + `energyAt`, wrapped in try/catch so pacing never depends on it).
+- **Still sync-safe and keyless.** Energy only feeds the beat length; it never changes the speech. The
+  decode is a single ffmpeg pass on the footage already on disk; any failure falls back silently.
+- **Verified.** `editing.test.ts` (+1): the same function-word line with no punctuation is held a beat
+  **> 0.12 s longer when delivered loud vs flat**, and longer than the words-alone score — proving energy
+  adds a beat the transcript misses. `loudness-envelope.test.ts` (new, real ffmpeg): a quiet-then-loud
+  tone reads as low RMS in its first half and **> 3× that in its loud half**, so the envelope genuinely
+  tracks delivery energy.
+
+## 0.5.13 — 2026-11-21 — Editorial pacing: hold a beat after an emphasised line
+- **Cut timing now adapts to the content.** The rough cut collapsed every pause to the same fixed
+  padding — correct, but robotic. It now keeps a longer **beat** (breathing room) after an emphasised,
+  high-information line and trims flat stretches tight. Emphasis is scored **deterministically** from the
+  transcript word timings: sentence-final punctuation, how content-heavy the last few words are (vs.
+  function words), and how long the speaker themselves dwelt. `editing.ts` (`phraseEmphasis`, pacing in
+  `proposeCuts`); wired into the rough-cut stage with `maxHold: 0.8 s`, reported as `beatsHeld` / "Held a
+  longer beat after N emphasised line(s)". `ai/production/stages.ts`.
+- **Sync-safe by construction.** Pacing only varies how much of an existing **pause** is retained — it
+  never speeds up, slows or stretches the speech — so pitch is untouched and the synced clean-audio path
+  (video + separate audio) stays aligned (the same keep ranges drive both video and dialogue). Opt-in:
+  with no transcript, or when pacing isn't requested, behaviour is exactly the old fixed-padding trim.
+- **Verified** (`editing.test.ts`, +1): a sentence-ending, content-heavy line followed by a 1.2 s pause
+  retains a > 0.5 s beat; a function-word line with a short pause stays at ~0.15 s padding — the strong
+  line breathes > 0.25 s longer. Baseline (no pacing) collapses both to the fixed 0.15 s, so existing
+  behaviour is unchanged. Temporal property, so verified deterministically; the four-scenario real-render
+  suite confirms the pipeline still renders valid synced MP4s with pacing active.
+
+## 0.5.12 — 2026-11-21 — Visual coverage repair: a failed scene never leaves a black hole
+- **The autonomous visual-QC step, done deterministically (no wasteful re-render).** A scene whose own
+  visual failed to generate left its slot with **no clip at all** — a black hole — and because an
+  uncovered span is treated as *intentional* black downstream, it was never even flagged. Compose now
+  guarantees every scene slot is covered: it uses the scene's own visual, else the **nearest adjacent
+  real visual**, held across the slot (via the 0.5.11 last-frame fill). This reuses real adjacent pixels
+  and **never fabricates footage** — the only honest keyless alternative to a black gap. Repairs are
+  surfaced in `warnings` ("N scene(s) had no generated visual; covered by holding the adjacent shot")
+  and the held clip is labelled `Scene N (held)`. `ai/production/compose.ts`.
+- **Engineering choice (explicit):** this fixes the defect *before* the render, in one pass. The
+  alternative mission framing — render, measure black, re-render, keep the best — would **double render
+  time** on this iGPU laptop for an identical result and would mean the shared render handler silently
+  editing a *manual* user's timeline; both are the wrong trade. The render handler still inspects the
+  actual output (black/frozen detection → `qc.checks`), so prevention + that measurement closes the
+  loop. The audio-loudness loop stays a true re-render loop because gain interacts with the mix
+  non-trivially and must be re-measured.
+- **Verified on a real render, before/after.** 3 scenes where the MIDDLE scene has no visual; avg RGB at
+  the middle slot (3 s) — **before**: `(0,1,0)` black; **after**: `(187,55,41)` red (the held neighbour).
+  Frames: `e2e-artifacts/coverage-before-3s.png`, `coverage-after-3s.png`. New real-render test
+  `apps/server/test/production-coverage.test.ts`: compose reports the repair, scene 1's clip reuses the
+  adjacent asset, and the rendered middle slot is red, not black.
+- **Test flake hardened.** `production-stock.test.ts`'s two `beforeAll` hooks had no explicit timeout, so
+  under the extra CPU contention of the new real-render test files they could exceed vitest's 10 s
+  default (app bootstrap + an offline ffmpeg card) and fail setup. Given the explicit `60_000` the other
+  heavy suites already use. Not a product change; `production-stock.test.ts` passes 15/15 in isolation.
+
+## 0.5.11 — 2026-11-21 — Visual quality: a shot never cuts to black (hold last frame to fill its slot)
+- **Editorial correctness fix.** A video clip whose timeline slot outlasts its source was rendering
+  **black for the remainder** — `eof_action=pass` draws nothing over the black canvas once the source
+  ends. This bit generated videos hardest: compose stretches the **last scene to cover the whole audio
+  spine** (`compose.ts`), so an idea-only video with (say) a 15 s narration and a 5 s final scene clip
+  ended on **~10 s of black**. The render plan now **holds the clip's last frame** (`tpad=stop_mode=
+  clone`) to fill the slot, so a shot never falls to black mid-scene. Applied in both the normal and the
+  reel cover-fill branches, before fades, so the fade-out still lands on the held frame. Images were
+  already fine (looped on input); footage trimmed to its source is unaffected (no deficit → no pad).
+  `render/plan.ts`.
+- **Verified on real renders, before/after.** A 1 s green clip placed in a 4 s slot: the frame at
+  **3.5 s** (2.5 s past the source) is now the held green frame, not black. Measured avg RGB at 3.5 s —
+  **before** `eof_action=pass`: `(0,1,0)` (black); **after** `tpad clone`: `(8,124,53)` (green). Frames:
+  `e2e-artifacts/holdfill-before-3.5s.png`, `holdfill-after-3.5s.png`. New real-render test
+  `apps/server/test/render-holdfill.test.ts` asserts the held tail is clearly green and not black.
+
+## 0.5.10 — 2026-11-21 — Fix stale scenario assertion left by 0.5.9
+- **Regression fix.** 0.5.9 shipped the cross-dissolve layout (scenes alternate across the `video` and
+  `broll` tracks) but left one assertion in `production-scenarios.test.ts` ("idea-only, no TTS") still
+  expecting all 3 scenes on the `video` track; with the dissolve layout that track now holds 2 (scenes
+  0, 2) and `broll` holds 1 (scene 1), so the test failed (`expected 2 to be 3`). The assertion now
+  counts scene visuals across both the `video` and `broll` tracks (`=== 3`), preserving its intent —
+  "all three scenes were placed" — rather than weakening it. No production code changed.
+- Full default suite now green: **117 passed, 2 skipped** (the 2 opt-in `large-upload` /
+  `claude-integration` tests). `apps/server/test/production-scenarios.test.ts`.
+
+## 0.5.9 — 2026-11-21 — True cross-dissolves + scene-render retry
+- **Real cross-dissolves between scenes** (replacing the hard cuts of 0.5.8). The timeline forbids
+  same-track overlap, so consecutive generated scenes now alternate between the `video` (bottom) and
+  `broll` (top) tracks and overlap by one transition: the render draws b-roll over video, so a b-roll
+  scene fades in (dissolving over the video scene beneath) and later fades out (revealing the next
+  video scene) — a genuine dissolve, no overlap error, no dip-to-black. Verified by sampling a frame
+  mid-transition between a red and a green scene and asserting both channels are present
+  (`render-dissolve.test.ts`). `ai/production/compose.ts`.
+- **Scene code gets one retry before falling back.** The visuals stage now re-authors + re-renders a
+  Claude Three.js scene once if the first attempt fails validation/render, so more scenes end up as
+  genuine animated 3D instead of a cosmic-card fallback. Bounded (2 attempts, on failure only, aborts
+  respected). `ai/production/stages.ts`.
+- All four-scenario real renders + compose tests stay green; full suite 116 passed / 2 skipped before
+  this change.
+
+## 0.5.8 — 2026-11-21 — Richer generated video: cosmic fallbacks, clean cuts, a music bed
+- **The fallback is no longer a flat "plain colour background".** The local, offline image provider now
+  renders a **procedural cosmic card** — a radial nebula glow over deep space, a deterministic starfield
+  (hash-threshold `geq`) with soft bloom, vignette and fine grain — instead of a two-colour gradient. A
+  scene that can't render as animated 3D still reads cinematically. Renamed `local:gradient-card` →
+  `local:cosmic-card`. `providers/media.ts`.
+- **No more dip-to-black between scenes.** Compose laid each scene fading out to black then the next
+  fading up from black, which read as a flat flicker at every cut. Scenes are now **clean hard cuts**
+  edge-to-edge (only the very start fades up and the very end fades down). (A true cross-dissolve needs
+  multi-track z-ordering — the timeline model forbids same-track overlap — tracked as a follow-up.)
+  `ai/production/compose.ts`.
+- **A silent generated video is now scored.** For idea-only productions with no uploaded music, the
+  `music` stage **synthesises a keyless ambient bed** (a soft evolving minor-chord drone — detuned sine
+  partials, slow tremolo, low-pass warmth, echo, in/out fades) with ffmpeg and uses it as the score;
+  when music is the only audio it sits up front (0.8) and the loudness QC pass levels the final mix.
+  Honest: genuinely-generated audio labelled `rule`, not a licensed track. `providers/media.ts`
+  (`renderAmbientBed`), `ai/production/stages.ts` (music stage), compose music gain.
+- Tests: the cosmic card is detail-rich (not a flat gradient), the ambient bed is real, audible,
+  non-clipping audio (`media-generate.test.ts`); all four-scenario real renders + compose tests stay green.
+
+## 0.5.7 — 2026-11-20 — Autonomous QC revision loop (audio loudness)
+- **The renderer now checks its own output and fixes it.** After the real render, it measures the
+  actual mix loudness (volumedetect) and, if the mix is **too quiet or clipping**, re-renders once with
+  a computed **master gain** toward a target (-18 dBFS mean by default) — then keeps whichever output is
+  objectively closer to target and never finalises a worse one. Bounded by `QC_REVISE_ROUNDS` (0–3,
+  default 1), skipped for preview renders, and silent/near-silent mixes are left alone (no noise-boosting).
+  The gain is peak-guarded so a boost never pushes the mix into clipping. Decisions are measured on the
+  rendered media, not the plan. `render/revise.ts`, `render/plan.ts` (`masterGain`), `render/render.ts`,
+  `config.ts` (`qcReviseRounds`, `qcTargetDb`).
+- The export's `qc` now records `revisions[]` (round, gain, measured mean/peak, clipping, kept) and the
+  final `masterGain`, so the revision history is inspectable.
+- Tests: decision helpers (boost quiet toward target, cap at peak, attenuate clipping, score with
+  penalty, leave silence alone); and a **real render** — a deliberately quiet mix is re-rendered louder
+  and the improved version kept (`revise.test.ts`, `render-revise.test.ts`). Existing real-render tests
+  (production-render, render-fill) stay green after the render refactor.
+
+## 0.5.6 — 2026-11-20 — Editorial intelligence: transcript-aware pacing + canvas matches the footage
+- **Rough cut now uses the transcript, not just silence.** The stage passed empty words, so filler
+  removal never ran. It now feeds the word timings in, so the cut also trims **filler sounds**
+  (expanded to language-agnostic hesitations incl. romanised Tamil "aa"/"mm") and **stutters** (an
+  immediately repeated word — "naan naan", "the the" — drops the first take). Conservative by design:
+  meaningful words/particles are never cut, and with no transcript it falls back to pause-only. The
+  stage reports how many pause vs filler/stutter cuts it made. `editing.ts`, `stages.ts`.
+- **The canvas matches the footage orientation.** A footage production now auto-selects the project
+  aspect from the footage (vertical → 9:16, square → 1:1, landscape → 16:9) when every clip agrees and
+  it differs from the current aspect — so a vertical reel renders **full-frame natively** instead of
+  being pillarboxed (the blurred fill from 0.5.5 remains only as a fallback for forced mismatches).
+  `ai/intake.ts` (`aspectForFootage`), `routes/production.ts` (applied in `startProduction`).
+- Verified on real footage: `edit_raw.mp4` (1080×1920) → production started at 16:9 auto-switched to
+  **9:16**, rendered **720×1280 full-frame** with **Tanglish captions** burned from the transcript; the
+  pacing engine correctly made 0 cuts on an already-edited clip. Frame: `e2e-artifacts/live-reel-frame.png`.
+- Tests: filler removal keeps Tamil content words while cutting "aa"/"mm"; stutter removal drops the
+  first of a repeated word in any language; no fillers cut without a transcript; `aspectForFootage`
+  buckets portrait/landscape/square and returns null on mixed/empty (27 editing+intake tests green).
+
+## 0.5.5 — 2026-11-20 — Tanglish captions + no more pillarbox bars on reels
+- **Captions can render romanised ("Tanglish") instead of native Indic script.** A Tamil (or Hindi,
+  Telugu, Kannada, Malayalam, Bengali, Gujarati, Punjabi, Odia, Sinhala, Marathi, Nepali, Sanskrit)
+  transcript is transliterated to clean Latin letters — e.g. `வணக்கம் நண்பர்களே` → `vanakkam
+  nanparkale`. Controlled by `CAPTION_SCRIPT` (`auto` default = romanise Indic; `native` = keep the
+  script). Latin-script languages are untouched. Uses **aksharamukha** (Tamil-aware → ISO 15919, with
+  combining diacritics stripped) in the whisper venv; romanisation degrades to native script on any
+  failure and never breaks transcription. This also sidesteps needing an Indic caption font.
+  `scripts/transcribe.py`, `config.ts` (`captionScript`), `providers.ts`.
+- **Vertical reels no longer get plain black bars.** A full-frame video whose aspect differs from the
+  project (e.g. a 1080×1920 reel in a 16:9 timeline) was letterboxed against the black canvas — the
+  "plain colour background in every video". The renderer now paints a **blurred cover-fill** of the same
+  footage behind the sharp, aspect-preserved clip (the signature reel look), so the frame is always
+  filled. Hidden automatically when the clip already matches the frame. `render/plan.ts`.
+- Tests: a vertical clip rendered in a 16:9 project now has bright (filled) side columns, not near-black
+  bars (`render-fill.test.ts`); existing real-render + e2e suites stay green. Before/after frames from
+  real footage in `e2e-artifacts/fill-demo-OLD.png` / `fill-demo-NEW.png`.
+
+## 0.5.4 — 2026-11-20 — Faster scene renderer + all four scenarios verified live
+- **Scene renderer is materially faster.** The offline Chromium renderer captured each frame as a PNG
+  (CPU-heavy to compress, slow to write); it now captures **JPEG q92** intermediate frames and the
+  visuals stage renders at **24 fps** instead of 30. Visually identical after the H.264 encode, but it
+  makes multi-scene live renders finish in minutes instead of timing out. `sceneRender.ts`, `stages.ts`.
+- **All four scenarios verified LIVE** (real local Claude authoring + faster-whisper + the offline
+  Three.js render engine, nothing stubbed), each producing a validated 1280×720 H.264/AAC MP4:
+  idea-only (12s, 2 Claude-animated scenes + narration captions), audio-only (5s, 3 Claude-animated
+  scenes over the audio), video-only (7s, real footage + whisper captions), video+audio (5s, synced).
+  Per-scene render still degrades honestly to a still/gradient card and QC flags placeholders.
+- Added `apps/server/live-render.mts`: an in-process live driver (not a test) that runs any subset of
+  the four scenarios through the real pipeline with real providers and writes MP4s to `e2e-artifacts/`.
+
+## 0.5.3 — 2026-11-20 — Four-scenario real-render e2e + export honours the chosen resolution
+- **Export now renders at the project's chosen resolution/fps**, not a hard-coded 1080p. The production
+  `export` stage read its resolution from a literal `'1080p'`, so a 720p (or 1440p/2160p) project still
+  exported 1080p. It now takes resolution + fps from the project settings (the renderer already took the
+  aspect from the project), so 16:9/9:16/1:1/4:5 at 720p–2160p all export at the format the user picked.
+- **New end-to-end test drives the REAL pipeline to a real MP4 for all four scenarios**
+  (`production-e2e.test.ts`): the default stage registry, the real timeline composer, real ffmpeg render
+  and real Postgres — only the local-Claude boundary is substituted (it is disabled under NODE_ENV=test),
+  and scene visuals use the offline local image engine. Inputs are synthesized with ffmpeg so "video",
+  "audio" and "video+audio" are genuine media. Each scenario is driven through every approval to a
+  validated export, and the renderer's own ffprobe is asserted (video stream present; audio stream present
+  for audio-only and video+audio; correct 1280×720 frame for a 720p/16:9 project). Finished MP4s are
+  copied to `e2e-artifacts/` for inspection.
+- Verified: idea-only → generated cards + narration captions → silent MP4; video-only → footage edited +
+  captioned; audio-only → audio preserved under sourced visuals; video+audio → clean audio synced onto the
+  footage. All four produce playable 1280×720 H.264/AAC files.
+
+## 0.5.2 — 2026-11-20 — Choose the production mode (not only auto-detect)
+- **The start page now has a Mode dropdown.** Audio only · Video only · Audio and video · No audio,
+  no video (idea only) — or **Auto-detect from media** (default, the previous behaviour). The choice
+  flows through intake so the stage plan below updates immediately to match the selected mode.
+- Intake honours a user-selected scenario (`forceScenario`) while still computing audio/speech/stages
+  *for that scenario*, so the plan stays internally consistent. The result now reports `selected`
+  (the user picked a mode) and `detectedScenario` (what auto-detect would have chosen) so the UI can
+  show a quiet "auto-detect would pick …" hint when they differ.
+- **Honest about mismatches.** Forcing a mode whose media is absent (e.g. "Video only" with no video,
+  or "Idea only" with media uploaded) is allowed but stated plainly in the scenario panel rather than
+  failing silently; stages still degrade honestly downstream.
+- API: `POST /api/productions` and `POST /api/projects/:id/productions` accept an optional `scenario`;
+  `POST /api/projects/:id/intake` accepts an optional `scenario` for the live plan preview.
+- Tests: forced-mode overrides detection (video_plus_audio→video_only drops sync), idea_only ignores
+  media, matching choice is honoured, and a missing-media mode says so.
+
+## 0.5.1 — 2026-11-20 — Talking-head editing + keyless captions
+- **Fixed footage editing, which was broken at step one.** The `analyze` stage joined `analysis_results`
+  and `assets` (both have a `kind` column) and selected `kind` unqualified, so the query always threw
+  *"column reference kind is ambiguous"* and **every** footage edit failed immediately. Now qualified.
+- **A talking-head is captioned, not re-narrated.** A single clip with its own speech classifies as
+  `video_only`; that pipeline now **transcribes its own audio and burns captions from it**, and **skips
+  `concept` and `voiceover`** when the footage already has speech (no invented concept, no generated
+  narration talking over the person). Silent footage still gets a concept + generated voiceover.
+- **Keyless local captions actually work.** `scripts/transcribe.py` now decodes the WAV itself (stdlib
+  `wave` + numpy) instead of letting faster-whisper open it via PyAV — fixing transcription on Python
+  3.13 / modern PyAV (which dropped the `metadata_errors` arg faster-whisper passed). `WHISPER_PYTHON`
+  auto-detects a `.venv-whisper` in the repo root, so captioning works offline once faster-whisper is
+  installed there — no API key, nothing leaves the machine.
+- Verified end-to-end on real vertical talking-head clips: upload → local STT → edit → burned-in,
+  correctly-timed captions → 1080×1920 MP4, footage and audio preserved.
+- Tests: `video_only`-with-speech plan gating (transcribe/captions on, concept/voiceover off) and silent
+  `video_only` (concept/voiceover on); a regression test that runs the real `analyze` stage and asserts
+  it no longer fails on the ambiguous join.
+
+## 0.5.0 — 2026-11-20 — Claude-rendered animated visuals (keyless)
+- **Visuals are now real motion, not flat cards.** A new local, keyless visual engine has **local
+  Claude author an animated Three.js scene per shot**, which is **rendered offline to an MP4 clip**
+  with the bundled Chromium (Playwright) + ffmpeg. No image/video model, no API key, and the render
+  runs with the **network disabled** — nothing about the production leaves the machine. This replaces
+  the gradient-card output for idea/audio scenarios when Claude + a Chromium are present.
+- Engine selection via `VISUAL_ENGINE` (`auto` | `render` | `image`); `auto` prefers the render
+  engine when available. Each scene **degrades independently**: a failed render falls back to a still
+  image, a failed still to a local gradient card — every outcome labelled honestly (`real` vs `rule`).
+  Scene code is **sanitised** (no network/import/eval/HTML-injection) and rendered in the Chromium
+  sandbox; text (titles/captions) stays on the timeline, not baked into clips.
+- **Fixed the caption/scene-title overlap**: when captions occupy the bottom of the frame, a scene's
+  lower-third title is raised to the upper third instead of colliding with them (`titleGraphicPlacement`).
+- Capability reporting: `video` now reports the local render engine (`claude-render:three`, `real`,
+  local) when available, with honest setup guidance when not. Per-scene regeneration also re-renders
+  animated scenes when the engine is active. The workspace plays rendered scenes inline (hover to play).
+- New: `providers/sceneRender.ts` (offline renderer + browser resolution), `ai/sceneCode.ts` (scene
+  authoring + validation), bundled `apps/server/assets/three.min.js`.
+- Env: `VISUAL_ENGINE`, `CHROME_PATH`. Setup: `npx playwright install chromium` (one-time, if no browser).
+- Tests: scene-code validation/sanitisation, HTML self-containment, engine resolution, title/caption
+  placement, and a real **offline render → valid MP4** (opt-in; skips without a Chromium).
+
+## 0.4.2 — 2026-11-19 — Stock security, previews & dependency-aware reset
+- **Security**: stock selection now uses server-signed, short-lived HMAC **refs** instead of
+  client-submitted URLs/licence/author — the server only downloads and stores data it produced from a
+  genuine provider response; tampered or expired selections are rejected. SSRF downloads are hardened:
+  **every redirect hop is re-validated** (manual redirects), **private/loopback/link-local/metadata
+  hosts are blocked** (incl. 169.254.169.254), https-only, size-capped, and content-type restricted to
+  media. Raw provider URLs are never exposed to the client.
+- **Previews**: a same-origin preview **proxy** (`GET /api/productions/:id/stock/preview?ref=…`) serves
+  thumbnails and playback so the strict CSP is preserved; the UI has real **image/video/audio players**
+  with provider, author, duration, resolution and licence shown. Items without a preview URL are not
+  shown as previewable.
+- **Dependency-aware reset**: `POST /api/productions/:id/reset` accepts a changed asset `role` and
+  invalidates only the stages that genuinely consume it (e.g. a music change ⇒ compose/qc/export, not
+  concept/storyboard/visuals); `GET …/reset/plan` previews exactly what will regenerate before running.
+  Per-scene visual regeneration now invalidates only composition/export, not graphics/captions.
+- Provider failures are surfaced in search results (`errors[]`) instead of being silently swallowed.
+- Tests: signed-ref round-trip/tamper/expiry, SSRF (private-IP block + redirect-hop validation),
+  oversized + non-media rejection, trusted-provenance select, and role-scoped reset.
+
+## 0.4.1 — 2026-11-19 — Stock sourcing & post-start media
+- **Stock-media sourcing**: genuine search + licence-tracked retrieval — **Pexels** photos/clips
+  (`PEXELS_API_KEY`) and **Jamendo** Creative-Commons music (`JAMENDO_CLIENT_ID`). Search/preview/select
+  in the production workspace; downloads are SSRF-guarded (https + host-allowlisted to configured
+  providers + size-capped + media-validated) and store the provider, source URL, author and licence.
+  Unconfigured ⇒ honest `unavailable` (uploads still work). New: `GET /api/media/stock/capabilities`,
+  `GET /api/productions/:id/stock`, `POST /api/productions/:id/stock/select`.
+- **Post-start media management**: add/remove/role/preview media after a production starts, then
+  **Re-run** from the first stage with dependency-aware invalidation (`resetFrom`) that preserves
+  earlier approved work and skipped stages. New: `POST /api/productions/:id/reset`.
+- Capability reporting now reflects real stock/music provider state.
+- Tests: stock provider parsing (Pexels images/video, Jamendo music), SSRF allowlist (unit + e2e),
+  licence-tracked select→asset, capability reporting, and `resetFrom` invalidation.
+- Env: `PEXELS_API_KEY`, `JAMENDO_CLIENT_ID`.
+
+## 0.4.0 — 2026-11-19 — AI Production
+- New **AI Production** experience (`/ai`): persistent, approval-driven workflow engine (DB-backed
+  state machine, background stage jobs, auto-advance, downstream dependency invalidation, restart-resumable)
+  that turns an idea / audio / video / video+clean-audio into a real rendered MP4 — reusing the existing
+  timeline, render and job infrastructure (no second editing engine).
+- All four scenarios work as real media pipelines (verified by probing exported streams): original audio is
+  preserved per scenario; video+clean-audio applies the computed sync offset, mutes the embedded scratch
+  audio and uses the clean audio as dialogue; music-only is never captioned; idea-only is honestly flagged
+  `narrated:false` when no voice is available.
+- Media providers: **OpenAI Images** (semantic generation, with `OPENAI_API_KEY`) / **Pollinations** (keyless,
+  `MEDIA_REMOTE_ENABLED`) / offline **local gradient-card fallback** (labelled, never passed off as AI);
+  **OpenAI TTS** narration with voice selection + preview; honest `unavailable` boundaries for music/SFX/stock/
+  generative-video (uploads used when present). `GET /api/media/capabilities` reports exact provider states.
+- Storyboard is a production blueprint (per-scene purpose, image prompt, mood, transition, stock query, sfx);
+  per-scene **visual regeneration** with alternates and scene-scoped downstream invalidation.
+- Actionable production QC (placeholder visuals, missing narration/captions, aspect, pacing, clipping, …).
+- Media-intake UI on production creation (upload, roles, remove, live scenario + plan preview).
+- Tests: production engine state machine, four-scenario real-media pipelines (stream-probed), offline
+  idea→MP4 render, provider resolution/fallback, honest capability labelling, scene regeneration.
+- Env: `IMAGE_PROVIDER`, `OPENAI_IMAGE_MODEL`, `TTS_VOICE`, `MEDIA_REMOTE_ENABLED`, `CLAUDE_*`.
+
+## 0.3.0 — 2026-11-18
+- Settings page: AI provider keys (encrypted, masked, real connection test), local Whisper, vision model, product name, upload limits, system status; account password change and "sign out other devices". Applies live without restart; admin-only (first account).
+- Fix: an oversized file in a multipart batch failed the whole request with a bare 413; now reported per file.
+
+## 0.2.0 — 2026-11-18
+- Resumable chunked uploads for files > 32 MB (survive network errors and page reloads); shared `ingestFile` validation path.
+- S3-compatible storage (`STORAGE=s3`): bucket storage with local processing cache, signed media/download URLs, multipart uploads, cache eviction.
+- Team page: email-bound invite links, editor/viewer roles, role changes, removal, leaving; shared-project badge; workspace choice for new projects.
+- Fix: invited editors' new projects were created in the inviter's workspace.
+- Tests: resumable uploads, teams, S3 adapter, real process-kill crash recovery, opt-in 1.1 GB uploads, committed Playwright journey (incl. timeline drag/trim/split/undo).
+
+## 0.1.0 — 2026-11-18
+- Shared editing engine: frame-based timeline model, pure edit ops (add/move/trim/split/remove/snap/rescale), captions (segmentation, SRT/VTT).
+- API: auth, workspaces, projects, versions, secure uploads, Postgres job queue, ffmpeg analysis, onset-correlation audio sync, rough cut, B-roll ranking, caption generation, QC, render/export with output validation.
+- Web app: 12 editing stages + dashboard + new project, live preview player, multi-track timeline editor, inspector, jobs drawer.
+- Fixes found during browser verification: sync lag aliasing beyond clip length; upload slowness (PGlite flush per commit, unbounded parallel uploads); CSS base rules overriding utilities; static assets after rebuild; phone-width overflow; misleading empty state while loading; approving an unreliable sync now asks for confirmation.
