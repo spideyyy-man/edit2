@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
-  AlertTriangle, ArrowLeft, Check, CheckCircle2, CircleDashed, Clock, Download, Film, Loader2, Play, RefreshCw, Sparkles, Trash2, Upload, Wand2, X, XCircle,
+  AlertTriangle, ArrowLeft, Check, CheckCircle2, CircleDashed, Clock, Download, Loader2, Play, RefreshCw, Sparkles, Trash2, Upload, Wand2, X, XCircle,
 } from 'lucide-react';
 import { api, fileUrl, uploadFile, type Asset, type ExportRow, type MediaCapability, type ProductionStage, type ProductionSummary, type ProductionView, type StageState } from '../api';
 import { toast } from '../store';
@@ -71,10 +71,7 @@ export function ProductionsDashboard() {
               <h1 className="text-xl font-semibold tracking-tight flex items-center gap-2"><Sparkles size={20} className="text-accent" />AI Production</h1>
               <p className="text-dim">Give EDIT2 an idea, audio, footage, or footage with separate audio. It plans the production, does the work, and pauses for your approval at each creative decision.</p>
             </div>
-            <div className="flex gap-2">
-              <Button onClick={() => nav('/')}><Film size={15} />Manual projects</Button>
-              <Button variant="primary" onClick={() => nav('/ai/new')}><Wand2 size={15} />New production</Button>
-            </div>
+            <Button variant="primary" onClick={() => nav('/ai/new')}><Wand2 size={15} />New production</Button>
           </div>
           {list.isLoading ? <Spinner label="Loading" />
             : list.isError ? <ErrorNote error={list.error} />
@@ -330,11 +327,12 @@ export function ProductionWorkspace() {
   return (
     <div className="h-full flex flex-col">
       <TopBar>
-        <span className="text-faint" aria-hidden>/</span>
-        <button onClick={() => nav('/ai')} className="text-dim hover:text-fg inline-flex items-center gap-1 text-[13px]"><Sparkles size={14} />AI Production</button>
-        <span className="text-faint" aria-hidden>/</span>
+        <span className="text-faint hidden sm:inline" aria-hidden>/</span>
+        <button onClick={() => nav('/ai')} className="text-dim hover:text-fg hidden sm:inline-flex items-center gap-1 text-[13px]"><Sparkles size={14} />AI Production</button>
+        <span className="text-faint hidden sm:inline" aria-hidden>/</span>
         <span className="font-medium truncate">{prod.title}</span>
-        <Badge tone={prod.status === 'completed' ? 'ok' : prod.status === 'failed' ? 'bad' : prod.status === 'cancelled' ? 'neutral' : 'accent'}>{prod.status}</Badge>
+        <span className="hidden sm:inline-flex"><Badge tone={prod.status === 'completed' ? 'ok' : prod.status === 'failed' ? 'bad' : prod.status === 'cancelled' ? 'neutral' : 'accent'}>{prod.status}</Badge></span>
+        <Link to={`/p/${prod.project_id}/timeline`} className="text-dim hover:text-fg text-[12px] whitespace-nowrap hidden sm:inline">Open in editor →</Link>
         <span className="flex-1" />
         <span className="text-[12px] text-dim hidden sm:inline">{SCENARIO_LABEL[prod.scenario] ?? prod.scenario}</span>
         {prod.status === 'active' && <Button size="sm" variant="ghost" onClick={() => act.mutate(() => api.post(`/api/productions/${pid}/cancel`))}>Cancel</Button>}

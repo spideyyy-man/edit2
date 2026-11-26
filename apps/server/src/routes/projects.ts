@@ -51,7 +51,8 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: Ctx) {
               (SELECT CASE WHEN w.owner_id = $1 THEN NULL ELSE u.email END FROM workspaces w JOIN users u ON u.id = w.owner_id WHERE w.id = p.workspace_id) AS shared_by,
               (SELECT count(*)::int FROM assets a WHERE a.project_id = p.id AND a.deleted_at IS NULL) AS asset_count,
               (SELECT revision FROM timelines t WHERE t.project_id = p.id) AS revision,
-              (SELECT count(*)::int FROM jobs j WHERE j.project_id = p.id AND j.status IN ('queued','running')) AS active_jobs
+              (SELECT count(*)::int FROM jobs j WHERE j.project_id = p.id AND j.status IN ('queued','running')) AS active_jobs,
+              (SELECT pr.id FROM productions pr WHERE pr.project_id = p.id ORDER BY pr.created_at DESC LIMIT 1) AS production_id
          FROM projects p JOIN workspace_members m ON m.workspace_id = p.workspace_id AND m.user_id = $1
         WHERE p.deleted_at IS NULL AND (p.archived_at IS NOT NULL) = $2
           AND ($3 = '' OR p.name ILIKE '%' || $3 || '%')
@@ -84,7 +85,9 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: Ctx) {
 
   app.get('/api/projects/:id', async (req) => {
     const p = await requireProject(ctx, req, (req.params as { id: string }).id, 'read');
-    const [full] = await ctx.db.query('SELECT * FROM projects WHERE id=$1', [p.id]);
+    const [full] = await ctx.db.query(
+      `SELECT p.*, (SELECT pr.id FROM productions pr WHERE pr.project_id = p.id ORDER BY pr.created_at DESC LIMIT 1) AS production_id
+         FROM projects p WHERE p.id=$1`, [p.id]);
     return { ...full, role: p.role };
   });
 
