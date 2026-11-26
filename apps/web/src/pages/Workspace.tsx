@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { Link, NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   AudioWaveform, Captions, CheckSquare, Clapperboard, Download, FileText, Layers, ListChecks, Scissors, Shapes, Sparkles, Upload, Workflow, X,
@@ -109,8 +109,11 @@ export function Workspace() {
   return (
     <div className="h-full flex flex-col">
       <TopBar>
-        <span className="text-faint" aria-hidden>/</span>
+        <span className="text-faint hidden sm:inline" aria-hidden>/</span>
         <span className="font-medium truncate">{project.data?.name ?? '…'}</span>
+        {project.data?.production_id && (
+          <Link to={`/ai/${project.data.production_id}`} className="text-dim hover:text-fg text-[12px] whitespace-nowrap hidden sm:inline">AI production →</Link>
+        )}
         <span className="flex-1" />
         <SaveStatus />
         <Button size="sm" variant="ghost" onClick={() => setDrawer(!drawer)} aria-expanded={drawer}>

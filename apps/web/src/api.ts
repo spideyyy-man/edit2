@@ -130,6 +130,8 @@ export interface Project {
   active_jobs?: number;
   role?: 'owner' | 'editor' | 'viewer';
   shared_by?: string | null;
+  /** Latest AI production built on this project, if any (links the editor and AI Production). */
+  production_id?: string | null;
 }
 
 export interface Workspace { id: string; name: string; role: 'owner' | 'editor' | 'viewer'; owner_email: string; own: boolean; member_count: number }

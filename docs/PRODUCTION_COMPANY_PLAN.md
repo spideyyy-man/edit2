@@ -7,7 +7,7 @@ Ground rules carried through every phase: the four-case workflow (`docs/PHASE0_B
 | # | Phase | Status | Scope decided after inspection |
 |---|---|---|---|
 | 0 | Audit, isolation, baseline | DONE | Git baseline, isolation guard + test, four-case map, capability matrix |
-| 1 | Unified workspace | NOT STARTED | Navigation joining Projects / AI Production / Clients; client context on productions |
+| 1 | Unified workspace | DONE | Shared section nav (Productions · Projects), two-way editor ↔ AI production links, project cards badge their production, phone header compaction. Client context follows in phase 12 |
 | 2 | Four-case integrity | NOT STARTED | Fix unlabelled-music-as-speech defect (speech/music discriminator in intake); scenario regression tests incl. video + unlabelled music |
 | 3 | Creative intelligence | NOT STARTED | Structured brief; client brand context into concept/script/storyboard prompts |
 | 4 | Media intelligence | NOT STARTED | Speech/music/ambience classification persisted as analysis; reuse in intake and B-roll |

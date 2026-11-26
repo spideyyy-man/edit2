@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Archive, ArchiveRestore, Copy, Film, LogOut, MoreHorizontal, Pencil, Plus, RotateCcw, Search, Settings, Sparkles, Trash2, Users } from 'lucide-react';
 import { api, fileUrl, type Project } from '../api';
 import { useLogout, useMe } from '../App';
@@ -13,17 +13,42 @@ export function TopBar({ children }: { children?: React.ReactNode }) {
   const me = useMe();
   const logout = useLogout();
   return (
-    <header className="h-12 flex items-center gap-3 px-4 border-b border-line bg-panel shrink-0">
-      <Link to="/" className="font-semibold tracking-tight flex items-center gap-2">
+    <header className="h-12 flex items-center gap-2 sm:gap-3 px-3 sm:px-4 border-b border-line bg-panel shrink-0">
+      <Link to="/" className="font-semibold tracking-tight flex items-center gap-2" aria-label={me.data?.brand ?? 'Home'}>
         <span className="grid gap-[2px]" aria-hidden><span className="block w-3.5 h-[3px] bg-accent" /><span className="block w-2 h-[3px] bg-fg" /></span>
-        {me.data?.brand ?? 'Cutroom'}
+        <span className="hidden sm:inline">{me.data?.brand ?? 'Cutroom'}</span>
       </Link>
+      <SectionNav />
       <div className="flex-1 flex items-center gap-3 min-w-0">{children}</div>
-      <Link to="/team" className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[var(--radius-md)] text-dim hover:text-fg hover:bg-hover font-medium text-[12px]"><Users size={14} />Team</Link>
+      <Link to="/team" className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[var(--radius-md)] text-dim hover:text-fg hover:bg-hover font-medium text-[12px]" aria-label="Team"><Users size={14} /><span className="hidden sm:inline">Team</span></Link>
       <Link to="/settings" className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[var(--radius-md)] text-dim hover:text-fg hover:bg-hover font-medium text-[12px]" aria-label="Settings"><Settings size={14} /><span className="hidden sm:inline">Settings</span></Link>
       <span className="text-faint text-[12px] hidden md:block truncate max-w-48">{me.data?.email}</span>
-      <Button variant="ghost" size="sm" onClick={() => void logout()}><LogOut size={14} />Sign out</Button>
+      <Button variant="ghost" size="sm" aria-label="Sign out" onClick={() => void logout()}><LogOut size={14} /><span className="hidden sm:inline">Sign out</span></Button>
     </header>
+  );
+}
+
+/** Top-level sections. Productions (AI-led) and Projects (manual editor) share one shell. */
+const SECTIONS = [
+  { to: '/ai', label: 'Productions', icon: Sparkles, match: (p: string) => p.startsWith('/ai') },
+  { to: '/', label: 'Projects', icon: Film, match: (p: string) => p === '/' || p === '/new' || p.startsWith('/p/') },
+];
+
+function SectionNav() {
+  const { pathname } = useLocation();
+  return (
+    <nav aria-label="Sections" className="flex items-center gap-0.5">
+      {SECTIONS.map(({ to, label, icon: Icon, match }) => {
+        const active = match(pathname);
+        return (
+          <Link key={to} to={to} aria-current={active ? 'page' : undefined} aria-label={label}
+            className={cx('inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[var(--radius-md)] font-medium text-[12px]',
+              active ? 'bg-raised text-fg' : 'text-dim hover:text-fg hover:bg-hover')}>
+            <Icon size={14} /><span className="hidden sm:inline">{label}</span>
+          </Link>
+        );
+      })}
+    </nav>
   );
 }
 
@@ -63,7 +88,6 @@ export function Dashboard() {
               <h1 className="text-xl font-semibold tracking-tight">Projects</h1>
               <p className="text-dim">Pick up where you left off, or start a new edit.</p>
             </div>
-            <Button onClick={() => nav('/ai')}><Sparkles size={15} />AI Production</Button>
             <Button variant="primary" onClick={() => nav('/new')}><Plus size={15} />New project</Button>
           </div>
           <div className="flex flex-wrap items-center gap-2 mb-4">
@@ -111,9 +135,10 @@ export function Dashboard() {
                         </div>
                         <div className="p-3">
                           <div className="font-medium truncate pr-8">{p.name}</div>
-                          <div className="flex items-center gap-2 mt-1 text-[12px] text-dim">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-1 text-[12px] text-dim whitespace-nowrap">
                             <span>{st.label}</span><span aria-hidden>·</span><span>{p.asset_count ?? 0} files</span><span aria-hidden>·</span><span>{fmtAgo(p.updated_at)}</span>
                             {!!p.active_jobs && <Badge tone="accent">{p.active_jobs} running</Badge>}
+                            {p.production_id && <Badge tone="accent"><Sparkles size={11} />AI production</Badge>}
                             {p.shared_by && <Badge tone="info" title={`Shared by ${p.shared_by} · you are ${p.role}`}>Shared{p.role === 'viewer' ? ' · view only' : ''}</Badge>}
                           </div>
                           <div className="h-0.5 bg-line mt-2.5 rounded" aria-label={`Progress: ${st.label}`}><div className="h-full bg-accent/70 rounded" style={{ width: `${st.progress * 100}%` }} /></div>

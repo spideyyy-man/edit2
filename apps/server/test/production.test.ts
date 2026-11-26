@@ -207,6 +207,14 @@ describe('production HTTP surface + honest degradation (Claude off in tests)', (
     expect(Array.isArray(list.body)).toBe(true);
     expect(list.body.length).toBeGreaterThan(0);
   });
+
+  it('links each production back from its project (unified workspace)', async () => {
+    const [prod] = (await call('GET', '/api/productions')).body as { id: string; project_id: string }[];
+    const one = await call('GET', `/api/projects/${prod!.project_id}`);
+    expect(one.body.production_id).toBe(prod!.id);
+    const listed = ((await call('GET', '/api/projects')).body as { id: string; production_id: string | null }[]).find((p) => p.id === prod!.project_id);
+    expect(listed?.production_id).toBe(prod!.id);
+  });
 });
 
 // Regression: the analyze stage joined analysis_results and assets (both have a `kind` column) and
