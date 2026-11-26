@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { assertIsolated } from './isolation';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
@@ -191,5 +192,10 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
   };
   if (cfg.storage === 's3' && !cfg.s3.bucket) throw new Error('STORAGE=s3 requires S3_BUCKET');
   if (cfg.env === 'production' && !cfg.databaseUrl) throw new Error('DATABASE_URL is required in production');
+  assertIsolated(root, {
+    dataDir: cfg.dataDir, storageDir: cfg.storageDir, tmpDir: cfg.tmpDir, webDist: cfg.webDist,
+    whisperPython: cfg.whisperPython, piperPath: cfg.piperPath, piperVoice: cfg.piperVoice,
+    chromePath: cfg.chromePath, claudeCliPath: cfg.claudeCliPath,
+  });
   return cfg;
 }
