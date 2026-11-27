@@ -375,7 +375,9 @@ export async function decideStage(
   await logEvent(ctx, productionId, stageKey, 'info', `User ${decision}${feedback ? `: ${feedback}` : ''} (v${stage.version}).`);
 
   if (decision === 'approved') await maybeAdvance(ctx, providers, production);
-  // 'changes' / 'rejected' leave the chain paused; the user re-runs the stage when ready.
+  // A change request with feedback is an instruction to revise: run the stage again with it.
+  // 'rejected' (and 'changes' without feedback) leave the chain paused for the person.
+  else if (decision === 'changes' && feedback?.trim()) await enqueueStage(ctx, production, stageKey);
   return { ok: true };
 }
 

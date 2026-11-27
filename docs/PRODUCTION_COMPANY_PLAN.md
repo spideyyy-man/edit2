@@ -9,7 +9,7 @@ Ground rules carried through every phase: the four-case workflow (`docs/PHASE0_B
 | 0 | Audit, isolation, baseline | DONE | Git baseline, isolation guard + test, four-case map, capability matrix |
 | 1 | Unified workspace | DONE | Shared section nav (Productions · Projects), two-way editor ↔ AI production links, project cards badge their production, phone header compaction. Client context follows in phase 12 |
 | 2 | Four-case integrity | DONE | Probe-time speech/music measurement + role correction (user roles never overridden); narration preferred over a music bed; one shared intake summary; real-media regression for cases 2, 3, 4 (`four-case.test.ts`) on top of the existing four-scenario e2e |
-| 3 | Creative intelligence | NOT STARTED | Structured brief; client brand context into concept/script/storyboard prompts |
+| 3 | Creative intelligence | DONE | Shared briefBlock (goal, audience, must-include, avoid, references, brand slot) in every creative prompt; feedback history applied; script + storyboard revisable via reviseScenes; change requests re-run the stage; honest failure when feedback cannot be applied |
 | 4 | Media intelligence | NOT STARTED | Speech/music/ambience classification persisted as analysis; reuse in intake and B-roll |
 | 5 | Asset sourcing | NOT STARTED | Provenance view per production (already recorded in `production_assets`); honest provider health |
 | 6 | Editorial intelligence | NOT STARTED | Natural-language revision → validated timeline operations |

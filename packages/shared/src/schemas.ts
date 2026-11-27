@@ -23,6 +23,9 @@ export const ProjectSettingsSchema = z.object({
   language: z.string().min(2).max(10).default('en'),
   brief: z.string().max(10_000).default(''),
   reference: z.string().max(2000).default(''),
+  audience: z.string().max(500).default(''),
+  mustInclude: z.string().max(1000).default(''),
+  avoid: z.string().max(1000).default(''),
 });
 export type ProjectSettings = z.infer<typeof ProjectSettingsSchema>;
 

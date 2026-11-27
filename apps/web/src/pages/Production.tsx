@@ -122,6 +122,8 @@ export function NewProduction() {
   const qc = useQueryClient();
   const [name, setName] = useState('');
   const [idea, setIdea] = useState('');
+  const [objective, setObjective] = useState('');
+  const [audience, setAudience] = useState('');
   const [mode, setMode] = useState<ProductionMode>('auto');
   const [aspect, setAspect] = useState<'16:9' | '9:16' | '1:1' | '4:5'>('16:9');
   const [projectId, setProjectId] = useState<string | null>(null);
@@ -144,7 +146,7 @@ export function NewProduction() {
 
   async function ensureProject(): Promise<string> {
     if (projectRef.current) return projectRef.current;
-    const p = await api.post<{ id: string }>('/api/projects', { name: name.trim() || 'Untitled production', settings: { aspect, brief: idea.trim() } });
+    const p = await api.post<{ id: string }>('/api/projects', { name: name.trim() || 'Untitled production', settings: { aspect, brief: idea.trim(), objective: objective.trim(), audience: audience.trim() } });
     projectRef.current = p.id;
     setProjectId(p.id);
     return p.id;
@@ -179,7 +181,7 @@ export function NewProduction() {
   const start = useMutation({
     mutationFn: async () => {
       const id = await ensureProject();
-      await api.patch(`/api/projects/${id}`, { name: name.trim() || 'Untitled production', settings: { brief: idea.trim(), aspect } });
+      await api.patch(`/api/projects/${id}`, { name: name.trim() || 'Untitled production', settings: { brief: idea.trim(), aspect, objective: objective.trim(), audience: audience.trim() } });
       return api.post<{ id: string }>(`/api/projects/${id}/productions`, { scenario: mode === 'auto' ? undefined : mode });
     },
     onSuccess: (p) => nav(`/ai/${p.id}`),
@@ -203,6 +205,14 @@ export function NewProduction() {
             <Field label="Idea / brief" hint="Used for idea-only productions and to steer creative direction when you also upload media.">
               <Textarea value={idea} onChange={(e) => setIdea(e.target.value)} rows={4} maxLength={10000} placeholder="A punchy 30-second explainer about how ocean tides work, calm and clear." />
             </Field>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="Goal" hint="What should viewers do or feel afterwards?">
+                <Input value={objective} onChange={(e) => setObjective(e.target.value)} maxLength={500} placeholder="e.g. Order a bag of the new roast" />
+              </Field>
+              <Field label="Audience" hint="Who is it for?">
+                <Input value={audience} onChange={(e) => setAudience(e.target.value)} maxLength={500} placeholder="e.g. Specialty coffee buyers, 25–40" />
+              </Field>
+            </div>
             <Field label="Mode" hint="Pick the kind of production, or leave on auto-detect to let EDIT2 decide from the media you upload.">
               <Select value={mode} onChange={(e) => setMode(e.target.value as ProductionMode)} className="w-full">
                 {MODE_OPTIONS.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
@@ -410,8 +420,8 @@ export function ProductionWorkspace() {
 
       <Dialog open={!!changesFor} onClose={() => setChangesFor(null)} title={`Request changes — ${changesFor?.title ?? ''}`}
         footer={<><Button onClick={() => setChangesFor(null)}>Cancel</Button>
-          <Button variant="primary" disabled={!feedback.trim()} onClick={() => { decide(changesFor!, 'changes', feedback.trim()); setChangesFor(null); }}>Send & re-run later</Button></>}>
-        <Field label="What should change?" hint="Your feedback is saved and shown to Claude when you re-run this stage.">
+          <Button variant="primary" disabled={!feedback.trim()} onClick={() => { decide(changesFor!, 'changes', feedback.trim()); setChangesFor(null); }}>Send &amp; revise</Button></>}>
+        <Field label="What should change?" hint="EDIT2 revises this stage with your feedback straight away. Earlier feedback since the last approval is applied too.">
           <Textarea value={feedback} onChange={(e) => setFeedback(e.target.value)} rows={4} autoFocus placeholder="e.g. Make the tone more energetic and cut it to 20 seconds." />
         </Field>
       </Dialog>

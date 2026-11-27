@@ -44,8 +44,17 @@ export function SettingsForm({ value, onChange }: { value: ProjectSettings; onCh
           {[['en', 'English'], ['es', 'Spanish'], ['fr', 'French'], ['de', 'German'], ['pt', 'Portuguese'], ['it', 'Italian'], ['hi', 'Hindi'], ['ja', 'Japanese']].map(([v, l]) => <option key={v} value={v}>{l}</option>)}
         </Select>
       </Field>
-      <Field label="Creative brief" className="sm:col-span-2" hint="Audience, tone, key messages, must-keep moments.">
+      <Field label="Audience" className="sm:col-span-2" hint="Who is this for, and what do they already know?">
+        <Input value={value.audience} maxLength={500} placeholder="e.g. Coffee lovers aged 25–40 who buy specialty beans online" onChange={(e) => set('audience', e.target.value)} />
+      </Field>
+      <Field label="Creative brief" className="sm:col-span-2" hint="Tone, key messages, must-keep moments.">
         <Textarea rows={5} maxLength={10000} value={value.brief} onChange={(e) => set('brief', e.target.value)} />
+      </Field>
+      <Field label="Must include" hint="Shots, lines, products or facts that have to appear.">
+        <Textarea rows={2} maxLength={1000} value={value.mustInclude} onChange={(e) => set('mustInclude', e.target.value)} />
+      </Field>
+      <Field label="Avoid" hint="Anything off-brand or off-limits.">
+        <Textarea rows={2} maxLength={1000} value={value.avoid} onChange={(e) => set('avoid', e.target.value)} />
       </Field>
       <Field label="Reference video or style notes" className="sm:col-span-2"><Input value={value.reference} maxLength={2000} placeholder="Link or description" onChange={(e) => set('reference', e.target.value)} /></Field>
     </div>

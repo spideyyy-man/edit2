@@ -1,6 +1,24 @@
 # Changelog
 
-## 0.6.0 (unreleased) — Production-company directive, phases 0–2
+## 0.6.0 (unreleased) — Production-company directive, phases 0–3
+- **Phase 3 — creative intelligence: the brief and your feedback drive the plan.**
+  - *Brief fields were ignored.* The creative prompt never read the project's `objective` or
+    `reference`. One shared `briefBlock` now carries goal, audience, brief, must-include, avoid,
+    references and (from phase 12) brand context into every creative call. New fields `audience`,
+    `mustInclude`, `avoid` on the brief form; the AI production start page asks for goal + audience.
+  - *Change requests on the script and storyboard did nothing.* Both were plain copies of the
+    concept, so "make the opening more sensory" regenerated the identical storyboard. They now go
+    through `reviseScenes`: Claude changes only what the feedback asks, keeping the approved concept;
+    the storyboard follows a revised script. All change requests since the stage was last approved
+    are applied (oldest first), not just the latest; concept feedback is passed as data instead of
+    being appended to the transcript text.
+  - *Requesting changes now revises immediately.* A `changes` decision with feedback re-runs the stage
+    (it used to pause until a manual re-run). Rejection still stops. When feedback cannot be applied
+    (Claude unavailable) the stage fails with that reason rather than returning the same version.
+  - Evidence: `creative.test.ts` (brief reaches the prompt; feedback history ordering; storyboard
+    feedback auto-revises to v2 with the brief attached; script revision flows into the storyboard;
+    feedback without Claude fails honestly).
+
 Plan and status: `docs/PRODUCTION_COMPANY_PLAN.md`. Baseline and four-case map: `docs/PHASE0_BASELINE.md`.
 - **Phase 0 — baseline and isolation.** EDIT2 is now a Git repository (the untouched v0.5.15 code is the
   first commit). `isolation.ts` stops the server, worker and tests at startup if any data, storage,
