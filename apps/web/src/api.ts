@@ -223,7 +223,10 @@ export interface MediaCapability {
 }
 
 export interface ProductionEvent { stage_key: string | null; level: string; message: string; at: string }
-export interface ProducedAsset { stage_key: string; provider: string; source: string; asset_id: string | null; name: string | null; kind: string | null; created_at: string }
+export interface ProducedAsset {
+  stage_key: string; provider: string; source: string; asset_id: string | null; name: string | null; kind: string | null; created_at: string;
+  meta: { prompt?: string; fallback?: boolean; animated?: boolean; regenerated?: boolean; license?: string; author?: string; sourceUrl?: string; title?: string };
+}
 export interface ProductionApproval { stage_key: string; decision: string; feedback: string | null; stage_version: number; created_at: string }
 
 export interface ProductionView {

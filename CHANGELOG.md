@@ -1,6 +1,27 @@
 # Changelog
 
-## 0.6.0 (unreleased) — Production-company directive, phases 0–3
+## 0.6.0 (unreleased) — Production-company directive, phases 0–5
+- **Phase 5 — sourcing: every asset says where it came from.**
+  - *Provenance was recorded but never shown.* `production_assets` already held provider, prompt,
+    fallback flag and, for stock, licence/author/source link; the production view dropped the `meta`
+    column and the UI listed none of it. A "Sources & rights" panel now labels each made or sourced
+    asset for what it is: placeholder card (not real footage), motion graphic rendered from code,
+    synthetic voice, locally generated bed, AI image, or stock with licence, author and a source link
+    (http/https only). Placeholders get a visible warning with what to do about them.
+  - Evidence: `production-stock.test.ts` asserts the production view carries the stock licence and
+    author to the client.
+- **Phase 4 — media intelligence: the measurements reach the edit.**
+  - *The creative plan was blind to the footage.* It saw only `video/footage, 12s`. Each asset is now
+    described from its real analysis: how its audio sounds, whether it has a transcript, shot count,
+    seconds of black picture and of no motion, and what the vision provider saw (summary + timed
+    shots) when one is configured. Unmeasured assets keep the plain line.
+  - *The rough cut kept black picture.* Silent footage has no silence analysis, so it was kept whole,
+    lens-cap opening included. Black picture at a clip's start or end is now trimmed (`blackEdgeCuts`).
+    Deliberately narrow: mid-clip black (fades, night shots) and static/frozen spans (product shots,
+    screen recordings) are never cut, nor any span someone speaks in, nor an all-black clip; with
+    footage audio and no transcript, or with separate clean audio and no transcript, nothing is cut.
+  - Evidence: `media-intel.test.ts` (cut rules; asset descriptions; real ffmpeg black detection on a
+    clip with a 1.5 s black opening trims exactly that), plus the existing production regressions.
 - **Phase 3 — creative intelligence: the brief and your feedback drive the plan.**
   - *Brief fields were ignored.* The creative prompt never read the project's `objective` or
     `reference`. One shared `briefBlock` now carries goal, audience, brief, must-include, avoid,
