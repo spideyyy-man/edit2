@@ -161,6 +161,8 @@ export interface MediaMeta {
   sampleRate?: number;
   bitRate?: number;
   rotation?: number;
+  /** Speech/music class of the audio stream, measured at probe time (see media/audioclass.ts). */
+  audioClass?: import('./audioclass').AudioClass;
 }
 
 function parseRate(r?: string): number | undefined {

@@ -155,3 +155,44 @@ describe('production stage plan: a talking-head is captioned, not re-narrated', 
     expect(g('voiceover')?.applies).toBe(true);
   });
 });
+
+// Phase 2 regression: unlabelled audio used to count as speech whatever it contained (no speech
+// measurement reached intake), so music was captioned and video + music became "video + clean audio".
+describe('intake uses the measured speech/music class of unlabelled audio', () => {
+  const plan = (r: ReturnType<typeof classifyIntake>) => new Map(planProductionStages(r).map((d) => [d.key, d]));
+
+  it('case 3: an unlabelled track that measures as music is a music-only build — no transcript, no captions', () => {
+    const r = classifyIntake({ assets: [A({ kind: 'audio', role: 'other', durationSec: 150, audioClass: 'music' })] });
+    expect(r.scenario).toBe('audio_only');
+    expect(r.audioContent).toBe('music');
+    expect(plan(r).get('transcribe')!.applies).toBe(false);
+    expect(plan(r).get('captions')!.applies).toBe(false);
+    expect(r.reasons.join(' ')).toMatch(/sound like music/);
+  });
+
+  it('case 4: video + an unlabelled music track keeps the footage audio — no sync, no muting', () => {
+    const r = classifyIntake({ assets: [A({ kind: 'video', role: 'aroll', hasAudio: true }), A({ kind: 'audio', role: 'other', audioClass: 'music' })] });
+    expect(r.scenario).toBe('video_only');
+    expect(stage(r, 'sync').applies).toBe(false);
+    expect(r.reasons.join(' ')).toMatch(/Music track supplied/);
+  });
+
+  it('the user label wins over measurement', () => {
+    const r = classifyIntake({ assets: [A({ kind: 'video', role: 'aroll' }), A({ kind: 'audio', role: 'voiceover', audioClass: 'music' })] });
+    expect(r.scenario).toBe('video_plus_audio');
+  });
+
+  it('an uncertain track keeps the old speech default, but says so and lowers confidence', () => {
+    const r = classifyIntake({ assets: [A({ kind: 'audio', role: 'other', durationSec: 90, audioClass: 'uncertain' })] });
+    expect(r.audioContent).toBe('narration');
+    expect(r.reasons.join(' ')).toMatch(/Could not tell/);
+    expect(r.confidence).toBeLessThanOrEqual(0.6);
+  });
+
+  it('footage whose own audio is music is not treated as a talking head', () => {
+    const r = classifyIntake({ assets: [A({ kind: 'video', role: 'aroll', hasAudio: true, audioClass: 'music' })] });
+    expect(r.counts.videoWithUsableAudio).toBe(0);
+    expect(plan(r).get('concept')!.applies).toBe(true); // silent-ish footage gets a concept, not captions of the music
+    expect(plan(r).get('captions')!.applies).toBe(false);
+  });
+});

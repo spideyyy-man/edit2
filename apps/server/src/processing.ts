@@ -8,6 +8,7 @@ import {
   measureLoudness, measureLoudnessR128, probe, SAFE_INPUT, waveformPeaks,
 } from './media/ffmpeg';
 import { align, onsetEnvelope } from './media/correlate';
+import { classifyEnvelope } from './media/audioclass';
 import type { Providers } from './providers';
 
 async function loadAsset(jc: JobContext, id = jc.job.asset_id): Promise<AssetRow> {
@@ -76,6 +77,24 @@ const probeHandler: Handler = async (jc) => {
     await jc.storage.putFile(sibling(a.storage_key, 'waveform.json'), wfPath);
   }
   });
+  // Speech vs music, so intake can tell an unlabelled music track from narration (first 2 minutes; cheap).
+  if (meta.hasAudio && meta.duration > 0) {
+    try {
+      const env = await loudnessEnvelope(jc.cfg, file, Math.min(meta.duration, 120), jc.signal);
+      meta.audioClass = classifyEnvelope(env.rms, env.hopSec);
+      // A role that is still the filename guess (audio defaults to voiceover) follows a clear measurement.
+      // Never overrides a person's choice: PATCH clears role_auto, and the UPDATE re-checks it.
+      const k = meta.audioClass.kind;
+      const fixed = a.kind !== 'audio' || !a.role_auto ? null
+        : k === 'music' && a.role === 'voiceover' ? 'music' : k === 'speech' && a.role === 'music' ? 'voiceover' : null;
+      if (fixed) {
+        const moved = await jc.db.query('UPDATE assets SET role=$2 WHERE id=$1 AND role_auto RETURNING id', [a.id, fixed]);
+        if (moved.length) await jc.log(`Role set to "${fixed}": the audio measures as ${k} (was the filename guess "${a.role}").`);
+      }
+    } catch (e) {
+      await jc.log(`Speech/music check skipped: ${(e as Error).message}`, 'warn'); // intake then treats the track as before
+    }
+  }
   await jc.db.query(`UPDATE assets SET status='ready', metadata=$2, error=NULL, updated_at=now() WHERE id=$1`, [a.id, JSON.stringify(meta)]);
   if (meta.hasVideo)
     await jc.db.query('UPDATE projects SET thumbnail_asset_id=$2 WHERE id=$1 AND thumbnail_asset_id IS NULL', [a.project_id, a.id]);

@@ -88,6 +88,8 @@ export interface AssetRow {
   project_id: string;
   kind: 'video' | 'audio' | 'image' | 'subtitle';
   role: string;
+  /** True while `role` is still the upload-time filename guess (no person has set it). */
+  role_auto?: boolean;
   name: string;
   original_name: string;
   storage_key: string;

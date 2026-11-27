@@ -341,4 +341,9 @@ CREATE TABLE production_events (
 );
 CREATE INDEX production_events_idx ON production_events(production_id, id DESC);
 `,
+  // 5: whether an asset's role is still the upload-time filename guess (true) or was chosen by a person
+  // (false). Lets probe-time speech/music measurement correct a wrong guess without overriding a user.
+  `
+ALTER TABLE assets ADD COLUMN role_auto boolean NOT NULL DEFAULT false;
+`,
 ];
