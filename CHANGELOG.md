@@ -1,6 +1,16 @@
 # Changelog
 
-## 0.6.0 (unreleased) — Production-company directive, phases 0–6
+## 0.6.0 (unreleased) — Production-company directive, phases 0–7
+- **Phase 7 — motion graphics: the style you pick sets the look.**
+  - *Every production looked the same.* Titles and captions were always Arial, white with a yellow
+    accent, word-by-word karaoke, whatever style the brief chose. Each style (`clean`, `energetic`,
+    `cinematic`, `minimal`, `documentary`) now has its own type and motion (`LOOKS` in `compose.ts`):
+    font, colours, outline, title animation (fade or pop) and caption animation (karaoke or fade).
+    Brand fonts and colours from a client profile will override these in phase 12.
+  - Fonts are standard Windows fonts (Segoe UI, Impact, Palatino Linotype, Bahnschrift, Georgia),
+    each verified to render through libass, which silently substitutes Arial for a missing font.
+  - Evidence: `looks.test.ts` (each look font renders differently from the Arial fallback, and the
+    check itself detects a fallback; a cinematic production's titles and captions carry its look).
 - **Phase 6 — editorial intelligence: ask for a change in plain words.**
   - New `POST /api/projects/:id/revise` and an "Ask for a change" panel under the final video. Claude
     reads the timeline (in seconds, protected clips marked) and the brief, and only *proposes*
