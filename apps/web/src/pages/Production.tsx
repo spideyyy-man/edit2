@@ -4,7 +4,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   AlertTriangle, ArrowLeft, Check, CheckCircle2, CircleDashed, Clock, Download, Loader2, Play, RefreshCw, Sparkles, Trash2, Upload, Wand2, X, XCircle,
 } from 'lucide-react';
-import { api, fileUrl, uploadFile, type Asset, type ExportRow, type MediaCapability, type ProductionStage, type ProductionSummary, type ProductionView, type StageState } from '../api';
+import { api, fileUrl, uploadFile, type Asset, type ExportRow, type MediaCapability, type ProducedAsset, type ProductionStage, type ProductionSummary, type ProductionView, type StageState } from '../api';
 import { toast } from '../store';
 import { TopBar } from './Dashboard';
 import { Badge, Button, cx, Dialog, Empty, ErrorNote, Field, Input, Panel, Select, Spinner, Textarea, fmtAgo, fmtDur } from '../ui';
@@ -412,6 +412,7 @@ export function ProductionWorkspace() {
             <ExportPanel projectId={prod.project_id} stages={stages} />
             <MediaPanel projectId={prod.project_id} pid={pid} onChanged={() => refresh()} />
             <StockPanel pid={pid} capabilities={capabilities} onAdded={() => { void qc.invalidateQueries({ queryKey: ['prod-media', prod.project_id] }); refresh(); }} />
+            <SourcesPanel items={view.producedAssets} />
             <CapabilitiesPanel capabilities={capabilities} />
             <EventsPanel view={view} />
           </div>
@@ -670,6 +671,45 @@ function StockPanel({ pid, capabilities, onAdded }: { pid: string; capabilities:
         </div>
       )}
       <p className="text-faint text-[11px] mt-2">Previews are proxied; downloads record author + licence. Use “Re-run” after adding to recompose.</p>
+    </Panel>
+  );
+}
+
+/** What each made or sourced asset really is, so a placeholder is never mistaken for footage. */
+function provenance(a: ProducedAsset): { label: string; tone: 'ok' | 'warn' | 'info' | 'neutral' } {
+  const m = a.meta ?? {};
+  if (a.stage_key === 'stock') return { label: `Stock · ${m.license ?? 'licence not recorded'}`, tone: m.license ? 'ok' : 'warn' };
+  if (m.fallback) return { label: 'Placeholder card, not real footage', tone: 'warn' };
+  if (m.animated) return { label: 'Motion graphic rendered from code', tone: 'info' };
+  if (a.stage_key === 'voiceover') return { label: 'Synthetic voice', tone: 'info' };
+  if (a.source === 'rule') return { label: 'Generated locally by a fixed recipe', tone: 'neutral' };
+  if (a.kind === 'image') return { label: 'AI-generated image', tone: 'info' };
+  return { label: a.source === 'real' ? 'Generated' : a.source, tone: 'neutral' };
+}
+
+function SourcesPanel({ items }: { items: ProducedAsset[] }) {
+  if (!items.length) return null;
+  const placeholders = items.filter((a) => a.meta?.fallback).length;
+  return (
+    <Panel title="Sources & rights">
+      {placeholders > 0 && <p className="text-warn text-[12px] mb-2">{placeholders} visual{placeholders === 1 ? ' is a placeholder' : 's are placeholders'}: no image provider produced {placeholders === 1 ? 'it' : 'them'}. Regenerate once a provider is set up, or replace with your own media.</p>}
+      <ul className="flex flex-col gap-2 text-[12px]">
+        {items.map((a, i) => {
+          const p = provenance(a);
+          const url = a.meta?.sourceUrl && /^https?:\/\//i.test(a.meta.sourceUrl) ? a.meta.sourceUrl : null;
+          return (
+            <li key={i} className="flex flex-col sm:flex-row items-start gap-1 sm:gap-2">
+              <Badge tone={p.tone}>{p.label}</Badge>
+              <span className="text-dim flex-1 min-w-0 w-full">
+                <span className="text-fg">{a.name ?? 'Removed asset'}</span> · {a.provider}{a.meta?.regenerated ? ' · regenerated' : ''}
+                {a.meta?.author && <> · by {a.meta.author}</>}
+                {url && <> · <a href={url} target="_blank" rel="noreferrer noopener" className="underline hover:text-fg">source</a></>}
+                {a.meta?.prompt && <span className="block text-faint truncate" title={a.meta.prompt}>Prompt: {a.meta.prompt}</span>}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
     </Panel>
   );
 }

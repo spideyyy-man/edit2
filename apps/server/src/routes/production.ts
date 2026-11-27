@@ -36,7 +36,7 @@ async function productionView(ctx: Ctx, providers: Providers, production: Produc
   const stages = await getStages(ctx, production.id);
   const events = await ctx.db.query('SELECT stage_key, level, message, at FROM production_events WHERE production_id=$1 ORDER BY id DESC LIMIT 100', [production.id]);
   const producedAssets = await ctx.db.query(
-    `SELECT pa.stage_key, pa.provider, pa.source, pa.created_at, a.id AS asset_id, a.name, a.kind
+    `SELECT pa.stage_key, pa.provider, pa.source, pa.meta, pa.created_at, a.id AS asset_id, a.name, a.kind
        FROM production_assets pa LEFT JOIN assets a ON a.id=pa.asset_id WHERE pa.production_id=$1 ORDER BY pa.created_at`, [production.id]);
   const approvals = await ctx.db.query(
     `SELECT s.stage_key, ap.decision, ap.feedback, ap.stage_version, ap.created_at

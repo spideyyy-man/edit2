@@ -151,6 +151,10 @@ describe('stock select via trusted ref → stored asset with provenance', () => 
     const [prov] = await A.ctx.db.query<{ provider: string; meta: any }>('SELECT provider, meta FROM production_assets WHERE asset_id=$1', [sel.body.assetId]);
     expect(prov!.provider).toBe('pexels');
     expect(prov!.meta.license).toMatch(/Pexels/); // from the signed ref, not the client
+    // The production view carries the provenance to the Sources & rights panel.
+    const view = await call('GET', `/api/productions/${pid}`);
+    const shown = view.body.producedAssets.find((a: any) => a.asset_id === sel.body.assetId);
+    expect(shown.meta).toMatchObject({ author: 'Ada', license: expect.stringMatching(/Pexels/) });
   });
 
   it('rejects a tampered / garbage selection ref (no download attempted)', async () => {
