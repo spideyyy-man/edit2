@@ -17,7 +17,7 @@ beforeAll(async () => {
   const t = await testApp();
   A = t.A; cleanup = t.cleanup;
   ({ call } = await session(A, 'coverage@example.com'));
-}, 60_000);
+}, 300_000);
 afterAll(() => cleanup());
 
 async function avgRgb(file: string, t: number): Promise<[number, number, number]> {

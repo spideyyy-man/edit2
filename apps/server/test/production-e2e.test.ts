@@ -8,6 +8,8 @@ import type { CreativeConcept } from '../src/ai/creative';
 import { ffmpeg } from '../src/media/ffmpeg';
 import { ingestGenerated } from '../src/ai/production/compose';
 import { getProduction, getStages, decideStage } from '../src/ai/production/engine';
+import { loadTimeline } from '../src/routes/projects';
+import { timelineDuration } from '@cutroom/shared';
 
 /**
  * End-to-end proof that the REAL production pipeline (the default stage registry, the real timeline
@@ -150,7 +152,11 @@ describe('AI Production e2e: real pipeline -> real MP4 for every scenario', () =
     expect(exp.error).toBeNull();
     expect(exp.status).toBe('succeeded');
     expect(exp.probe!.hasVideo).toBe(true);
-    expect(exp.probe!.duration).toBeGreaterThan(3.5); // two 2s scenes
+    // Piper narration is the spine and its length varies run to run (~3.4-3.7 s), so check the render
+    // matches the timeline rather than a fixed number.
+    const tl = (await loadTimeline(A.ctx, projectId)).data;
+    expect(timelineDuration(tl) / tl.fps).toBeGreaterThan(3);
+    expect(Math.abs(exp.probe!.duration - timelineDuration(tl) / tl.fps)).toBeLessThan(0.1);
     expect(exp.probe!.width).toBe(1280); // 720p 16:9
     await saveArtifact(exp, 'idea-only.mp4');
   }, 240_000);
