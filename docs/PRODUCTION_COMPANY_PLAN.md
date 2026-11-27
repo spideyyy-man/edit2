@@ -12,7 +12,7 @@ Ground rules carried through every phase: the four-case workflow (`docs/PHASE0_B
 | 3 | Creative intelligence | DONE | Shared briefBlock (goal, audience, must-include, avoid, references, brand slot) in every creative prompt; feedback history applied; script + storyboard revisable via reviseScenes; change requests re-run the stage; honest failure when feedback cannot be applied |
 | 4 | Media intelligence | DONE | Speech/music class (phase 2), shots, black/frozen spans and vision findings described to the creative plan per asset; rough cut trims black picture at clip edges (never speech, never mid-clip or static shots) |
 | 5 | Asset sourcing | DONE | Sources & rights panel: every made or sourced asset labelled honestly (placeholder, code-rendered, synthetic voice, stock licence + author + link, prompt); provider health panel already existed |
-| 6 | Editorial intelligence | NOT STARTED | Natural-language revision → validated timeline operations |
+| 6 | Editorial intelligence | DONE | Plain-words revision → Claude-proposed, server-validated, all-or-nothing timeline operations; original audio protected in code; one revision per request with Undo; panel under the final video |
 | 7 | Motion graphics | NOT STARTED | Brand-driven caption/title styling (colours, font) from client profile |
 | 8 | Audio post | NOT STARTED | Verify loudness targets per delivery profile |
 | 9 | Captions | NOT STARTED | Verify; multilingual only where providers allow |

@@ -1,6 +1,22 @@
 # Changelog
 
-## 0.6.0 (unreleased) — Production-company directive, phases 0–5
+## 0.6.0 (unreleased) — Production-company directive, phases 0–6
+- **Phase 6 — editorial intelligence: ask for a change in plain words.**
+  - New `POST /api/projects/:id/revise` and an "Ask for a change" panel under the final video. Claude
+    reads the timeline (in seconds, protected clips marked) and the brief, and only *proposes*
+    operations: update a clip (volume, fades, text, template, animation, style), remove, move, trim,
+    track volume/mute/duck, caption style. `ai/timelineRevise.ts` validates them with zod and applies
+    them all-or-nothing through the shared edit functions, then saves one new revision with a
+    "Before: <request>" snapshot that the panel's Undo restores. Source media is never touched.
+  - Original audio is protected in code, not just in the prompt: narration/dialogue clips, footage
+    with its own audio, and footage synced to clean audio can't be removed, moved, trimmed, restyled
+    or muted, only set between 0.5x and 2x, and scratch audio muted on purpose stays muted.
+  - Honest outcomes: a request these operations can't fulfil (e.g. needs new footage) returns the
+    explanation and writes nothing; an unsafe or invalid proposal is rejected (422/503) and writes
+    nothing; Claude unavailable is a 503 with the reason. Rendering stays the person's choice.
+  - Evidence: `timeline-revise.test.ts` (rules, atomicity, route, undo, no-write paths) and an opt-in
+    real-Claude test in `claude-integration.test.ts`: "the music is too loud and the title looks
+    cheap" lowered the music, added fades and restyled the title while the narration stayed put.
 - **Phase 5 — sourcing: every asset says where it came from.**
   - *Provenance was recorded but never shown.* `production_assets` already held provider, prompt,
     fallback flag and, for stock, licence/author/source link; the production view dropped the `meta`

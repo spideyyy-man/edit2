@@ -410,6 +410,7 @@ export function ProductionWorkspace() {
             )}
 
             <ExportPanel projectId={prod.project_id} stages={stages} />
+            <RevisePanel projectId={prod.project_id} stages={stages} />
             <MediaPanel projectId={prod.project_id} pid={pid} onChanged={() => refresh()} />
             <StockPanel pid={pid} capabilities={capabilities} onAdded={() => { void qc.invalidateQueries({ queryKey: ['prod-media', prod.project_id] }); refresh(); }} />
             <SourcesPanel items={view.producedAssets} />
@@ -544,6 +545,58 @@ function ExportPanel({ projectId, stages }: { projectId: string; stages: Product
         </div>
       ) : latest.status === 'failed' ? <ErrorNote error={new Error(latest.error ?? 'Render failed')} />
         : <div className="flex items-center gap-2 text-dim"><Loader2 size={14} className="animate-spin" />Rendering… ({Math.round((latest.progress ?? 0) * 100)}%)</div>}
+    </Panel>
+  );
+}
+
+interface RevisionResult { changed: boolean; explanation: string; applied: string[]; revision?: number; undoVersionId?: string | null }
+
+/** Describe a change in plain words; EDIT2 edits the timeline, then you render it or undo it. */
+function RevisePanel({ projectId, stages }: { projectId: string; stages: ProductionStage[] }) {
+  const qc = useQueryClient();
+  const [instruction, setInstruction] = useState('');
+  const [result, setResult] = useState<RevisionResult | null>(null);
+  const exportStage = stages.find((s) => s.stage_key === 'export');
+  const exports = useQuery({ queryKey: ['exports', projectId], queryFn: () => api.get<ExportRow[]>(`/api/projects/${projectId}/exports`), enabled: !!exportStage });
+  const revise = useMutation({
+    mutationFn: () => api.post<RevisionResult>(`/api/projects/${projectId}/revise`, { instruction: instruction.trim() }),
+    onSuccess: (r) => { setResult(r); if (r.changed) setInstruction(''); },
+    onError: (e) => toast('error', (e as Error).message),
+  });
+  const render = useMutation({
+    mutationFn: () => api.post(`/api/projects/${projectId}/exports`, exports.data?.[0]?.settings ?? {}),
+    onSuccess: () => { setResult(null); void qc.invalidateQueries({ queryKey: ['exports', projectId] }); toast('ok', 'Rendering the new version.'); },
+    onError: (e) => toast('error', (e as Error).message),
+  });
+  const undo = useMutation({
+    mutationFn: (vid: string) => api.post(`/api/projects/${projectId}/versions/${vid}/restore`),
+    onSuccess: () => { setResult(null); toast('ok', 'Change undone.'); },
+    onError: (e) => toast('error', (e as Error).message),
+  });
+  if (!exportStage || exportStage.status === 'NOT_STARTED' || exportStage.status === 'SKIPPED') return null;
+  return (
+    <Panel title="Ask for a change">
+      <Field label="What should change?" hint="Plain words are fine. EDIT2 edits the timeline, keeps your original narration and footage audio intact, and you choose whether to render it.">
+        <Textarea rows={3} maxLength={1000} value={instruction} onChange={(e) => setInstruction(e.target.value)}
+          placeholder="e.g. The music is distracting. Make the title feel more premium." />
+      </Field>
+      <div className="flex items-center gap-2 mt-2">
+        <Button variant="primary" busy={revise.isPending} disabled={instruction.trim().length < 3} onClick={() => revise.mutate()}>Make the change</Button>
+        {revise.isPending && <span className="text-dim text-[12px]">Working out the edit…</span>}
+      </div>
+      {result && (
+        <div className="mt-3 border-t border-line pt-3 text-[13px]" role="status">
+          <p className={result.changed ? 'text-fg' : 'text-warn'}>{result.explanation}</p>
+          {result.applied.length > 0 && <ul className="mt-1.5 list-disc pl-5 text-dim text-[12px]">{result.applied.map((a, i) => <li key={i}>{a}</li>)}</ul>}
+          {result.changed && (
+            <div className="flex flex-wrap items-center gap-2 mt-2.5">
+              <Button variant="primary" size="sm" busy={render.isPending} onClick={() => render.mutate()}>Render this version</Button>
+              {result.undoVersionId && <Button size="sm" busy={undo.isPending} onClick={() => undo.mutate(result.undoVersionId!)}>Undo</Button>}
+              <Link to={`/p/${projectId}/timeline`} className="text-dim hover:text-fg text-[12px]">See it in the editor →</Link>
+            </div>
+          )}
+        </div>
+      )}
     </Panel>
   );
 }
