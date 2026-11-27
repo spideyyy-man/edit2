@@ -30,9 +30,10 @@ export async function session(A: App, email: string) {
   return { cookie, call, id: (r.json() as { id: string }).id };
 }
 
-export function multipart(files: { path: string; name?: string }[]) {
+export function multipart(files: { path: string; name?: string }[], fields: Record<string, string> = {}) {
   const boundary = '----cutroomtest' + Math.random().toString(36).slice(2);
   const parts: Buffer[] = [];
+  for (const [k, v] of Object.entries(fields)) parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`));
   for (const f of files)
     parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${f.name ?? path.basename(f.path)}"\r\nContent-Type: application/octet-stream\r\n\r\n`),
       fs.readFileSync(f.path), Buffer.from('\r\n'));

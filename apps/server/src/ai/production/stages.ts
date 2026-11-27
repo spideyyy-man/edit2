@@ -14,7 +14,7 @@ import { localImageProvider, renderAmbientBed, selectImageProvider, selectTtsPro
 import { renderSceneToVideo, resolveVisualEngine, sceneRenderStatus, SCENE_HW_MS, SCENE_SW_MS, SCENE_AUTHOR_MS, SCENE_RENDER_MAX } from '../../providers/sceneRender';
 import { authorSceneCode, buildSceneHtml } from '../sceneCode';
 import { proposeConcept } from '../creative';
-import { classifyIntake, type AssetSummary, type IntakeResult, type Scenario } from '../intake';
+import { classifyIntake, isMusicSummary, type AssetSummary, type IntakeResult, type Scenario } from '../intake';
 import { composeProductionTimeline, ingestGenerated, projectFrame, type ComposeScene, type VisualItem } from './compose';
 import { getStages, invalidateStages, logEvent, type ExecCtx, type ProductionRow, type StageDef, type StageExecutor, type StageOutcome, type StageRow } from './engine';
 
@@ -115,8 +115,12 @@ function summaries(list: AssetRow[]): AssetSummary[] {
   return list.map((a) => ({
     id: a.id, kind: a.kind, role: (a.role as AssetRole) ?? 'other',
     hasAudio: a.kind === 'audio' ? true : !!a.metadata?.hasAudio, durationSec: Number(a.metadata?.duration) || 0,
+    audioClass: a.metadata?.audioClass?.kind,
   }));
 }
+
+/** Same rule as intake: the user's music role, or measured music on a track with no speech role. */
+const isMusicAsset = (a: AssetRow) => isMusicSummary(summaries([a])[0]!);
 
 /**
  * Waits for the given jobs to reach a terminal state, so a stage does not report completion while a
@@ -489,7 +493,7 @@ const voiceover: StageExecutor = async (ec) => {
 
 const music: StageExecutor = async (ec) => {
   const list = await assets(ec.ctx, ec.production.project_id);
-  const track = list.find((a) => a.role === 'music');
+  const track = list.find((a) => a.kind === 'audio' && isMusicAsset(a));
   if (track) return { outputs: { assetId: track.id, source: 'uploaded' }, reasoning: `Using uploaded music "${track.name}".` };
   // Keyless ambient bed so an otherwise-silent GENERATED video (idea-only) is scored instead of mute.
   // Genuinely-synthesised audio (labelled 'rule', not a licensed track); the loudness QC pass levels it.
@@ -559,7 +563,7 @@ const compose: StageExecutor = async (ec) => {
     title: i === 0,
   }));
   const footage = list.filter((a) => a.kind === 'video' && a.status === 'ready');
-  const music = list.find((a) => a.role === 'music' && a.status === 'ready') ?? null;
+  const music = list.find((a) => a.kind === 'audio' && isMusicAsset(a) && a.status === 'ready') ?? null;
   const transcripts = await transcriptsFor(ec.ctx, ec.production.project_id);
   const captionsFrom = ec.upstream.captions?.from ?? 'none';
 
@@ -570,7 +574,9 @@ const compose: StageExecutor = async (ec) => {
   let voiceover: AssetRow | null = null;
 
   if (scenario === 'audio_only') {
-    primaryAudio = list.find((a) => a.kind === 'audio') ?? null;
+    // Narration first: with narration + a music bed, upload order must never make the music the primary
+    // track (that dropped the narration). Music-only falls back to the music itself.
+    primaryAudio = list.find((a) => a.kind === 'audio' && !isMusicAsset(a)) ?? list.find((a) => a.kind === 'audio') ?? null;
     const content = ec.production.config?.intake?.audioContent as string | undefined;
     audioIsSpeech = content ? ['narration', 'podcast', 'mixed'].includes(content) : true;
   }

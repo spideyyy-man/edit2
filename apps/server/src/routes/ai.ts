@@ -1,22 +1,17 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { ProductionScenarioSchema, ProjectSettingsSchema, type AssetRole } from '@cutroom/shared';
-import { parse, requireProject, requireUser, type AssetRow, type Ctx } from '../http';
+import { ProductionScenarioSchema, ProjectSettingsSchema } from '@cutroom/shared';
+import { parse, requireProject, requireUser, type Ctx } from '../http';
 import type { Providers } from '../providers';
 import { classifyIntake, type AssetSummary } from '../ai/intake';
 import { proposeConcept } from '../ai/creative';
+import { assetSummaries as buildSummaries, projectAssets } from '../ai/production/stages';
 
 type P = { id: string };
 
+/** One summary builder for intake preview and production creation, so both see the same facts. */
 async function assetSummaries(ctx: Ctx, projectId: string): Promise<AssetSummary[]> {
-  const assets = await ctx.db.query<AssetRow>('SELECT * FROM assets WHERE project_id=$1 AND deleted_at IS NULL ORDER BY created_at', [projectId]);
-  return assets.map((a) => ({
-    id: a.id,
-    kind: a.kind,
-    role: (a.role as AssetRole) ?? 'other',
-    hasAudio: a.kind === 'audio' ? true : !!a.metadata?.hasAudio,
-    durationSec: Number(a.metadata?.duration) || 0,
-  }));
+  return buildSummaries(await projectAssets(ctx, projectId));
 }
 
 /**

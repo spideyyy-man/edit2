@@ -96,10 +96,10 @@ export async function ingestFile(
   await ctx.storage.putFile(key, tmp);
   const assetRole = role ?? defaultRole(kind, displayName, !!(metadata as { hasAudio?: boolean }).hasAudio);
   const [row] = await ctx.db.query<AssetRow>(
-    `INSERT INTO assets(id, project_id, kind, role, name, original_name, storage_key, size, sha256, mime, status, metadata)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+    `INSERT INTO assets(id, project_id, kind, role, name, original_name, storage_key, size, sha256, mime, status, metadata, role_auto)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
     [id, projectId, kind, assetRole, displayName.replace(/\.[^.]+$/, ''), displayName, key, size, sha, mime,
-      kind === 'subtitle' ? 'ready' : 'processing', JSON.stringify(metadata)],
+      kind === 'subtitle' ? 'ready' : 'processing', JSON.stringify(metadata), !role],
   );
   if (kind !== 'subtitle') await enqueue(ctx, 'probe', { projectId, assetId: id, dedupeKey: `probe:${id}` });
   await audit(ctx, userId, projectId, 'asset.upload', { assetId: id, kind, size });
@@ -170,7 +170,7 @@ export function registerAssetRoutes(app: FastifyInstance, ctx: Ctx) {
     const { asset } = await requireAsset(ctx, req, (req.params as { id: string }).id, 'write');
     const b = parse(UpdateAssetSchema, req.body);
     const [row] = await ctx.db.query<AssetRow>(
-      `UPDATE assets SET name=coalesce($2,name), role=coalesce($3,role), description=coalesce($4,description), tags=coalesce($5,tags), updated_at=now()
+      `UPDATE assets SET name=coalesce($2,name), role=coalesce($3,role), role_auto=(role_auto AND $3::text IS NULL), description=coalesce($4,description), tags=coalesce($5,tags), updated_at=now()
         WHERE id=$1 RETURNING *`,
       [asset.id, b.name ?? null, b.role ?? null, b.description ?? null, b.tags ?? null]);
     const { storage_key: _k, sha256: _s, ...safe } = row!;

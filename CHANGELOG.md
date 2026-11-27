@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.6.0 (unreleased) — Production-company directive, phases 0–2
+Plan and status: `docs/PRODUCTION_COMPANY_PLAN.md`. Baseline and four-case map: `docs/PHASE0_BASELINE.md`.
+- **Phase 0 — baseline and isolation.** EDIT2 is now a Git repository (the untouched v0.5.15 code is the
+  first commit). `isolation.ts` stops the server, worker and tests at startup if any data, storage,
+  model or runtime path resolves into the protected EDIT/EDIT1 projects (junctions and symlinks
+  followed); `isolation.test.ts` also fails on hard-coded sibling paths in tracked code.
+- **Phase 1 — one workspace.** A shared section nav (Productions · Projects) replaces the two
+  separate dashboards' cross-buttons; the editor and its AI production link to each other; project
+  cards show when a production exists. Header compacts on phones (was overflowing 141 px at 390 px).
+- **Phase 2 — four-case integrity: speech vs music.** Two real defects fixed:
+  1. *Unlabelled music was treated as speech.* Upload guesses audio roles from the filename (any name
+     without music/song/track/bgm became "voiceover"), and intake never measured content. A music
+     file named `sunrise.mp3` was captioned (case 3), and video + that file became "video + clean
+     audio" — synced to the music with the footage's own audio muted (case 4). Probe now measures
+     speech vs music keylessly from the loudness envelope (`media/audioclass.ts`: low-energy-frame
+     ratio + beat rhythmicity, with an `uncertain` band that keeps the old default and says so).
+     A role that is still the filename guess (new `assets.role_auto`, migration 5) follows a clear
+     measurement; a role a person chose is never overridden. Intake also reads the class directly.
+  2. *Narration could lose to the music bed.* Audio-only compose took the first uploaded audio as the
+     primary track, so narration + a music bed uploaded first made the music primary and dropped the
+     narration (case 2). Narration is now preferred; music-only still uses the music.
+  - The intake preview route had its own copy of the asset summary builder; it now shares the
+    production's, so the preview and the production always agree.
+  - Evidence: `audioclass.test.ts` (real Piper speech, speech over a bed, sustained / percussive /
+    staccato music, silence, too-short), `intake.test.ts` (+5), `four-case.test.ts` (real upload →
+    probe → production → render: role correction, user role preserved, case 3 music-only, case 2
+    narration + bed uploaded first, case 4 talking head keeps its audio). The case-2 test fails
+    with the old compose rule.
+
 ## 0.5.15 — 2026-11-22 — Test-suite memory hardening (sharded full run) + full-suite verification
 - **The full suite now completes on the 16 GB dev machine without an OOM kill.** Prior full runs were
   killed under system memory pressure. Diagnosed with a PID probe: the forks pool **already** recycles a

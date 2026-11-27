@@ -1,4 +1,5 @@
 import type { AssetKind, AssetRole } from '@cutroom/shared';
+import type { AudioClassKind } from '../media/audioclass';
 
 /**
  * EDIT2 project intake: identify which of the four creation scenarios applies and produce a
@@ -21,6 +22,8 @@ export interface AssetSummary {
   durationSec: number;
   /** 0..1 fraction of the asset's audio that is speech-like (from silence analysis), if known. */
   speechRatio?: number;
+  /** Measured speech/music class of the asset's audio (probe-time envelope analysis), if known. */
+  audioClass?: AudioClassKind;
 }
 
 export interface IntakeInput {
@@ -78,17 +81,23 @@ const ALL_STAGES: Omit<StagePlanItem, 'applies' | 'reason'>[] = [
   { stage: 13, key: 'export', title: 'Export & delivery' },
 ];
 
+/** Music by the user's label, or — when the user gave no speech role — by measurement. */
+export function isMusicSummary(a: AssetSummary): boolean {
+  return a.role === 'music' || (!SPEECH_ROLES.includes(a.role) && a.audioClass === 'music');
+}
+
 function isCleanSpeechAudio(a: AssetSummary): boolean {
   if (a.kind !== 'audio') return false;
   if (a.role === 'music' || a.role === 'sfx') return false;
-  if (SPEECH_ROLES.includes(a.role)) return true;
+  if (SPEECH_ROLES.includes(a.role)) return true; // the user's label wins over measurement
+  if (a.audioClass === 'music' || a.audioClass === 'silence') return false;
   // Unlabeled audio: treat as speech unless analysis says it's mostly non-speech.
   return a.speechRatio === undefined || a.speechRatio >= SPEECH_THRESHOLD;
 }
 
 function classifyAudioContent(audios: AssetSummary[]): AudioContent {
   if (!audios.length) return 'unknown';
-  const musicish = audios.filter((a) => a.role === 'music' || (a.speechRatio !== undefined && a.speechRatio < 0.05));
+  const musicish = audios.filter((a) => isMusicSummary(a) || (a.speechRatio !== undefined && a.speechRatio < 0.05));
   const speechy = audios.filter((a) => isCleanSpeechAudio(a) && (a.speechRatio === undefined || a.speechRatio >= SPEECH_THRESHOLD));
   if (speechy.length && musicish.length) return 'mixed';
   if (!speechy.length && musicish.length) return 'music';
@@ -126,7 +135,8 @@ export function classifyIntake(input: IntakeInput): IntakeResult {
   const audios = assets.filter((a) => a.kind === 'audio');
   const images = assets.filter((a) => a.kind === 'image');
   const subtitles = assets.filter((a) => a.kind === 'subtitle');
-  const videoWithUsableAudio = videos.filter((v) => v.hasAudio && (v.speechRatio === undefined || v.speechRatio >= SPEECH_THRESHOLD));
+  const videoWithUsableAudio = videos.filter((v) => v.hasAudio && v.audioClass !== 'music' && v.audioClass !== 'silence'
+    && (v.speechRatio === undefined || v.speechRatio >= SPEECH_THRESHOLD));
   const cleanSpeechAudio = audios.filter(isCleanSpeechAudio);
 
   const counts = {
@@ -150,10 +160,20 @@ export function classifyIntake(input: IntakeInput): IntakeResult {
     reasons.push(videoWithUsableAudio.length
       ? `${videoWithUsableAudio.length} clip(s) have usable original audio — it will be preserved unless you choose otherwise.`
       : 'Footage has little or no usable original audio — new audio can be generated/sourced.');
-    if (audios.some((a) => a.role === 'music')) reasons.push('Music track supplied for the mix.');
+    if (audios.some(isMusicSummary)) reasons.push('Music track supplied for the mix.');
   } else {
     scenario = 'audio_only';
     reasons.push(`${audios.length} audio asset(s) and no video — visuals will be planned/sourced to match.`);
+  }
+
+  // Say what measurement decided about unlabelled audio, and where it could not decide.
+  const unlabelled = audios.filter((a) => !SPEECH_ROLES.includes(a.role) && a.role !== 'music' && a.role !== 'sfx');
+  const heardMusic = unlabelled.filter((a) => a.audioClass === 'music').length;
+  const unsure = unlabelled.filter((a) => a.audioClass === 'uncertain').length;
+  if (heardMusic) reasons.push(`${heardMusic} unlabelled audio track(s) sound like music — treated as music. Set the role if that is wrong.`);
+  if (unsure) {
+    reasons.push(`Could not tell whether ${unsure} unlabelled audio track(s) are speech or music — treated as speech. Set the role to be sure.`);
+    confidence = Math.min(confidence, 0.6);
   }
 
   // User-selected mode overrides detection. We keep computing everything for the chosen scenario so

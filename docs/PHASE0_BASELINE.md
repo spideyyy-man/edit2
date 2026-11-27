@@ -45,7 +45,9 @@ The directive's four cases map onto four code scenarios. Cases 2 and 3 share `au
 
 Classifier: `ai/intake.ts` `classifyIntake` — deterministic; user can force a mode, mismatch is reported. Dependencies are linear over the applicable stages (`planProductionStages`).
 
-### Defects found while mapping (to fix in Phase 2, with tests)
+### Defects found while mapping — **fixed in Phase 2** (see CHANGELOG 0.6.0)
+
+Phase 2 also found the root cause sat one step earlier: upload names any audio "voiceover" unless the filename says music, so the user-role check never saw "music" either. A second defect turned up alongside: audio-only compose took the first uploaded audio as primary, so a music bed uploaded before the narration replaced it.
 
 1. **Unlabelled music is treated as speech.** `summaries()` (`stages.ts:114`) never passes `speechRatio`, and `isCleanSpeechAudio` treats unlabelled audio with unknown speech ratio as speech. Effects: case 3 with a music file whose role was not set ⇒ classified narration ⇒ music gets transcribed and captioned. Case 4 with video + an unlabelled music file ⇒ `video_plus_audio` ⇒ sync attempted against music and the footage's own audio muted. Today only a manual role or mode choice prevents it. The silence-based ratio the classifier comment mentions would not help either: music has little silence, so it reads as "speech-like".
 
