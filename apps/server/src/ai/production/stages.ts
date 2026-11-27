@@ -13,7 +13,7 @@ import { computeSync } from '../../processing';
 import { localImageProvider, renderAmbientBed, selectImageProvider, selectTtsProvider } from '../../providers/media';
 import { renderSceneToVideo, resolveVisualEngine, sceneRenderStatus, SCENE_HW_MS, SCENE_SW_MS, SCENE_AUTHOR_MS, SCENE_RENDER_MAX } from '../../providers/sceneRender';
 import { authorSceneCode, buildSceneHtml } from '../sceneCode';
-import { proposeConcept } from '../creative';
+import { proposeConcept, reviseScenes } from '../creative';
 import { classifyIntake, isMusicSummary, type AssetSummary, type IntakeResult, type Scenario } from '../intake';
 import { composeProductionTimeline, ingestGenerated, projectFrame, type ComposeScene, type VisualItem } from './compose';
 import { getStages, invalidateStages, logEvent, type ExecCtx, type ProductionRow, type StageDef, type StageExecutor, type StageOutcome, type StageRow } from './engine';
@@ -207,10 +207,8 @@ async function runConcept(ec: ExecCtx): Promise<StageOutcome> {
   const [tr] = await ec.ctx.db.query<{ segments: { text: string }[] }>(
     'SELECT t.segments FROM transcripts t JOIN assets a ON a.id=t.asset_id WHERE a.project_id=$1 ORDER BY t.created_at LIMIT 1', [ec.production.project_id]);
   const transcriptExcerpt = tr?.segments?.length ? tr.segments.map((s) => s.text).join(' ').slice(0, 4000) : undefined;
-  const feedback = ec.stage.feedback ? `\n\nThe previous version was rejected with this feedback — address it: ${ec.stage.feedback}` : '';
   const res = await proposeConcept(ec.providers.claude, {
-    scenario: ec.production.scenario, settings, assetSummaries: descriptions,
-    transcriptExcerpt: (transcriptExcerpt ?? '') + feedback || undefined,
+    scenario: ec.production.scenario, settings, assetSummaries: descriptions, transcriptExcerpt, feedback: await stageFeedback(ec),
   }, ec.signal);
   if (!res.ok || !res.concept) throw new Error(res.reason);
   return {
@@ -221,22 +219,51 @@ async function runConcept(ec: ExecCtx): Promise<StageOutcome> {
 
 const concept = runConcept;
 
+/**
+ * The person's change requests on this stage since it was last approved, oldest first. An approval
+ * means the feedback was addressed, so older requests are not re-applied to a later version.
+ */
+async function stageFeedback(ec: ExecCtx): Promise<string[]> {
+  const rows = await ec.ctx.db.query<{ decision: string; feedback: string | null }>(
+    'SELECT decision, feedback FROM production_approvals WHERE stage_id=$1 ORDER BY created_at, id', [ec.stage.id]);
+  const lastApproval = rows.map((r) => r.decision).lastIndexOf('approved');
+  return rows.slice(lastApproval + 1).filter((r) => r.decision !== 'approved' && r.feedback?.trim()).map((r) => r.feedback!.trim());
+}
+
+/** Applies change requests to the scenes, or returns them unchanged when there are none. */
+async function revisedScenes(ec: ExecCtx, scenes: any[], focus: 'script' | 'storyboard'): Promise<{ scenes: any[]; revised: number }> {
+  const feedback = await stageFeedback(ec);
+  if (!feedback.length) return { scenes, revised: 0 };
+  const { settings } = await projectFrame(ec.ctx, ec.production.project_id);
+  const c = ec.upstream.concept ?? {};
+  const res = await reviseScenes(ec.providers.claude, { settings, concept: c, scenes, feedback, focus }, ec.signal);
+  // Never hand back the same version as if the feedback had been applied.
+  if (!res.ok) throw new Error(`Could not apply your feedback: ${res.reason}`);
+  return { scenes: res.scenes, revised: feedback.length };
+}
+
 const script: StageExecutor = async (ec) => {
   const c = ec.upstream.concept;
   if (!c) throw new Error('Concept stage output is missing.');
-  const scenes = Array.isArray(c.scenes) ? c.scenes : [];
+  const { scenes, revised } = await revisedScenes(ec, Array.isArray(c.scenes) ? c.scenes : [], 'script');
   const lines = scenes.map((s: any, i: number) => ({ scene: i, text: String(s.narration ?? '').trim() })).filter((l: any) => l.text);
   const fullScript = lines.map((l: any) => l.text).join('\n\n') || String(c.narrative ?? '');
   return {
-    outputs: { fullScript, lines, needsVoiceover: !!c.needsVoiceover },
-    reasoning: `Assembled a ${lines.length}-line script from the approved concept narration.`,
+    // `scenes` carries the revised lines forward so the storyboard (and captions) use them.
+    outputs: { fullScript, lines, needsVoiceover: !!c.needsVoiceover, ...(revised ? { scenes } : {}) },
+    reasoning: revised
+      ? `Revised the script to address ${revised} change request(s); ${lines.length} narration lines.`
+      : `Assembled a ${lines.length}-line script from the approved concept narration.`,
   };
 };
 
 const storyboard: StageExecutor = async (ec) => {
   const c = ec.upstream.concept;
   if (!c || !Array.isArray(c.scenes)) throw new Error('Concept scenes are missing.');
-  const scenes = c.scenes.map((s: any, i: number) => ({
+  // A revised script supersedes the concept's narration.
+  const base: any[] = Array.isArray(ec.upstream.script?.scenes) ? ec.upstream.script.scenes : c.scenes;
+  const { scenes: source, revised } = await revisedScenes(ec, base, 'storyboard');
+  const scenes = source.map((s: any, i: number) => ({
     index: Number.isFinite(s.index) ? s.index : i,
     durationSec: Math.max(1, Number(s.durationSec) || 3),
     visual: String(s.visual ?? ''),
@@ -250,7 +277,12 @@ const storyboard: StageExecutor = async (ec) => {
     sfx: s.sfx ? String(s.sfx) : undefined,
     transition: s.transition,
   }));
-  return { outputs: { scenes }, reasoning: `Storyboard of ${scenes.length} scenes derived from the approved concept — each with an image prompt, mood and transition.` };
+  return {
+    outputs: { scenes },
+    reasoning: revised
+      ? `Revised the storyboard to address ${revised} change request(s) — ${scenes.length} scenes.`
+      : `Storyboard of ${scenes.length} scenes derived from the approved ${base === c.scenes ? 'concept' : 'script'} — each with an image prompt, mood and transition.`,
+  };
 };
 
 /** Builds a rich image prompt from the scene blueprint + overall tone, for consistent, relevant visuals. */
