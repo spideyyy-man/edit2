@@ -1,8 +1,8 @@
 import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
 import {
-  addClip, emptyTimeline, frameSize, makeClip, ProjectSettingsSchema, secondsToFrames, timelineDuration, TimelineSchema,
-  type ProductionScenario, type ProjectSettings, type Timeline, type Track,
+  addClip, emptyTimeline, frameSize, makeClip, ProjectSettingsSchema, secondsToFrames, TextStyleSchema, timelineDuration, TimelineSchema,
+  type ProductionScenario, type ProjectSettings, type TextStyle, type Timeline, type Track,
 } from '@cutroom/shared';
 import type { AssetRow, Ctx } from '../../http';
 import { assetKey } from '../../storage';
@@ -104,6 +104,42 @@ export function titleGraphicPlacement(
   return bottomCaptions ? { template: 'lowerThird', style: { y: 0.16 } } : { template: 'lowerThird' };
 }
 
+type Anim = 'fade' | 'pop' | 'wordByWord';
+export interface Look { title: Partial<TextStyle>; caption: Partial<TextStyle>; titleAnimation: Anim; captionAnimation: Anim }
+
+/**
+ * Type and motion for each style a person can pick, so productions don't all share one look. Fonts
+ * are standard Windows fonts checked to render through libass (a missing font silently falls back to
+ * Arial; see looks.test.ts). Brand fonts and colours from a client profile override these later.
+ */
+export const LOOKS: Record<ProjectSettings['style'], Look> = {
+  clean: {
+    title: { font: 'Segoe UI', bold: true, color: '#FFFFFF', accent: '#7CC4FF' },
+    caption: { font: 'Segoe UI', bold: true, color: '#FFFFFF', accent: '#7CC4FF', outline: 2 },
+    titleAnimation: 'fade', captionAnimation: 'wordByWord',
+  },
+  energetic: {
+    title: { font: 'Impact', bold: false, color: '#FFFFFF', accent: '#FFD23F', outline: 3 },
+    caption: { font: 'Impact', bold: false, color: '#FFFFFF', accent: '#FFD23F', outline: 3 },
+    titleAnimation: 'pop', captionAnimation: 'wordByWord',
+  },
+  cinematic: {
+    title: { font: 'Palatino Linotype', bold: false, color: '#F2E8D5', accent: '#D9B26F', outline: 1 },
+    caption: { font: 'Palatino Linotype', bold: false, color: '#F2E8D5', accent: '#D9B26F', outline: 1.5 },
+    titleAnimation: 'fade', captionAnimation: 'fade',
+  },
+  minimal: {
+    title: { font: 'Bahnschrift', bold: false, color: '#FFFFFF', accent: '#FFFFFF', outline: 1 },
+    caption: { font: 'Bahnschrift', bold: false, color: '#FFFFFF', accent: '#FFFFFF', outline: 1.5 },
+    titleAnimation: 'fade', captionAnimation: 'fade',
+  },
+  documentary: {
+    title: { font: 'Georgia', bold: false, color: '#FFFFFF', accent: '#E8C27A', outline: 2 },
+    caption: { font: 'Georgia', bold: false, color: '#FFFFFF', accent: '#E8C27A', outline: 2 },
+    titleAnimation: 'fade', captionAnimation: 'fade',
+  },
+};
+
 export async function projectFrame(ctx: Ctx, projectId: string): Promise<{ settings: ProjectSettings; width: number; height: number }> {
   const [row] = await ctx.db.query<{ settings: unknown }>('SELECT settings FROM projects WHERE id=$1', [projectId]);
   const settings = ProjectSettingsSchema.parse(row?.settings ?? {});
@@ -136,7 +172,8 @@ export async function composeProductionTimeline(
   let narrated = false;
   let clipCount = 0;
 
-  let tl: Timeline = base;
+  const look = LOOKS[settings.style];
+  let tl: Timeline = { ...base, captionStyle: TextStyleSchema.parse({ ...base.captionStyle, ...look.caption }) };
 
   if (input.scenario === 'video_plus_audio' || input.scenario === 'video_only') {
     // ---- Footage-based scenarios ----
@@ -255,7 +292,7 @@ export async function composeProductionTimeline(
         const place = titleGraphicPlacement(i, bottomCaptions);
         tl = addClip(tl, trackId('graphics'), makeClip({
           type: 'text', start: start + fade, duration: Math.max(fps, dur - fade * 2), text: scene.onScreenText.trim(),
-          template: place.template, ...(place.style ? { style: place.style } : {}), animation: 'fade', origin: 'ai',
+          template: place.template, style: { ...look.title, ...(place.style ?? {}) }, animation: look.titleAnimation, origin: 'ai',
         }));
         clipCount++;
       }
@@ -295,7 +332,7 @@ export async function composeProductionTimeline(
           // word-by-word even without a spoken transcript — approximate, matched to the caption's span.
           const words = toks.map((w, k) => ({ text: w, start: Math.round((k * dcap) / toks.length), end: Math.round(((k + 1) * dcap) / toks.length) }));
           tl = addClip(tl, trackId('caption'), makeClip({
-            type: 'text', template: 'caption', animation: 'wordByWord', words, start: start + fade, duration: dcap, text, origin: 'ai',
+            type: 'text', template: 'caption', animation: look.captionAnimation, words, start: start + fade, duration: dcap, text, origin: 'ai',
           }));
           clipCount++;
         }
@@ -323,7 +360,7 @@ export async function composeProductionTimeline(
     const words = timelineWords(tl, input.transcripts);
     if (words.length) {
       // AI-Production captions animate word-by-word (karaoke highlight); the manual route stays plain.
-      const clips = captionClips(tl, words, 42, 'wordByWord').filter((c) => c.start < total);
+      const clips = captionClips(tl, words, 42, look.captionAnimation).filter((c) => c.start < total);
       const capTrack = trackId('caption');
       tl = { ...tl, tracks: tl.tracks.map((t) => (t.id === capTrack ? { ...t, clips } : t)) };
       clipCount += clips.length;
