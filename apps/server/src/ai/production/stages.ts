@@ -7,7 +7,7 @@ import type { Providers } from '../../providers';
 import { enqueue } from '../../jobs';
 import { loadTimeline } from '../../routes/projects';
 import { projectQc } from '../../qc';
-import { keepRanges, proposeCuts, type EnergyAt, type TranscriptSeg } from '../../editing';
+import { blackEdgeCuts, keepRanges, proposeCuts, type EnergyAt, type TranscriptSeg } from '../../editing';
 import { loudnessEnvelope } from '../../media/ffmpeg';
 import { computeSync } from '../../processing';
 import { localImageProvider, renderAmbientBed, selectImageProvider, selectTtsProvider } from '../../providers/media';
@@ -119,6 +119,30 @@ function summaries(list: AssetRow[]): AssetSummary[] {
   }));
 }
 
+/**
+ * One line per asset for the creative plan: what the measurements found in it (sound, shots, unusable
+ * picture, what the vision provider saw), so the plan is built around the real footage, not its type.
+ */
+export function describeAsset(a: AssetRow, analysis: { scenes?: any; quality?: any; vision?: any }, hasTranscript: boolean): string {
+  const s = summaries([a])[0]!;
+  const parts = [`${s.kind}/${s.role}, ${Math.round(s.durationSec)}s`];
+  if (s.audioClass && s.audioClass !== 'uncertain') parts.push(`its audio sounds like ${s.audioClass}`);
+  if (hasTranscript) parts.push('has a transcript');
+  const shots = analysis.scenes?.shots?.length;
+  if (shots) parts.push(`${shots} shot${shots === 1 ? '' : 's'}`);
+  // Frozen spans that run to the end are stored with a null end (JSON has no Infinity).
+  const secs = (rs?: { start: number; end: number | null }[]) =>
+    (rs ?? []).reduce((n, r) => n + Math.max(0, Math.min(r.end ?? s.durationSec, s.durationSec) - r.start), 0);
+  const black = secs(analysis.quality?.black), still = secs(analysis.quality?.frozen);
+  if (black >= 0.5) parts.push(`${black.toFixed(1)}s of black picture`);
+  if (still >= 0.5) parts.push(`${still.toFixed(1)}s with no motion (static shot or frozen)`);
+  const v = analysis.vision;
+  if (v?.summary) parts.push(`content: ${String(v.summary).slice(0, 300)}`);
+  if (Array.isArray(v?.shots) && v.shots.length)
+    parts.push(`seen: ${v.shots.slice(0, 6).map((x: any) => `${Number(x.time).toFixed(1)}s ${String(x.description).slice(0, 120)}`).join('; ')}`);
+  return parts.join(', ');
+}
+
 /** Same rule as intake: the user's music role, or measured music on a track with no speech role. */
 const isMusicAsset = (a: AssetRow) => isMusicSummary(summaries([a])[0]!);
 
@@ -203,7 +227,12 @@ const sync: StageExecutor = async (ec) => {
 async function runConcept(ec: ExecCtx): Promise<StageOutcome> {
   const { settings } = await projectFrame(ec.ctx, ec.production.project_id);
   const list = await assets(ec.ctx, ec.production.project_id);
-  const descriptions = summaries(list).map((s) => `${s.kind}/${s.role}, ${Math.round(s.durationSec)}s`);
+  const found = await ec.ctx.db.query<{ asset_id: string; kind: string; data: any }>(
+    `SELECT r.asset_id, r.kind, r.data FROM analysis_results r JOIN assets a ON a.id=r.asset_id
+     WHERE a.project_id=$1 AND r.source='real' AND r.kind IN ('scenes','quality','vision')`, [ec.production.project_id]);
+  const spoken = new Set((await transcriptsFor(ec.ctx, ec.production.project_id)).keys());
+  const descriptions = list.map((a) => describeAsset(a,
+    Object.fromEntries(found.filter((r) => r.asset_id === a.id).map((r) => [r.kind, r.data])), spoken.has(a.id)));
   const [tr] = await ec.ctx.db.query<{ segments: { text: string }[] }>(
     'SELECT t.segments FROM transcripts t JOIN assets a ON a.id=t.asset_id WHERE a.project_id=$1 ORDER BY t.created_at LIMIT 1', [ec.production.project_id]);
   const transcriptExcerpt = tr?.segments?.length ? tr.segments.map((s) => s.text).join(' ').slice(0, 4000) : undefined;
@@ -437,9 +466,11 @@ const roughcut: StageExecutor = async (ec) => {
   const video = list.find((a) => a.kind === 'video');
   if (!video) return { outputs: {}, reasoning: 'No footage to rough-cut.', skip: true, skipReason: 'No video asset.' };
   const duration = Number(video.metadata?.duration ?? 0);
+  const hasAudio = !!video.metadata?.hasAudio;
   const [sil] = await ec.ctx.db.query<{ data: { silences: { start: number; end: number }[]; noiseDb: number | null } }>(
     `SELECT data FROM analysis_results WHERE asset_id=$1 AND kind='silence'`, [video.id]);
-  if (!sil || duration <= 0) {
+  // Silent footage has no silence analysis; it can still lose black picture at its edges below.
+  if (duration <= 0 || (!sil && hasAudio)) {
     return { outputs: { videoAssetId: video.id, keep: [{ start: 0, end: duration }] }, reasoning: 'No silence analysis yet; keeping the full clip. Re-run after analysis to trim silences.' };
   }
   const opts = RoughCutRequestSchema.parse({ videoAssetId: video.id });
@@ -471,21 +502,29 @@ const roughcut: StageExecutor = async (ec) => {
   }
   // Emphasis-aware pacing: hold a longer beat after an emphasised line, tighten flat stretches. Only
   // varies how much of each pause is kept (never the speech), so it is safe with synced clean audio.
-  const cuts = proposeCuts(duration, sil.data.silences, {
+  const cuts = proposeCuts(duration, sil?.data.silences ?? [], {
     minSilence: opts.minSilence, padding: opts.padding, removeFillers: opts.removeFillers,
     pacing: opts.maxHold > 0 ? { maxHold: opts.maxHold } : undefined,
   }, words, energyAt);
-  const keep = keepRanges(duration, cuts.map((c) => ({ start: c.start, end: c.end })));
+  // Black picture at the edges goes only when we know where the speech is: from the transcript, or
+  // because the footage has no voice of its own (with separate clean audio, only a transcript will do).
+  const speechKnown = words.length > 0
+    || (ec.production.scenario !== 'video_plus_audio' && (!hasAudio || video.metadata?.audioClass?.kind === 'silence'));
+  const [q] = speechKnown ? await ec.ctx.db.query<{ data: { black: { start: number; end: number }[] } }>(
+    `SELECT data FROM analysis_results WHERE asset_id=$1 AND kind='quality'`, [video.id]) : [];
+  const blackCuts = blackEdgeCuts(duration, q?.data.black ?? [], words);
+  const keep = keepRanges(duration, [...cuts, ...blackCuts].map((c) => ({ start: c.start, end: c.end })));
   // Count removed time once (union of kept gaps), not the naive sum of possibly-overlapping cut spans.
   const removed = Math.max(0, duration - keep.reduce((s, r) => s + (r.end - r.start), 0));
   const fillers = cuts.filter((c) => c.kind === 'filler').length;
   const pauses = cuts.filter((c) => c.kind === 'silence' || c.kind === 'head' || c.kind === 'tail').length;
   const beats = cuts.filter((c) => /beat/.test(c.reason)).length;
   return {
-    outputs: { videoAssetId: video.id, keep, removedSeconds: Math.round(removed), fillerCuts: fillers, pauseCuts: pauses, beatsHeld: beats },
+    outputs: { videoAssetId: video.id, keep, removedSeconds: Math.round(removed), fillerCuts: fillers, pauseCuts: pauses, beatsHeld: beats, blackCuts: blackCuts.length },
     reasoning: `Tightened to ${keep.length} segment(s): trimmed ~${Math.round(removed)}s — ${pauses} pause(s)`
       + (words.length ? ` and ${fillers} filler/stutter cut(s) from the transcript.` : ` (no transcript, so pauses only).`)
-      + (beats ? ` Held a longer beat after ${beats} emphasised line(s) for pacing.` : ''),
+      + (beats ? ` Held a longer beat after ${beats} emphasised line(s) for pacing.` : '')
+      + (blackCuts.length ? ` Removed black picture: ${blackCuts.map((c) => c.reason.toLowerCase()).join('; ')}.` : ''),
   };
 };
 
