@@ -116,6 +116,26 @@ export function keepRanges(duration: number, cuts: Range[], minKeep = 0.25): Ran
   return out.filter((r) => r.end - r.start >= minKeep);
 }
 
+/**
+ * Black picture at the very start or end of footage (lens cap, camera start/stop), trimmed like dead
+ * air. Mid-clip black and frozen frames are left alone: they can be a fade, a night shot or a deliberate
+ * static shot. Never cuts a span anyone speaks in, nor a clip that is black from start to end.
+ */
+export function blackEdgeCuts(duration: number, black: Range[], words: Word[]): CutProposal[] {
+  const cuts: CutProposal[] = [];
+  for (const b of black) {
+    const start = Math.max(0, b.start), end = Math.min(duration, b.end ?? duration);
+    const head = start <= 0.05, tail = end >= duration - 0.05;
+    if (head === tail || end - start < 0.5) continue; // mid-clip, whole clip, or too short
+    if (words.some((w) => w.start < end && w.end > start)) continue;
+    cuts.push({
+      start: head ? 0 : start, end: tail ? duration : end, kind: head ? 'head' : 'tail',
+      reason: `Black picture at the ${head ? 'start' : 'end'} (${(end - start).toFixed(1)} s)`,
+    });
+  }
+  return cuts;
+}
+
 export interface SyncInfo { audioAssetId: string; offsetSec: number; audioDuration: number }
 
 /**
