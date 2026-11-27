@@ -35,4 +35,33 @@ d('local Claude Code integration', () => {
       await cleanup();
     }
   }, 240_000);
+
+  it('turns a plain-words request into a validated timeline change without touching the narration', async () => {
+    const { A, cleanup } = await testApp({ claudeEnabled: true });
+    try {
+      const s = await session(A, 'claude-revise@example.com');
+      const proj = (await s.call('POST', '/api/projects', { name: 'Roastery teaser', settings: { fps: 30, brief: 'A calm, premium teaser for a coffee roastery.' } })).body as { id: string };
+      const { loadTimeline, saveTimeline } = await import('../src/routes/projects');
+      const { addClip, findClip, makeClip } = await import('@cutroom/shared');
+      const cur = await loadTimeline(A.ctx, proj.id);
+      let tl = cur.data;
+      tl = addClip(tl, 'a1', makeClip({ id: 'narr', type: 'media', assetId: 'narr-asset', start: 0, duration: 300, label: 'narration.wav' }));
+      tl = addClip(tl, 'a2', makeClip({ id: 'mus', type: 'media', assetId: 'mus-asset', start: 0, duration: 300, label: 'upbeat-bed.mp3' }));
+      tl = addClip(tl, 'g1', makeClip({ id: 'title', type: 'text', start: 0, duration: 60, text: 'FRESH COFFEE!!!', template: 'title', style: { font: 'Arial', bold: true } }));
+      await saveTimeline(A.ctx, proj.id, tl, { baseRevision: cur.revision });
+
+      const r = await s.call('POST', `/api/projects/${proj.id}/revise`, { instruction: 'The music is too loud and distracting, and the title looks cheap. Make it feel premium.' });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      expect(r.body.changed).toBe(true);
+      const after = (await loadTimeline(A.ctx, proj.id)).data;
+      const mus = findClip(after, 'mus')!.clip.volume * after.tracks.find((t) => t.id === 'a2')!.volume;
+      expect(mus).toBeLessThan(1 * tl.tracks.find((t) => t.id === 'a2')!.volume); // music quieter, by clip or track
+      expect(findClip(after, 'narr')!.clip).toMatchObject({ start: 0, duration: 300 }); // narration untouched
+      const title = findClip(after, 'title')!.clip;
+      expect(title.text !== 'FRESH COFFEE!!!' || JSON.stringify(title.style) !== JSON.stringify({ font: 'Arial', bold: true })).toBe(true);
+      console.log('revision:', r.body.explanation, r.body.applied);
+    } finally {
+      await cleanup();
+    }
+  }, 300_000);
 });

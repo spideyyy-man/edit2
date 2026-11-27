@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
-  addClip, clipEnd, ExportSettingsSchema, makeClip, ManualSyncSchema, parseSubtitles, RoughCutRequestSchema, secondsToFrames,
+  addClip, clipEnd, EditError, ExportSettingsSchema, makeClip, ManualSyncSchema, parseSubtitles, ProjectSettingsSchema, RoughCutRequestSchema, secondsToFrames,
   SyncRequestSchema, toSrt, toVtt, type Timeline, type Word,
 } from '@cutroom/shared';
 import { audit, HttpError, parse, requireAsset, requireProject, uuidParam, type AssetRow, type Ctx } from '../http';
@@ -13,6 +13,7 @@ import { loadTimeline, saveTimeline } from './projects';
 import { projectQc } from '../qc';
 import { serveStored } from './assets';
 import type { Providers } from '../providers';
+import { applyRevision, describeTimeline, proposeRevision, protectedClipIds } from '../ai/timelineRevise';
 
 type P = { id: string };
 
@@ -24,6 +25,36 @@ async function transcriptsFor(ctx: Ctx, projectId: string): Promise<Map<string, 
 
 export function registerEditingRoutes(app: FastifyInstance, ctx: Ctx, providers: Providers) {
   app.get('/api/providers', async () => providers.status);
+
+  // ----- Revise by description: Claude proposes operations, the server validates and applies them -----
+  app.post('/api/projects/:id/revise', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) => {
+    const p = await requireProject(ctx, req, (req.params as P).id, 'write');
+    const { instruction } = parse(z.object({ instruction: z.string().trim().min(3).max(1000) }), req.body);
+    const tl = await loadTimeline(ctx, p.id);
+    const assets = await ctx.db.query<{ id: string; name: string; kind: string; metadata: { hasAudio?: boolean } | null }>(
+      'SELECT id, name, kind, metadata FROM assets WHERE project_id=$1', [p.id]);
+    const names = new Map(assets.map((a) => [a.id, a.name]));
+    const prot = protectedClipIds(tl.data, new Set(assets.filter((a) => a.kind === 'audio' || a.metadata?.hasAudio).map((a) => a.id)));
+    const proposal = await proposeRevision(providers.claude, {
+      instruction, timeline: describeTimeline(tl.data, prot, names), settings: ProjectSettingsSchema.parse(p.settings ?? {}),
+    });
+    if (!proposal.ok) throw new HttpError(503, proposal.reason, 'claude_unavailable');
+    // Nothing to do is an honest answer, not a change: no new revision is written.
+    if (!proposal.ops.length) return { changed: false, explanation: proposal.explanation || 'No change was needed.', applied: [] };
+    let result;
+    try { result = applyRevision(tl.data, proposal.ops, prot, names); }
+    catch (e) {
+      if (e instanceof EditError) throw new HttpError(422, `Could not apply this change: ${e.message}`, 'revision_rejected');
+      throw e;
+    }
+    const saved = await saveTimeline(ctx, p.id, result.timeline, {
+      baseRevision: tl.revision, snapshotLabel: `Before: ${instruction.slice(0, 100)}`, userId: req.user!.id,
+    });
+    const [undo] = await ctx.db.query<{ id: string }>(
+      'SELECT id FROM project_versions WHERE project_id=$1 AND revision=$2 ORDER BY created_at DESC LIMIT 1', [p.id, tl.revision]);
+    await audit(ctx, req.user!.id, p.id, 'timeline.revise', { instruction: instruction.slice(0, 200), ops: proposal.ops.length, revision: saved.revision });
+    return { changed: true, explanation: proposal.explanation, applied: result.applied, revision: saved.revision, undoVersionId: undo?.id ?? null };
+  });
 
   // ----- Audio sync -----
   app.get('/api/projects/:id/sync', async (req) => {
