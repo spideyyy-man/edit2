@@ -1,6 +1,20 @@
 # Changelog
 
-## 0.6.0 (unreleased) — Production-company directive, phases 0–7
+## 0.6.0 (unreleased) — Production-company directive, phases 0–8
+- **Phase 8 — audio post: every export is mastered to a delivery loudness target.**
+  - *The old loudness pass aimed at the wrong number.* It targeted a raw volumedetect mean (-18 dB),
+    which is not how platforms measure loudness, and fixed a miss by re-rendering the whole video.
+    Final exports are now measured on the delivered file to EBU R128 (integrated LUFS + true peak)
+    and, when off target, mastered by an audio-only pass: video stream copied untouched, one gain for
+    the whole mix (relative levels and original audio preserved) then a peak limiter. A pass is kept
+    only if it measures closer to target. Up to `QC_REVISE_ROUNDS` passes (default now 2).
+  - Each export picks a target (`loudness` in export settings, picker on the Export page): web &
+    social -14 LUFS (default), spoken word -16, broadcast EBU R128 -23; true peak at most -1 dBTP.
+    The result is a `loudness` QC check on the export, plus `qc.loudness` and `qc.revisions`.
+  - `QC_TARGET_DB` is gone; the target comes from the export's loudness setting.
+  - Evidence: `render-revise.test.ts` (a quiet mix lands within 1 LU of -14 LUFS, a loud one within
+    1 LU of -23, true peak under -1 dBTP, measured independently on the delivered file, picture kept),
+    `revise.test.ts` (decision rules). The four e2e renders measured -14.0 to -14.1 LUFS, peak <= -2 dBTP.
 - **Phase 7 — motion graphics: the style you pick sets the look.**
   - *Every production looked the same.* Titles and captions were always Arial, white with a yellow
     accent, word-by-word karaoke, whatever style the brief chose. Each style (`clean`, `energetic`,

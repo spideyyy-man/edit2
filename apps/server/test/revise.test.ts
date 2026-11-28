@@ -1,35 +1,36 @@
 import { describe, expect, it } from 'vitest';
-import { audioNeedsRevision, planMasterGain, loudnessScore } from '../src/render/revise';
+import { LOUDNESS_TARGETS } from '@cutroom/shared';
+import { limiterLevel, loudnessScore, masteringGainDb, needsMastering, onTarget } from '../src/render/revise';
 
-const L = (meanDb: number, maxDb: number) => ({ meanDb, maxDb, clipping: maxDb >= -0.1 });
+const L = (lufs: number | null, truePeakDb: number | null = -3) => ({ lufs, truePeakDb, lra: 5 });
+const web = LOUDNESS_TARGETS.web; // -14 LUFS, -1 dBTP
 
-describe('QC loudness revision — decision helpers', () => {
-  it('flags a quiet or clipping mix, leaves an on-target or silent one alone', () => {
-    expect(audioNeedsRevision(L(-30, -24), -18)).toBe(true);   // too quiet
-    expect(audioNeedsRevision(L(-5, 0), -18)).toBe(true);      // clipping
-    expect(audioNeedsRevision(L(-18, -6), -18)).toBe(false);   // on target
-    expect(audioNeedsRevision(L(-60, -40), -18)).toBe(false);  // effectively silent — don't amplify noise
-    expect(audioNeedsRevision({ meanDb: NaN, maxDb: NaN, clipping: false }, -18)).toBe(false);
+describe('audio mastering decisions (EBU R128)', () => {
+  it('masters only an audible mix that is off target or peaks over the ceiling', () => {
+    expect(needsMastering(L(-24), web)).toBe(true);        // too quiet
+    expect(needsMastering(L(-9, -0.2), web)).toBe(true);   // too loud and over the peak ceiling
+    expect(needsMastering(L(-14.6, -1.5), web)).toBe(false); // within 1 LU, peak under ceiling
+    expect(needsMastering(L(-14, -0.5), web)).toBe(true);  // on loudness but true peak too hot
+    expect(needsMastering(L(-60), web)).toBe(false);       // effectively silent: don't amplify noise
+    expect(needsMastering(L(null, null), web)).toBe(false); // no measurable audio
+    expect(onTarget(L(-23.4, -2), LOUDNESS_TARGETS.broadcast)).toBe(true);
   });
 
-  it('boosts a quiet mix toward target but never into clipping', () => {
-    // -30 dB mean with plenty of headroom (-24 peak): a 12 dB boost toward -18 ≈ 3.98x.
-    const g1 = planMasterGain(L(-30, -24), -18);
-    expect(g1).toBeGreaterThan(3.5); expect(g1).toBeLessThan(4.5);
-    // Same -30 mean but a hot -2 dB peak: gain is capped so the peak stays under -1 dBFS.
-    const g2 = planMasterGain(L(-30, -2), -18);
-    expect(20 * Math.log10(g2) - 2).toBeLessThanOrEqual(-1 + 1e-6);
-    expect(g2).toBeLessThan(1.3);
+  it('plans the gain that lands integrated loudness on target, bounded', () => {
+    expect(masteringGainDb(L(-24), web)).toBeCloseTo(10);
+    expect(masteringGainDb(L(-9), web)).toBeCloseTo(-5);
+    expect(masteringGainDb(L(-49), web)).toBe(24); // capped boost
+    expect(masteringGainDb(L(null), web)).toBe(0);
   });
 
-  it('attenuates a hot/clipping mix (gain < 1)', () => {
-    expect(planMasterGain(L(-5, 0), -18)).toBeLessThan(1);
+  it('scores distance from target and penalises true-peak overshoot; silence is never better', () => {
+    expect(loudnessScore(L(-14, -2), web)).toBeCloseTo(0);
+    expect(loudnessScore(L(-20, -2), web)).toBeCloseTo(6);
+    expect(loudnessScore(L(-14, 0), web)).toBeCloseTo(2); // 1 dB over the ceiling, doubled
+    expect(loudnessScore(L(null), web)).toBe(Infinity);
   });
 
-  it('scores distance-from-target with a clipping penalty (lower is better)', () => {
-    expect(loudnessScore(L(-18, -6), -18)).toBeCloseTo(0);
-    expect(loudnessScore(L(-26, -14), -18)).toBeCloseTo(8);
-    expect(loudnessScore(L(-18, 0), -18)).toBeCloseTo(6); // clipping penalty
-    expect(loudnessScore({ meanDb: -90, maxDb: -90, clipping: false }, -18)).toBe(Infinity);
+  it('limits sample peaks 1 dB under the true-peak ceiling', () => {
+    expect(20 * Math.log10(limiterLevel(web))).toBeCloseTo(-2);
   });
 });

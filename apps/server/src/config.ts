@@ -83,9 +83,8 @@ export interface Config {
    * Latin-script languages (English, etc.) are unaffected.
    */
   captionScript: string;
-  /** Autonomous QC loudness revision: re-render rounds (0–3, default 1) and the target mean dBFS. */
+  /** Audio mastering rounds after a render (0–3, default 2); each is an audio-only pass toward the export's loudness target. */
   qcReviseRounds: number;
-  qcTargetDb: number;
   /** Path to the Claude Code CLI executable. Empty = auto-detect on PATH. Never hard-coded. */
   claudeCliPath: string;
   /** Model override for CLI tasks. Empty = the CLI's own default. */
@@ -161,8 +160,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     whisperPython: detectWhisperPython(),
     whisperModel: process.env.WHISPER_MODEL ?? 'base',
     captionScript: (process.env.CAPTION_SCRIPT ?? 'auto').toLowerCase(),
-    qcReviseRounds: Math.max(0, Math.min(3, num('QC_REVISE_ROUNDS', 1))),
-    qcTargetDb: num('QC_TARGET_DB', -18),
+    qcReviseRounds: Math.max(0, Math.min(3, num('QC_REVISE_ROUNDS', 2))),
     claudeCliPath: process.env.CLAUDE_CLI_PATH ?? '',
     claudeModel: process.env.CLAUDE_MODEL ?? '',
     // Off by default under NODE_ENV=test so the suite is deterministic and never spends

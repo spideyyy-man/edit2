@@ -14,7 +14,7 @@ Ground rules carried through every phase: the four-case workflow (`docs/PHASE0_B
 | 5 | Asset sourcing | DONE | Sources & rights panel: every made or sourced asset labelled honestly (placeholder, code-rendered, synthetic voice, stock licence + author + link, prompt); provider health panel already existed |
 | 6 | Editorial intelligence | DONE | Plain-words revision → Claude-proposed, server-validated, all-or-nothing timeline operations; original audio protected in code; one revision per request with Undo; panel under the final video |
 | 7 | Motion graphics | DONE | Per-style looks (font, colours, outline, title + caption motion) applied at compose; fonts verified to render; brand override follows with client profiles (phase 12) |
-| 8 | Audio post | NOT STARTED | Verify loudness targets per delivery profile |
+| 8 | Audio post | DONE | Exports mastered to a loudness target (web -14, speech -16, broadcast -23 LUFS; true peak <= -1 dBTP) measured to EBU R128 on the delivered file; audio-only mastering pass keeps video untouched and keeps only an improvement; target picker on Export; delivery profiles will set it (phase 10) |
 | 9 | Captions | NOT STARTED | Verify; multilingual only where providers allow |
 | 10 | Rendering | NOT STARTED | Delivery profiles (Reels 9:16, YouTube 16:9, square ad) with validation |
 | 11 | QC + revisions | NOT STARTED | Frame-sampled vision review of the actual render; revision history/compare |
