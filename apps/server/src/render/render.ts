@@ -1,12 +1,12 @@
 import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { clipEnd, frameSize, isAudioTrack, TimelineSchema, type ExportSettings, type Timeline } from '@cutroom/shared';
+import { clipEnd, frameSize, isAudioTrack, LOUDNESS_TARGETS, TimelineSchema, type ExportSettings, type Timeline } from '@cutroom/shared';
 import type { AssetRow, Ctx } from '../http';
 import { PermanentError, type Handler } from '../jobs';
-import { classify, detectQuality, ffmpeg, filterScriptArgs, measureLoudness, probe } from '../media/ffmpeg';
+import { classify, detectQuality, ffmpeg, filterScriptArgs, measureLoudnessR128, probe, SAFE_INPUT } from '../media/ffmpeg';
 import { buildRenderPlan, QUALITY, type RenderAsset } from './plan';
-import { audioNeedsRevision, loudnessScore, planMasterGain } from './revise';
+import { audible, limiterLevel, loudnessScore, masteringGainDb, needsMastering, onTarget } from './revise';
 import { exportKey } from '../storage';
 
 export async function renderAssets(ctx: Ctx, projectId: string): Promise<Map<string, RenderAsset>> {
@@ -53,70 +53,90 @@ export const renderHandler: Handler = async (jc) => {
   const expectedBlack = uncovered(tl);
   const tol = 2 / fps + 0.05;
 
-  /** Renders one pass at a given master gain and measures the ACTUAL output file it produced. */
-  async function renderPass(masterGain: number, outName: string) {
+  const target = LOUDNESS_TARGETS[settings.loudness ?? 'web']; // exports queued before phase 8 have no field
+  let planDuration = 0;
+
+  /** Validates the ACTUAL file: decodable, duration, size, audio, black/frozen picture, loudness. */
+  async function verify(outAbs: string, warnings: string[]) {
+    const meta = classify(await probe(jc.cfg, outAbs, jc.signal));
+    const quality = await detectQuality(jc.cfg, outAbs, true, jc.signal);
+    const loud = await measureLoudnessR128(jc.cfg, outAbs, jc.signal);
+    const unexpectedBlack = quality.black.filter((b) => !expectedBlack.some((e) => b.start >= e.start - 0.5 && Math.min(b.end, planDuration) <= e.end + 0.5));
+    const checks = [
+      { id: 'decodable', ok: meta.kind === 'video', detail: `${meta.videoCodec}/${meta.audioCodec}` },
+      { id: 'duration', ok: Math.abs(meta.duration - planDuration) <= tol, detail: `${meta.duration.toFixed(3)} s (expected ${planDuration.toFixed(3)} s)` },
+      { id: 'resolution', ok: meta.width === width && meta.height === height, detail: `${meta.width}x${meta.height}` },
+      { id: 'audio', ok: meta.hasAudio, detail: meta.hasAudio ? `${meta.audioChannels} ch ${meta.sampleRate} Hz` : 'missing' },
+      { id: 'black_frames', ok: unexpectedBlack.length === 0, detail: unexpectedBlack.length ? unexpectedBlack.map((b) => `${b.start.toFixed(1)}-${b.end.toFixed(1)}s`).join(', ') : 'none unexpected' },
+      { id: 'frozen_frames', ok: true, warn: quality.frozen.length > 0, detail: quality.frozen.length ? quality.frozen.map((b) => `${b.start.toFixed(1)}-${Math.min(b.end, planDuration).toFixed(1)}s`).join(', ') : 'none' },
+      {
+        id: 'loudness', ok: true, warn: audible(loud) && !onTarget(loud, target),
+        detail: audible(loud)
+          ? `${loud.lufs} LUFS, true peak ${loud.truePeakDb} dBTP (target ${target.lufs} LUFS, peak ≤ ${target.truePeakDb} dBTP)`
+          : 'no audible audio to level',
+      },
+    ];
+    const blocking = checks.filter((c) => !c.ok && ['decodable', 'duration', 'resolution'].includes(c.id));
+    return { outAbs, meta, loud, checks, blocking, warnings };
+  }
+
+  /** Renders the timeline once and verifies the file it produced. */
+  async function renderPass(outName: string) {
     const rel = `${workRel}/${outName}`;
     const plan = buildRenderPlan(tl, assets, {
       width, height, fps, ...q, audioKbps: settings.audioBitrateKbps, burnCaptions: settings.burnCaptions,
-      assPath: `${workRel}/overlay.ass`, output: rel, masterGain,
+      assPath: `${workRel}/overlay.ass`, output: rel,
     });
+    planDuration = plan.duration;
     await fsp.writeFile(path.join(workAbs, 'overlay.ass'), plan.ass, 'utf8');
     await fsp.writeFile(path.join(workAbs, 'graph.txt'), plan.filter, 'utf8');
     await ffmpeg(jc.cfg, ['-protocol_whitelist', 'file', ...plan.inputs, ...(await filterScriptArgs(jc.cfg, `${workRel}/graph.txt`)), '-progress', 'pipe:1', '-nostats', ...plan.outputArgs], {
       cwd: jc.storage.root, signal: jc.signal, timeoutMs: jc.job.timeout_ms,
       onLine: (l) => { const m = /^out_time_us=(\d+)/.exec(l); if (m) void jc.progress(0.9 * Math.min(1, Number(m[1]) / 1e6 / plan.duration)); },
     });
-    const outAbs = jc.storage.pathFor(rel);
-    const meta = classify(await probe(jc.cfg, outAbs, jc.signal));
-    const quality = await detectQuality(jc.cfg, outAbs, true, jc.signal);
-    const loud = await measureLoudness(jc.cfg, outAbs, jc.signal);
-    const unexpectedBlack = quality.black.filter((b) => !expectedBlack.some((e) => b.start >= e.start - 0.5 && Math.min(b.end, plan.duration) <= e.end + 0.5));
-    const checks = [
-      { id: 'decodable', ok: meta.kind === 'video', detail: `${meta.videoCodec}/${meta.audioCodec}` },
-      { id: 'duration', ok: Math.abs(meta.duration - plan.duration) <= tol, detail: `${meta.duration.toFixed(3)} s (expected ${plan.duration.toFixed(3)} s)` },
-      { id: 'resolution', ok: meta.width === width && meta.height === height, detail: `${meta.width}x${meta.height}` },
-      { id: 'audio', ok: meta.hasAudio, detail: meta.hasAudio ? `${meta.audioChannels} ch ${meta.sampleRate} Hz` : 'missing' },
-      { id: 'black_frames', ok: unexpectedBlack.length === 0, detail: unexpectedBlack.length ? unexpectedBlack.map((b) => `${b.start.toFixed(1)}-${b.end.toFixed(1)}s`).join(', ') : 'none unexpected' },
-      { id: 'frozen_frames', ok: true, warn: quality.frozen.length > 0, detail: quality.frozen.length ? quality.frozen.map((b) => `${b.start.toFixed(1)}-${Math.min(b.end, plan.duration).toFixed(1)}s`).join(', ') : 'none' },
-      { id: 'audio_clipping', ok: !loud.clipping, detail: `peak ${loud.maxDb} dB, mean ${loud.meanDb} dB` },
-    ];
-    const blocking = checks.filter((c) => !c.ok && ['decodable', 'duration', 'resolution'].includes(c.id));
-    return { outAbs, meta, loud, checks, blocking, warnings: plan.warnings };
+    return verify(jc.storage.pathFor(rel), plan.warnings);
+  }
+
+  /** Audio-only mastering: video stream copied bit-for-bit, whole-mix gain then a peak limiter. */
+  async function masterPass(src: Awaited<ReturnType<typeof renderPass>>, gainDb: number, outName: string) {
+    const outAbs = path.join(workAbs, outName);
+    await ffmpeg(jc.cfg, [...SAFE_INPUT, '-i', src.outAbs, '-map', '0:v:0', '-map', '0:a:0', '-c:v', 'copy',
+      '-af', `volume=${gainDb.toFixed(2)}dB,alimiter=limit=${limiterLevel(target).toFixed(4)}:level=disabled:latency=1`,
+      '-c:a', 'aac', '-b:a', `${settings.audioBitrateKbps}k`, '-ar', '48000', '-movflags', '+faststart', '-y', outAbs], { signal: jc.signal, timeoutMs: jc.job.timeout_ms });
+    return verify(outAbs, src.warnings);
   }
 
   try {
     await jc.db.query(`UPDATE exports SET status='rendering' WHERE id=$1`, [exportId]);
     await jc.log(`Rendering at ${width}x${height} ${fps} fps…`);
-    let best = await renderPass(1, 'out.mp4');
+    let best = await renderPass('out.mp4');
     for (const w of best.warnings) await jc.log(w, 'warn');
     if (best.blocking.length) throw new Error(`Output validation failed: ${best.blocking.map((c) => `${c.id} ${c.detail}`).join('; ')}`);
 
-    // ---- Autonomous QC revision: correct a too-quiet / clipping mix measured on the REAL output.
-    // Re-render at a computed master gain and keep the version objectively closer to target loudness;
-    // never finalise a worse one. Bounded by QC_REVISE_ROUNDS; skipped for preview renders.
+    // ---- Audio post: master the measured mix to the delivery loudness target. Each round is an
+    // audio-only pass (seconds, not a re-render) and is kept only if it measures closer to target.
+    // Bounded by QC_REVISE_ROUNDS; skipped for preview renders.
     const rounds = settings.preview ? 0 : jc.cfg.qcReviseRounds;
-    const target = jc.cfg.qcTargetDb;
-    const revisions: { round: number; gain: number; meanDb: number; maxDb: number; clipping: boolean; kept: boolean }[] = [];
-    let appliedGain = 1;
+    const revisions: { round: number; gainDb: number; lufs: number | null; truePeakDb: number | null; kept: boolean }[] = [];
+    let masterGainDb = 0;
     for (let r = 1; r <= rounds; r++) {
-      if (!audioNeedsRevision(best.loud, target)) break;
-      const gain = Math.max(0.1, Math.min(8, appliedGain * planMasterGain(best.loud, target)));
-      if (Math.abs(gain - appliedGain) < 0.03) break;
-      await jc.log(`QC revision ${r}: mix mean ${best.loud.meanDb} dB${best.loud.clipping ? ' (clipping)' : ''} → re-rendering at ${gain.toFixed(2)}× (target ${target} dB).`, 'warn');
+      if (!needsMastering(best.loud, target)) break;
+      const gainDb = masteringGainDb(best.loud, target);
+      await jc.log(`Mastering ${r}: ${best.loud.lufs} LUFS, true peak ${best.loud.truePeakDb} dBTP → ${gainDb >= 0 ? '+' : ''}${gainDb.toFixed(1)} dB with a limiter (target ${target.lufs} LUFS).`);
       let cand: Awaited<ReturnType<typeof renderPass>>;
-      try { cand = await renderPass(gain, `rev${r}.mp4`); }
-      catch (e) { await jc.log(`QC revision ${r} render failed (${(e as Error).message}); keeping the previous version.`, 'warn'); break; }
+      try { cand = await masterPass(best, gainDb, `master${r}.mp4`); }
+      catch (e) { await jc.log(`Mastering ${r} failed (${(e as Error).message}); keeping the previous version.`, 'warn'); break; }
       const improved = cand.blocking.length === 0 && loudnessScore(cand.loud, target) + 0.25 < loudnessScore(best.loud, target);
-      revisions.push({ round: r, gain, meanDb: cand.loud.meanDb, maxDb: cand.loud.maxDb, clipping: cand.loud.clipping, kept: improved });
-      if (!improved) { await jc.log(`QC revision ${r} did not improve loudness; kept the previous version.`); break; }
-      best = cand; appliedGain = gain;
+      revisions.push({ round: r, gainDb, lufs: cand.loud.lufs, truePeakDb: cand.loud.truePeakDb, kept: improved });
+      if (!improved) { await jc.log(`Mastering ${r} did not get closer to target; kept the previous version.`); break; }
+      best = cand; masterGainDb += gainDb;
     }
 
     const key = exportKey(jc.job.project_id, exportId);
     await jc.storage.putFile(key, best.outAbs);
     const size = (await fsp.stat(jc.storage.pathFor(key))).size;
     await jc.db.query(`UPDATE exports SET status='succeeded', storage_key=$2, size=$3, probe=$4, qc=$5, finished_at=now() WHERE id=$1`, [
-      exportId, key, size, JSON.stringify(best.meta), JSON.stringify({ checks: best.checks, warnings: best.warnings, revisions, masterGain: appliedGain }),
+      exportId, key, size, JSON.stringify(best.meta), JSON.stringify({ checks: best.checks, warnings: best.warnings, revisions, masterGainDb, loudness: { target: settings.loudness ?? 'web', ...target, measured: best.loud } }),
     ]);
     return { exportId, size, duration: best.meta.duration, checks: best.checks, revisions };
   } finally {

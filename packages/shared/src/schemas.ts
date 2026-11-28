@@ -126,12 +126,25 @@ export const RoughCutRequestSchema = z.object({
   maxHold: z.number().min(0).max(2).default(0.6),
 });
 
+/**
+ * Integrated-loudness delivery targets (EBU R128 / ITU-R BS.1770), measured on the rendered file.
+ * web: what YouTube, Instagram and TikTok normalise to; speech: podcast / spoken-word convention;
+ * broadcast: EBU R128. All keep true peak at or below -1 dBTP so lossy encoders don't clip.
+ */
+export const LOUDNESS_TARGETS = {
+  web: { lufs: -14, truePeakDb: -1, label: 'Web & social (-14 LUFS)' },
+  speech: { lufs: -16, truePeakDb: -1, label: 'Spoken word / podcast (-16 LUFS)' },
+  broadcast: { lufs: -23, truePeakDb: -1, label: 'Broadcast, EBU R128 (-23 LUFS)' },
+} as const;
+export type LoudnessTargetKey = keyof typeof LOUDNESS_TARGETS;
+
 export const ExportSettingsSchema = z.object({
   resolution: z.enum(['720p', '1080p', '1440p', '2160p']).default('1080p'),
   fps: z.union([z.literal(24), z.literal(25), z.literal(30), z.literal(50), z.literal(60)]).optional(),
   quality: z.enum(['draft', 'standard', 'high']).default('standard'),
   audioBitrateKbps: z.union([z.literal(128), z.literal(192), z.literal(256), z.literal(320)]).default(192),
   burnCaptions: z.boolean().default(true),
+  loudness: z.enum(['web', 'speech', 'broadcast']).default('web'),
   preview: z.boolean().default(false),
 });
 export type ExportSettings = z.infer<typeof ExportSettingsSchema>;

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ExportSettingsSchema, frameSize, timelineDuration, type ExportSettings } from '@cutroom/shared';
+import { ExportSettingsSchema, frameSize, LOUDNESS_TARGETS, timelineDuration, type ExportSettings, type LoudnessTargetKey } from '@cutroom/shared';
 import { Download, Film } from 'lucide-react';
 import { api, type ExportRow } from '../../api';
 import { useProject, useProjectId, useTimeline } from '../../hooks';
@@ -53,6 +53,9 @@ export default function Export() {
               <Select value={s.quality} onChange={(e) => setS({ ...s, quality: e.target.value as ExportSettings['quality'] })}><option value="draft">Draft (CRF 28)</option><option value="standard">Standard (CRF 20)</option><option value="high">High (CRF 17)</option></Select>
             </Field>
             <Field label="Audio"><Select value={s.audioBitrateKbps} onChange={(e) => setS({ ...s, audioBitrateKbps: Number(e.target.value) as ExportSettings['audioBitrateKbps'] })}>{[128, 192, 256, 320].map((b) => <option key={b} value={b}>AAC {b} kbps, 48 kHz stereo</option>)}</Select></Field>
+            <Field label="Loudness" hint="The finished mix is measured and mastered to this target, true peak at most -1 dBTP.">
+              <Select value={s.loudness} onChange={(e) => setS({ ...s, loudness: e.target.value as LoudnessTargetKey })}>{(Object.keys(LOUDNESS_TARGETS) as LoudnessTargetKey[]).map((k) => <option key={k} value={k}>{LOUDNESS_TARGETS[k].label}</option>)}</Select>
+            </Field>
             <label className="flex items-center gap-2"><input type="checkbox" checked={s.burnCaptions} onChange={(e) => setS({ ...s, burnCaptions: e.target.checked })} />Burn captions into the picture</label>
             {!s.burnCaptions && <p className="text-[11px] text-faint">Download SRT/VTT from Captions to upload them separately.</p>}
             <div className="text-[12px] text-dim border-t border-line pt-3">Duration {fmtDur(dur)} · about {fmtBytes(Math.round(((mbps * 0.6 * 1e6) / 8) * dur))}–{fmtBytes(Math.round(((mbps * 1.4 * 1e6) / 8) * dur))}</div>

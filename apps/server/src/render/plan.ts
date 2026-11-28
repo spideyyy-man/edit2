@@ -24,9 +24,6 @@ export interface RenderOptions {
   /** Relative path of the ASS file the plan's `ass` text must be written to. */
   assPath: string;
   output: string;
-  /** Master audio gain (linear) applied to the final mix before limiting. 1 = unchanged. Used by the
-   *  QC-revision loop to correct a too-quiet or clipping mix, measured on the actual rendered output. */
-  masterGain?: number;
 }
 
 export interface RenderPlan {
@@ -194,8 +191,7 @@ export function buildRenderPlan(tl: Timeline, assets: Map<string, RenderAsset>, 
     buses.push('sfx');
   }
   if (buses.length) {
-    const gain = o.masterGain && Math.abs(o.masterGain - 1) > 0.01 ? `volume=${n(Math.max(0.05, Math.min(8, o.masterGain)))},` : '';
-    filters.push(`${buses.map((b) => `[${b}]`).join('')}amix=inputs=${buses.length}:normalize=0:duration=longest,${gain}alimiter=limit=0.95:level=disabled,apad[aout]`);
+    filters.push(`${buses.map((b) => `[${b}]`).join('')}amix=inputs=${buses.length}:normalize=0:duration=longest,alimiter=limit=0.95:level=disabled,apad[aout]`);
   } else filters.push(`anullsrc=r=48000:cl=stereo[aout]`);
 
   const outputArgs = [
