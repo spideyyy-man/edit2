@@ -1,6 +1,7 @@
 import type { ClaudeController } from '../claude/controller';
 import type { ProjectSettings } from '@cutroom/shared';
 import type { Scenario } from './intake';
+import type { ArtDirection, IdeaAnalysis, ShotSpec } from './blueprint';
 
 /**
  * Creative direction via the LOCAL Claude Code CLI. Given a brief/idea (and, when available, a
@@ -31,6 +32,12 @@ export interface StoryboardScene {
   sfx?: string;
   /** Transition into this scene: cut | fade | dissolve | slide. */
   transition?: 'cut' | 'fade' | 'dissolve' | 'slide';
+  /** Idea-only blueprint: which text this shot carries (captions, a headline, the call to action, none). */
+  textRole?: 'none' | 'caption' | 'headline' | 'cta';
+  /** Idea-only blueprint: how the shot is made (3D scene, 2D motion graphics, still with a camera move). */
+  render?: 'scene3d' | 'motion2d' | 'still';
+  /** Idea-only blueprint: cinematography for the shot. */
+  shot?: ShotSpec;
 }
 
 export interface CreativeConcept {
@@ -40,6 +47,10 @@ export interface CreativeConcept {
   scenes: StoryboardScene[];
   musicDirection: string;
   needsVoiceover: boolean;
+  /** Idea-only blueprint: what the idea is and what it must achieve. */
+  analysis?: IdeaAnalysis;
+  /** Idea-only blueprint: palette, type, lighting, motion and editing language. */
+  direction?: ArtDirection;
 }
 
 export interface CreativeResult {
@@ -186,6 +197,10 @@ export function sanitizeScenes(raw: unknown[]): StoryboardScene[] {
     stockQuery: sc?.stockQuery ? String(sc.stockQuery).slice(0, 200) : undefined,
     sfx: sc?.sfx ? String(sc.sfx).slice(0, 200) : undefined,
     transition: (['cut', 'fade', 'dissolve', 'slide'] as const).includes(sc?.transition as never) ? sc.transition : undefined,
+    // Blueprint fields pass through a revision untouched (re-validated by the idea-only stages).
+    ...(sc?.textRole ? { textRole: sc.textRole } : {}),
+    ...(sc?.render ? { render: sc.render } : {}),
+    ...(sc?.shot && typeof sc.shot === 'object' ? { shot: sc.shot } : {}),
   }));
 }
 
@@ -212,6 +227,7 @@ export async function reviseScenes(ctl: ClaudeController | null, input: ReviseIn
   const prompt = [
     `You are revising the ${input.focus} of a video production. Change ${what}.`,
     'Change only what the feedback asks for; keep everything else as it is. Keep the approved concept.',
+    'Return every scene with ALL its fields, including any not listed in the shape below (e.g. shot, textRole, render).',
     '',
     briefBlock(input.settings, input.brand),
     '',

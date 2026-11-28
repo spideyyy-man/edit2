@@ -8,13 +8,16 @@ import { enqueue } from '../../jobs';
 import { loadTimeline } from '../../routes/projects';
 import { projectQc } from '../../qc';
 import { blackEdgeCuts, keepRanges, proposeCuts, type EnergyAt, type TranscriptSeg } from '../../editing';
-import { loudnessEnvelope } from '../../media/ffmpeg';
+import { ffmpeg, loudnessEnvelope, probe, SAFE_INPUT } from '../../media/ffmpeg';
 import { computeSync } from '../../processing';
-import { localImageProvider, renderAmbientBed, selectImageProvider, selectTtsProvider } from '../../providers/media';
+import { localImageProvider, renderAmbientBed, resolveImageChoice, selectImageProvider, selectTtsProvider } from '../../providers/media';
+import { stockProviders } from '../../providers/stock';
+import { proposeIdeaBlueprint, type Capabilities } from '../blueprint';
 import { renderSceneToVideo, resolveVisualEngine, sceneRenderStatus, SCENE_HW_MS, SCENE_SW_MS, SCENE_AUTHOR_MS, SCENE_RENDER_MAX } from '../../providers/sceneRender';
 import { authorSceneCode, buildSceneHtml } from '../sceneCode';
 import { proposeConcept, reviseScenes } from '../creative';
 import { classifyIntake, isMusicSummary, type AssetSummary, type IntakeResult, type Scenario } from '../intake';
+import { ideaVisuals } from './ideaVisuals';
 import { composeProductionTimeline, ingestGenerated, projectFrame, type ComposeScene, type VisualItem } from './compose';
 import { getStages, invalidateStages, logEvent, type ExecCtx, type ProductionRow, type StageDef, type StageExecutor, type StageOutcome, type StageRow } from './engine';
 
@@ -49,7 +52,7 @@ const ORDER: Record<Scenario, string[]> = {
   video_plus_audio: ['analyze', 'transcribe', 'sync', 'roughcut', 'broll', 'graphics', 'captions', 'sound', 'compose', 'qc', 'export'],
   audio_only: ['analyze', 'transcribe', 'concept', 'storyboard', 'visuals', 'graphics', 'captions', 'sound', 'compose', 'qc', 'export'],
   video_only: ['analyze', 'transcribe', 'concept', 'roughcut', 'voiceover', 'music', 'broll', 'graphics', 'captions', 'sound', 'compose', 'qc', 'export'],
-  idea_only: ['concept', 'script', 'storyboard', 'visuals', 'voiceover', 'music', 'graphics', 'captions', 'sound', 'compose', 'qc', 'export'],
+  idea_only: ['concept', 'script', 'storyboard', 'voiceover', 'visuals', 'music', 'graphics', 'captions', 'sound', 'compose', 'qc', 'export'],
   empty: [],
 };
 
@@ -224,8 +227,28 @@ const sync: StageExecutor = async (ec) => {
   };
 };
 
+/** What an idea-only production can make on this machine right now (the blueprint is planned against it). */
+export async function ideaCapabilities(ec: Pick<ExecCtx, 'ctx' | 'providers'>): Promise<Capabilities> {
+  const cfg = ec.ctx.cfg;
+  const browser = await sceneRenderStatus(cfg);
+  const engine = resolveVisualEngine(cfg, { claudeAvailable: !!ec.providers.claude, browserAvailable: browser.available });
+  const stock = stockProviders(cfg).filter((p) => p.kinds.includes('video') || p.kinds.includes('image'));
+  return {
+    motionScenes: engine === 'render',
+    stills: resolveImageChoice(cfg) === 'local' ? null : selectImageProvider(cfg).name,
+    stock: stock.length ? stock.map((p) => p.name).join(', ') : null,
+    tts: selectTtsProvider(cfg)?.name ?? null,
+  };
+}
+
 async function runConcept(ec: ExecCtx): Promise<StageOutcome> {
   const { settings } = await projectFrame(ec.ctx, ec.production.project_id);
+  if (ec.production.scenario === 'idea_only') {
+    const caps = await ideaCapabilities(ec);
+    const res = await proposeIdeaBlueprint(ec.providers.claude, { settings, caps, feedback: await stageFeedback(ec) }, ec.signal);
+    if (!res.ok || !res.concept) throw new Error(res.reason);
+    return { outputs: { ...res.concept, capabilities: caps, problems: res.problems, model: res.model, costUsd: res.costUsd }, reasoning: res.reason };
+  }
   const list = await assets(ec.ctx, ec.production.project_id);
   const found = await ec.ctx.db.query<{ asset_id: string; kind: string; data: any }>(
     `SELECT r.asset_id, r.kind, r.data FROM analysis_results r JOIN assets a ON a.id=r.asset_id
@@ -305,6 +328,10 @@ const storyboard: StageExecutor = async (ec) => {
     stockQuery: s.stockQuery ? String(s.stockQuery) : undefined,
     sfx: s.sfx ? String(s.sfx) : undefined,
     transition: s.transition,
+    // Idea-only blueprint fields (shot spec, text role, render kind) carry through to visuals and compose.
+    ...(s.textRole ? { textRole: s.textRole } : {}),
+    ...(s.render ? { render: s.render } : {}),
+    ...(s.shot ? { shot: s.shot } : {}),
   }));
   return {
     outputs: { scenes },
@@ -336,6 +363,8 @@ export function buildImagePrompt(scene: any, tone: string): string {
 const visuals: StageExecutor = async (ec) => {
   const sb = ec.upstream.storyboard?.scenes ?? ec.upstream.concept?.scenes;
   if (!Array.isArray(sb) || !sb.length) throw new Error('No storyboard scenes to generate visuals for.');
+  // Idea-only blueprints (shot specs present) get the shot-directed, reviewed engine.
+  if (ec.production.scenario === 'idea_only' && sb.some((s: any) => s?.shot)) return ideaVisuals(ec, sb);
   const { width, height } = await projectFrame(ec.ctx, ec.production.project_id);
   const tone = String(ec.upstream.concept?.toneAndStyle ?? '').slice(0, 300);
   const cfg = ec.ctx.cfg;
@@ -540,6 +569,7 @@ const voiceover: StageExecutor = async (ec) => {
       skip: true, skipReason: 'No TTS provider configured.',
     };
   }
+  if (ec.production.scenario === 'idea_only') return voiceIdeaLines(ec, tts);
   const script = String(
     ec.upstream.script?.fullScript
       ?? (Array.isArray(ec.upstream.concept?.scenes) ? ec.upstream.concept.scenes.map((s: any) => s.narration).filter(Boolean).join(' ') : ''),
@@ -561,6 +591,50 @@ const voiceover: StageExecutor = async (ec) => {
     await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
   }
 };
+
+/**
+ * Idea-only narration, voiced LINE BY LINE so the edit can cut on the words: each storyboard line is
+ * synthesised and measured, then the lines are joined into one narration asset. The stage records
+ * where every line sits in that file; compose places one dialogue clip per shot from it.
+ */
+async function voiceIdeaLines(ec: ExecCtx, tts: NonNullable<ReturnType<typeof selectTtsProvider>>): Promise<StageOutcome> {
+  const scenes = (ec.upstream.storyboard?.scenes ?? ec.upstream.script?.scenes ?? ec.upstream.concept?.scenes ?? []) as any[];
+  const todo = scenes.map((s, i) => ({ scene: Number.isFinite(s.index) ? Number(s.index) : i, text: String(s.narration ?? '').trim() })).filter((l) => l.text);
+  if (!todo.length) return { outputs: { source: 'none' }, reasoning: 'No narration text to voice.', skip: true, skipReason: 'No narration text.' };
+  const dir = path.join(ec.ctx.cfg.tmpDir, `tts-${crypto.randomBytes(4).toString('hex')}`);
+  await fsp.mkdir(dir, { recursive: true });
+  try {
+    await ec.log(`Voicing ${todo.length} narration line(s) with ${tts.name} (voice ${ec.ctx.cfg.ttsVoice})…`);
+    const files: string[] = [];
+    const lines: { scene: number; offset: number; duration: number; text: string }[] = [];
+    let offset = 0;
+    for (const [k, l] of todo.entries()) {
+      await ec.progress(k / todo.length);
+      const f = path.join(dir, `line-${k}.wav`);
+      const mp3 = path.join(dir, `line-${k}.mp3`);
+      await tts.synthesize({ text: l.text, voice: ec.ctx.cfg.ttsVoice }, mp3, ec.ctx.cfg, ec.signal);
+      // Decode to PCM so the joined file's line offsets are sample-exact (no mp3 priming gaps).
+      await ffmpeg(ec.ctx.cfg, [...SAFE_INPUT, '-i', mp3, '-ac', '1', '-ar', '48000', '-c:a', 'pcm_s16le', f], { signal: ec.signal, timeoutMs: 60_000 });
+      const duration = Number((await probe(ec.ctx.cfg, f)).format?.duration ?? 0);
+      if (!(duration > 0)) throw new Error(`Narration line ${k + 1} came back empty from ${tts.name}.`);
+      files.push(f);
+      lines.push({ scene: l.scene, offset, duration, text: l.text });
+      offset += duration;
+    }
+    const out = path.join(dir, 'narration.m4a');
+    const inputs = files.flatMap((f) => ['-i', f]);
+    await ffmpeg(ec.ctx.cfg, [...SAFE_INPUT, ...inputs, '-filter_complex', `${files.map((_, i) => `[${i}:a]`).join('')}concat=n=${files.length}:v=0:a=1[a]`,
+      '-map', '[a]', '-c:a', 'aac', '-b:a', '192k', out], { signal: ec.signal, timeoutMs: 120_000 });
+    const ing = await ingestGenerated(ec.ctx, ec.production.project_id, out, 'AI narration', 'voiceover');
+    return {
+      outputs: { assetId: ing.assetId, source: tts.name, remote: tts.remote, lines },
+      reasoning: `Voiced ${lines.length} line(s) with ${tts.name} (${tts.remote ? 'remote' : 'local'}), ${offset.toFixed(1)}s of speech; each shot will cut on its own line.`,
+      producedAssets: [{ assetId: ing.assetId, provider: tts.name, source: 'real', meta: { lines: lines.length } }],
+    };
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
 
 const music: StageExecutor = async (ec) => {
   const list = await assets(ec.ctx, ec.production.project_id);
@@ -632,6 +706,8 @@ const compose: StageExecutor = async (ec) => {
     onScreenText: s.onScreenText ? String(s.onScreenText) : undefined,
     narration: s.narration ? String(s.narration) : undefined,
     title: i === 0,
+    ...(s.textRole ? { textRole: s.textRole } : {}),
+    ...(s.transition ? { transition: String(s.transition) } : {}),
   }));
   const footage = list.filter((a) => a.kind === 'video' && a.status === 'ready');
   const music = list.find((a) => a.kind === 'audio' && isMusicAsset(a) && a.status === 'ready') ?? null;
@@ -674,6 +750,10 @@ const compose: StageExecutor = async (ec) => {
     scenario, scenes, visuals: visualItems, footage, footageSegments,
     primaryAudio, audioIsSpeech, sync, voiceover, music,
     transcripts, wantCaptions: captionsFrom !== 'none', addCaptionsFromNarration: captionsFrom === 'narration',
+    ...(scenario === 'idea_only' ? {
+      narrationLines: Array.isArray(ec.upstream.voiceover?.lines) ? ec.upstream.voiceover.lines : undefined,
+      direction: ec.upstream.concept?.direction,
+    } : {}),
   });
   await ec.ctx.db.query(`UPDATE projects SET stage='timeline' WHERE id=$1`, [ec.production.project_id]);
   const fps = (await projectFrame(ec.ctx, ec.production.project_id)).settings.fps;
