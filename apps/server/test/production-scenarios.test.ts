@@ -29,7 +29,7 @@ beforeAll(async () => {
   const t = await testApp();
   A = t.A; cleanup = t.cleanup;
   ({ call } = await session(A, 'scenarios@example.com'));
-}, 60_000);
+}, 300_000); // app start-up (PGlite + migrations) can exceed 60 s on a busy machine
 afterAll(() => cleanup());
 
 async function newProject(name: string): Promise<string> {

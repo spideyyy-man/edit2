@@ -9,6 +9,7 @@ import { assetKey } from '../../storage';
 import { classify, probe } from '../../media/ffmpeg';
 import { buildRoughCut, captionClips, timelineWords, type TranscriptSeg } from '../../editing';
 import { loadTimeline, saveTimeline } from '../../routes/projects';
+import { ideaShotTimings, type NarrationLine } from './ideaTiming';
 
 /**
  * Turns a generated media file into a first-class, render-ready asset. The renderer only reads
@@ -40,6 +41,10 @@ export interface ComposeScene {
   onScreenText?: string;
   narration?: string;
   title?: boolean;
+  /** Idea-only blueprint: which single text this shot carries. Absent = earlier layering (title + captions). */
+  textRole?: 'none' | 'caption' | 'headline' | 'cta';
+  /** Idea-only blueprint: the cut into this shot (cut | dissolve | fade). */
+  transition?: string;
 }
 
 export interface VisualItem {
@@ -79,6 +84,10 @@ export interface ComposeInput {
   wantCaptions: boolean;
   /** When there is no transcript, caption from scene narration text (idea/audio speech only). */
   addCaptionsFromNarration: boolean;
+  /** idea_only: where each storyboard line sits in the joined narration file (voiceover stage). */
+  narrationLines?: NarrationLine[];
+  /** idea_only: the blueprint's art direction for typography. */
+  direction?: { typeface: string; palette: string[] };
 }
 
 export interface ComposeResult {
@@ -139,6 +148,31 @@ export const LOOKS: Record<ProjectSettings['style'], Look> = {
     titleAnimation: 'fade', captionAnimation: 'fade',
   },
 };
+
+/** Splits a line into caption phrases of at most `maxWords` words, timed by length across `spanFrames`. */
+export function phrases(text: string, spanFrames: number, maxWords: number): { text: string; start: number; dur: number; words: { text: string; start: number; end: number }[] }[] {
+  const toks = text.split(/\s+/).filter(Boolean);
+  const groups: string[][] = [];
+  for (let i = 0; i < toks.length; i += maxWords) groups.push(toks.slice(i, i + maxWords));
+  // Rebalance a dangling short last phrase ("... the way.") with the one before it.
+  if (groups.length > 1 && groups[groups.length - 1]!.length < 3) {
+    const both = [...groups[groups.length - 2]!, ...groups.pop()!];
+    const half = Math.ceil(both.length / 2);
+    groups[groups.length - 1] = both.slice(0, half); groups.push(both.slice(half));
+  }
+  const weight = (w: string) => w.length + 1;
+  const total = toks.reduce((s, w) => s + weight(w), 0) || 1;
+  let at = 0;
+  return groups.map((g, gi) => {
+    const gw = g.reduce((s, w) => s + weight(w), 0);
+    const len = gi === groups.length - 1 ? Math.max(1, spanFrames - at) : Math.max(1, Math.round((gw / total) * spanFrames));
+    let w0 = 0;
+    const words = g.map((w) => { const st = Math.round((w0 / gw) * len); w0 += weight(w); return { text: w, start: st, end: Math.round((w0 / gw) * len) }; });
+    const out = { text: g.join(' '), start: at, dur: len, words };
+    at += len;
+    return out;
+  });
+}
 
 export async function projectFrame(ctx: Ctx, projectId: string): Promise<{ settings: ProjectSettings; width: number; height: number }> {
   const [row] = await ctx.db.query<{ settings: unknown }>('SELECT settings FROM projects WHERE id=$1', [projectId]);
@@ -221,8 +255,79 @@ export async function composeProductionTimeline(
         }
       }
     }
+  } else if (input.scenario === 'idea_only' && (input.narrationLines?.length || !input.voiceover)) {
+    // ---- Idea-only: the blueprint's shot list, cut on the measured narration ----
+    const timings = ideaShotTimings(input.scenes, input.narrationLines ?? []);
+    const n = timings.length;
+    const visualsByScene = new Map(input.visuals.map((v) => [v.sceneIndex, v]));
+    // A shot whose visual failed holds the nearest real neighbour instead of leaving a black hole.
+    const cover: (VisualItem | undefined)[] = input.scenes.map((s) => visualsByScene.get(s.index));
+    let coverageRepairs = 0;
+    for (let i = 0; i < n; i++) if (!cover[i]) { const nb = cover.slice(0, i).reverse().find(Boolean) ?? cover.slice(i + 1).find(Boolean); if (nb) { cover[i] = nb; coverageRepairs++; } }
+    const videoTrack = trackId('video'), brollTrack = trackId('broll');
+    const dir = input.direction;
+    for (const [i, scene] of input.scenes.entries()) {
+      const t = timings[i]!;
+      const start = sec(t.start), dur = Math.max(1, sec(t.length));
+      const last = i === n - 1;
+      const nextOverlap = last ? 0 : sec(timings[i + 1]!.overlap);
+      // Dissolves alternate shots between the video (bottom) and b-roll (top) tracks: a top shot fades
+      // in over the one below and later fades out to reveal the next. A hard cut is an overlap of 0.
+      const top = i % 2 === 1;
+      const fadeIn = top ? sec(t.overlap) : i === 0 ? sec(0.6) : 0;
+      const fadeOut = last ? sec(0.9) : top ? nextOverlap : 0;
+      const vis = cover[i];
+      if (vis) {
+        const held = !visualsByScene.get(scene.index);
+        tl = addClip(tl, top ? brollTrack : videoTrack, makeClip({
+          type: 'media', assetId: vis.assetId, start, duration: dur, sourceIn: 0, volume: 0, fadeIn, fadeOut,
+          label: `Shot ${scene.index + 1}${held ? ' (held)' : ''}`, origin: 'ai',
+        }));
+        clipCount++;
+      }
+      // Narration: one dialogue clip per shot, cut from the joined narration file at the line's offset.
+      if (input.voiceover && t.speech) {
+        tl = addClip(tl, trackId('dialogue'), makeClip({
+          type: 'media', assetId: input.voiceover.id, start: sec(t.speech.start), duration: Math.max(1, Math.ceil(t.speech.duration * fps)),
+          sourceIn: Math.floor(t.speech.offset * fps), volume: 1, label: `Line ${scene.index + 1}`, origin: 'ai',
+        }));
+        clipCount++; audioTracks.add('dialogue'); narrated = true;
+      }
+      // Text: the blueprint's textRole picks ONE message per shot. Scenes without a role (no blueprint)
+      // keep the earlier layering: a title graphic plus narration captions.
+      const role = scene.textRole;
+      const headline = role === 'headline' || role === 'cta' || (!role && !!scene.onScreenText?.trim());
+      if (headline && scene.onScreenText?.trim()) {
+        const tStart = start + sec(t.overlap) + sec(0.2);
+        const tDur = Math.max(fps, start + dur - nextOverlap - sec(0.2) - tStart);
+        const legacy = !role ? titleGraphicPlacement(i, !!input.addCaptionsFromNarration) : null;
+        const style = role
+          ? { ...look.title, ...(dir ? { font: dir.typeface, accent: dir.palette[dir.palette.length - 1] } : {}), size: Math.round(height * (role === 'cta' ? 0.075 : 0.09)), x: 0.5, y: role === 'cta' ? 0.55 : 0.5, align: 'center' as const, outline: 0, background: null }
+          : { ...look.title, ...(legacy!.style ?? {}) };
+        tl = addClip(tl, trackId('graphics'), makeClip({
+          type: 'text', start: tStart, duration: tDur, text: scene.onScreenText.trim(),
+          template: role ? 'title' : legacy!.template, style, animation: role ? (role === 'cta' ? 'fade' : 'slideUp') : look.titleAnimation, origin: 'ai',
+        }));
+        clipCount++;
+      }
+      const captioned = role === 'caption' || !role;
+      if (input.addCaptionsFromNarration && captioned && scene.narration?.trim()) {
+        // Caption the spoken span (or, unvoiced, the shot's core), in short phrases that never wrap twice.
+        const span = t.speech
+          ? { start: sec(t.speech.start), dur: Math.max(fps, Math.round(t.speech.duration * fps)) }
+          : { start: start + sec(t.overlap), dur: Math.max(fps, dur - sec(t.overlap) - nextOverlap) };
+        for (const ph of phrases(scene.narration.trim().slice(0, 400), span.dur, role ? 7 : 400)) {
+          tl = addClip(tl, trackId('caption'), makeClip({
+            type: 'text', template: 'caption', animation: look.captionAnimation, words: ph.words, start: span.start + ph.start, duration: ph.dur, text: ph.text, origin: 'ai',
+          }));
+          clipCount++;
+        }
+      }
+    }
+    if (!n) warnings.push('No shots were planned; the video will show a black background.');
+    else if (coverageRepairs > 0) warnings.push(`${coverageRepairs} shot(s) had no visual of their own; each holds the nearest real shot so there is no black gap.`);
   } else {
-    // ---- Card-based scenarios (audio_only, idea_only) ----
+    // ---- Card-based scenarios (audio_only, and idea_only with an uploaded voiceover) ----
     // Decide the spine: a primary spoken/music audio drives total length; otherwise scene durations do.
     const primary = input.scenario === 'audio_only' ? input.primaryAudio ?? null : input.voiceover ?? null;
     const primaryDur = primary ? Number(primary.metadata.duration ?? 0) : 0;
@@ -309,7 +414,7 @@ export async function composeProductionTimeline(
       }));
       clipCount++; audioTracks.add(track);
       if (input.audioIsSpeech) narrated = true;
-    } else if (input.scenario === 'idea_only' && input.voiceover) {
+    } else if (input.scenario === 'idea_only' && input.voiceover) { // uploaded voiceover, no line timings
       tl = addClip(tl, trackId('dialogue'), makeClip({
         type: 'media', assetId: input.voiceover.id, start: 0, duration: Math.max(1, Math.min(totalFrames, sec(primaryDur))),
         sourceIn: 0, volume: 1, label: input.voiceover.name, origin: 'ai',
