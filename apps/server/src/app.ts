@@ -20,10 +20,13 @@ import { registerTeamRoutes } from './routes/team';
 import { registerSettingsRoutes, SettingsService } from './settings';
 import { registerAiRoutes } from './routes/ai';
 import { registerProductionRoutes } from './routes/production';
+import { registerClientRoutes } from './routes/clients';
+import { registerTemplateRoutes } from './routes/templates';
 import { Worker } from './jobs';
 import { buildHandlers } from './processing';
 import { renderHandler } from './render/render';
-import { buildProductionHandler } from './ai/production/handler';
+import { buildProductionHandler, buildProductionResumeHandler } from './ai/production/handler';
+import { UsageLimitError } from './claude/controller';
 import { detectProviders, type Providers } from './providers';
 
 export interface App {
@@ -68,6 +71,9 @@ export async function buildApp(cfg: Config, opts: { startWorker?: boolean } = {}
 
   app.setErrorHandler((err, req, reply) => {
     if (err instanceof HttpError) return reply.status(err.status).send({ error: err.message, code: err.code });
+    // Claude's usage limit: calls fail until it resets, so say when rather than 500.
+    if (err instanceof UsageLimitError)
+      return reply.status(429).header('Retry-After', Math.max(1, Math.ceil((err.resetsAt.getTime() - Date.now()) / 1000))).send({ error: err.message, code: 'usage_limit', resetsAt: err.resetsAt.toISOString() });
     if (err instanceof ZodError) return reply.status(400).send({ error: err.issues.map((i) => i.message).join('; '), code: 'validation' });
     const status = (err as { statusCode?: number }).statusCode;
     if (status && status < 500) return reply.status(status).send({ error: (err as Error).message, code: (err as { code?: string }).code ?? 'error' });
@@ -88,6 +94,8 @@ export async function buildApp(cfg: Config, opts: { startWorker?: boolean } = {}
   registerTeamRoutes(app, ctx);
   registerSettingsRoutes(app, ctx, settings);
   registerAiRoutes(app, ctx, providers);
+  registerClientRoutes(app, ctx);
+  registerTemplateRoutes(app, ctx);
   registerProductionRoutes(app, ctx, providers);
 
   // SPA fallback for client-side routes.
@@ -99,7 +107,7 @@ export async function buildApp(cfg: Config, opts: { startWorker?: boolean } = {}
 
   let worker: Worker | null = null;
   if (opts.startWorker ?? cfg.inlineWorker) {
-    worker = new Worker(ctx, buildHandlers(providers, { render: renderHandler, production_stage: buildProductionHandler(providers) }), cfg.workerConcurrency, () => settings.refresh());
+    worker = new Worker(ctx, buildHandlers(providers, { render: renderHandler, production_stage: buildProductionHandler(providers), production_resume: buildProductionResumeHandler(providers) }), cfg.workerConcurrency, () => settings.refresh());
     await worker.start({ recoverAll: db.kind === 'pglite' });
     (app as unknown as { worker: Worker }).worker = worker;
   }

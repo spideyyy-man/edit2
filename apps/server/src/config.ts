@@ -41,6 +41,23 @@ function detectPiper(): { path: string; voice: string } {
   return { path: bin, voice };
 }
 
+/**
+ * Local Kokoro TTS runs `hyperframes tts` on a Python that has kokoro-onnx and soundfile. KOKORO_PYTHON
+ * wins (empty = off); otherwise the repo's `.venv-whisper` python, when those packages are installed in it.
+ * The check looks for the installed packages on disk: importing them would cost seconds on every load.
+ */
+function detectKokoroPython(): string {
+  const fromEnv = process.env.KOKORO_PYTHON;
+  if (fromEnv !== undefined) return fromEnv;
+  const venv = path.join(root, '.venv-whisper');
+  const python = ['Scripts/python.exe', 'bin/python', 'bin/python3'].map((r) => path.join(venv, r)).find((p) => fs.existsSync(p));
+  if (!python) return '';
+  let libs: string[] = [];
+  try { libs = fs.readdirSync(path.join(venv, 'lib')).map((d) => path.join(venv, 'lib', d, 'site-packages')); } catch { /* Windows layout */ }
+  const site = [path.join(venv, 'Lib', 'site-packages'), ...libs].find((s) => fs.existsSync(path.join(s, 'kokoro_onnx')));
+  return site && fs.existsSync(path.join(site, 'soundfile.py')) ? python : '';
+}
+
 function num(name: string, fallback: number): number {
   const v = process.env[name];
   if (v === undefined || v === '') return fallback;
@@ -91,6 +108,12 @@ export interface Config {
   claudeModel: string;
   /** Master switch for local Claude Code integration. */
   claudeEnabled: boolean;
+  /** Free RAM (MB) the HyperFrames studio worker needs before a shot starts (spike: renders crawl below ~1.2 GB). */
+  studioMinFreeMb: number;
+  /** Free RAM a heavy production stage (visuals, qc, compose, export) needs before it starts. */
+  stageMinFreeMb: number;
+  /** Cap on one studio worker run, in ms (spike: 8 min was too tight at low RAM). */
+  studioTimeoutMs: number;
   /**
    * Opt-in: allow AI Production media providers that send prompts/data to a remote service
    * (e.g. Pollinations image generation, stock search). OFF by default so a production's creative
@@ -107,6 +130,10 @@ export interface Config {
   piperPath: string;
   /** Piper voice model (.onnx) paired with piperPath. Its sibling `.onnx.json` config is used automatically. */
   piperVoice: string;
+  /** Python with kokoro-onnx + soundfile for local Kokoro TTS (preferred over Piper). Empty = off. */
+  kokoroPython: string;
+  /** Kokoro voice id, e.g. am_michael, af_heart, bf_emma. */
+  kokoroVoice: string;
   /** Pexels API key — enables genuine stock photo + video search/retrieval. Empty = unavailable. */
   pexelsApiKey: string;
   /** Jamendo client id — enables Creative-Commons music search/retrieval. Empty = unavailable. */
@@ -163,6 +190,9 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     qcReviseRounds: Math.max(0, Math.min(3, num('QC_REVISE_ROUNDS', 2))),
     claudeCliPath: process.env.CLAUDE_CLI_PATH ?? '',
     claudeModel: process.env.CLAUDE_MODEL ?? '',
+    studioMinFreeMb: num('STUDIO_MIN_FREE_MB', 1200),
+    stageMinFreeMb: num('STAGE_MIN_FREE_MB', 1200),
+    studioTimeoutMs: num('STUDIO_TIMEOUT_MS', 540_000),
     // Off by default under NODE_ENV=test so the suite is deterministic and never spends
     // subscription credits on the local CLI. Set CLAUDE_ENABLED=true to opt a test in.
     claudeEnabled: (process.env.CLAUDE_ENABLED ?? (env === 'test' ? 'false' : 'true')) === 'true',
@@ -171,6 +201,8 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     openaiImageModel: process.env.OPENAI_IMAGE_MODEL ?? 'dall-e-3',
     ttsVoice: process.env.TTS_VOICE ?? 'alloy',
     ...(() => { const p = detectPiper(); return { piperPath: p.path, piperVoice: p.voice }; })(),
+    kokoroPython: detectKokoroPython(),
+    kokoroVoice: process.env.KOKORO_VOICE || 'am_michael',
     pexelsApiKey: process.env.PEXELS_API_KEY ?? '',
     jamendoClientId: process.env.JAMENDO_CLIENT_ID ?? '',
     visualEngine: (process.env.VISUAL_ENGINE ?? 'auto').toLowerCase(),
@@ -192,7 +224,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
   if (cfg.env === 'production' && !cfg.databaseUrl) throw new Error('DATABASE_URL is required in production');
   assertIsolated(root, {
     dataDir: cfg.dataDir, storageDir: cfg.storageDir, tmpDir: cfg.tmpDir, webDist: cfg.webDist,
-    whisperPython: cfg.whisperPython, piperPath: cfg.piperPath, piperVoice: cfg.piperVoice,
+    whisperPython: cfg.whisperPython, piperPath: cfg.piperPath, piperVoice: cfg.piperVoice, kokoroPython: cfg.kokoroPython,
     chromePath: cfg.chromePath, claudeCliPath: cfg.claudeCliPath,
   });
   return cfg;

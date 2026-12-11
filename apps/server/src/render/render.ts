@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { clipEnd, frameSize, isAudioTrack, LOUDNESS_TARGETS, TimelineSchema, type ExportSettings, type Timeline } from '@cutroom/shared';
+import { clipEnd, frameSize, isAudioTrack, LOUDNESS_TARGETS, TimelineSchema, type ExportSettings, type ProjectSettings, type Timeline } from '@cutroom/shared';
+import { FONTS_DIR } from '../ai/design';
+import { gradeFilter } from './grade';
 import type { AssetRow, Ctx } from '../http';
 import { PermanentError, type Handler } from '../jobs';
 import { classify, detectQuality, ffmpeg, filterScriptArgs, measureLoudnessR128, probe, SAFE_INPUT } from '../media/ffmpeg';
@@ -35,8 +37,9 @@ export function uncovered(tl: Timeline): { start: number; end: number }[] {
 export const renderHandler: Handler = async (jc) => {
   const { exportId, settings, timeline } = jc.job.payload as { exportId: string; settings: ExportSettings; timeline: unknown };
   const tl = TimelineSchema.parse(timeline);
-  const [project] = await jc.db.query<{ settings: { aspect: '16:9'; resolution: '1080p' } }>('SELECT settings FROM projects WHERE id=$1', [jc.job.project_id]);
+  const [project] = await jc.db.query<{ settings: { aspect: '16:9'; resolution: '1080p'; style?: ProjectSettings['style']; grade?: ProjectSettings['grade'] } }>('SELECT settings FROM projects WHERE id=$1', [jc.job.project_id]);
   if (!project) throw new PermanentError('Project deleted');
+  const grade = gradeFilter(project.settings.grade ?? 'auto', project.settings.style ?? 'clean', !settings.preview);
   let { width, height } = frameSize({ aspect: project.settings.aspect, resolution: settings.resolution });
   if (settings.preview) [width, height] = [Math.round((width * 540) / height / 2) * 2, 540];
   const fps = settings.fps ?? tl.fps;
@@ -85,7 +88,7 @@ export const renderHandler: Handler = async (jc) => {
     const rel = `${workRel}/${outName}`;
     const plan = buildRenderPlan(tl, assets, {
       width, height, fps, ...q, audioKbps: settings.audioBitrateKbps, burnCaptions: settings.burnCaptions,
-      assPath: `${workRel}/overlay.ass`, output: rel,
+      assPath: `${workRel}/overlay.ass`, fontsDir: path.join(FONTS_DIR, 'ttf'), output: rel, grade,
     });
     planDuration = plan.duration;
     await fsp.writeFile(path.join(workAbs, 'overlay.ass'), plan.ass, 'utf8');
@@ -115,8 +118,9 @@ export const renderHandler: Handler = async (jc) => {
 
     // ---- Audio post: master the measured mix to the delivery loudness target. Each round is an
     // audio-only pass (seconds, not a re-render) and is kept only if it measures closer to target.
-    // Bounded by QC_REVISE_ROUNDS; skipped for preview renders.
-    const rounds = settings.preview ? 0 : jc.cfg.qcReviseRounds;
+    // Bounded by QC_REVISE_ROUNDS. Previews are mastered too: QC judges the preview, and an unmastered
+    // one was rejected for loudness the export would have fixed. The passes are audio-only and cheap.
+    const rounds = jc.cfg.qcReviseRounds;
     const revisions: { round: number; gainDb: number; lufs: number | null; truePeakDb: number | null; kept: boolean }[] = [];
     let masterGainDb = 0;
     for (let r = 1; r <= rounds; r++) {

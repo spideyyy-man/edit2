@@ -23,7 +23,11 @@ export interface RenderOptions {
   burnCaptions: boolean;
   /** Relative path of the ASS file the plan's `ass` text must be written to. */
   assPath: string;
+  /** Absolute folder of .ttf brand fonts for libass; installed system fonts still resolve. */
+  fontsDir?: string;
   output: string;
+  /** Finishing grade filter chain (see grade.ts), applied to the picture before captions. */
+  grade?: string | null;
 }
 
 export interface RenderPlan {
@@ -36,6 +40,16 @@ export interface RenderPlan {
 }
 
 const n = (x: number) => Number(x.toFixed(4)).toString();
+
+/**
+ * The libass burn-in filter. `fontsDir` (TrueType files; libass cannot read woff2) is quoted, uses forward
+ * slashes and escapes the drive colon, so a Windows path with spaces survives the filter-graph parser.
+ */
+export function subtitlesFilter(assPath: string, fontsDir?: string): string {
+  if (!fontsDir) return `subtitles=filename=${assPath}`;
+  const dir = fontsDir.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, `'\\''`);
+  return `subtitles=filename=${assPath}:fontsdir='${dir}'`;
+}
 
 /** Tracks that actually sound: solo wins over everything, mute silences. */
 function audible(tl: Timeline): Set<string> {
@@ -171,7 +185,7 @@ export function buildRenderPlan(tl: Timeline, assets: Map<string, RenderAsset>, 
 
   const ass = buildAss(tl, o.burnCaptions);
   const hasText = ass.includes('\nDialogue:');
-  filters.push(`[${chain}]${hasText ? `subtitles=filename=${o.assPath},` : ''}format=yuv420p[vout]`);
+  filters.push(`[${chain}]${o.grade ? `${o.grade},` : ''}${hasText ? `${subtitlesFilter(o.assPath, o.fontsDir)},` : ''}format=yuv420p[vout]`);
 
   // Audio mix: dialogue bus, music (optionally ducked under dialogue), sfx.
   const mix = (labels: string[], out: string) =>

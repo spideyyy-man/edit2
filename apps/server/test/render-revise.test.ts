@@ -25,7 +25,7 @@ afterAll(() => cleanup());
 type Qc = { revisions?: { round: number; gainDb: number; lufs: number | null; kept: boolean }[]; masterGainDb?: number; checks: { id: string; warn?: boolean; detail: string }[] };
 
 /** Exports 3 s of a sine (lavfi default amplitude 1/8, times `volume`) on the dialogue track and returns the export row and the delivered file. */
-async function exportTone(volume: number, loudness: LoudnessTargetKey) {
+async function exportTone(volume: number, loudness: LoudnessTargetKey, preview = false) {
   const created = await call('POST', '/api/projects', { name: `Loudness ${loudness}`, settings: { aspect: '16:9', resolution: '720p', fps: 30 } });
   expect(created.status, JSON.stringify(created.body)).toBe(200);
   const projectId = created.body.id as string;
@@ -37,7 +37,7 @@ async function exportTone(volume: number, loudness: LoudnessTargetKey) {
   tl = TimelineSchema.parse({ ...tl, tracks: tl.tracks.map((t) => t.id === dlg ? { ...t, clips: [makeClip({ type: 'media', assetId, start: 0, duration: secondsToFrames(3, 30), sourceIn: 0, volume: 1, origin: 'ai' })] } : t) });
 
   const exportId = crypto.randomUUID();
-  const settings = { resolution: '720p', quality: 'draft', audioBitrateKbps: 192, burnCaptions: false, loudness, preview: false } as const;
+  const settings = { resolution: '720p', quality: 'draft', audioBitrateKbps: 192, burnCaptions: false, loudness, preview };
   await A.ctx.db.query('INSERT INTO exports(id, project_id, settings, timeline_revision) VALUES ($1,$2,$3,$4)', [exportId, projectId, JSON.stringify(settings), 1]);
   const job = await enqueue(A.ctx, 'render', { projectId, payload: { exportId, settings, timeline: tl }, maxAttempts: 1 });
   await A.ctx.db.query('UPDATE exports SET job_id=$2 WHERE id=$1', [exportId, job.id]);
@@ -69,5 +69,13 @@ describe('audio post: exports are mastered to their delivery loudness target', (
     const m = await measureLoudnessR128(A.ctx.cfg, file);
     expect(Math.abs(m.lufs! - LOUDNESS_TARGETS.broadcast.lufs), `delivered ${m.lufs} LUFS`).toBeLessThanOrEqual(1);
     expect(m.truePeakDb!).toBeLessThanOrEqual(LOUDNESS_TARGETS.broadcast.truePeakDb);
+  }, 300_000);
+
+  // QC judges the preview render; an unmastered preview made QC reject films for loudness the export would fix.
+  it('masters a preview render to the loudness target too', async () => {
+    const { exp, file } = await exportTone(0.05, 'web', true);
+    expect((exp.qc.revisions ?? []).length).toBeGreaterThanOrEqual(1);
+    const m = await measureLoudnessR128(A.ctx.cfg, file);
+    expect(Math.abs(m.lufs! - LOUDNESS_TARGETS.web.lufs), `preview ${m.lufs} LUFS`).toBeLessThanOrEqual(1);
   }, 300_000);
 });

@@ -1,14 +1,14 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import {
-  ApprovalSchema, CreateProductionSchema, emptyTimeline, frameSize, ProductionScenarioSchema, ProjectSettingsSchema,
-  type ProductionScenario,
+  ApprovalPresetSchema, ApprovalSchema, CreateProductionSchema, emptyTimeline, frameSize, ProductionScenarioSchema, ProjectSettingsSchema,
+  StageModeSchema, StageReviewSchema, type ApprovalPreset, type ProductionScenario,
 } from '@cutroom/shared';
 import { audit, HttpError, parse, requireProject, requireUser, uuidParam, type Ctx } from '../http';
 import type { Providers } from '../providers';
 import { mediaCapabilities } from '../providers/media';
 import {
   cancelProduction, consumingStages, createProductionRecord, decideStage, enqueueStage, firstApplicableStage, getProduction,
-  getStages, invalidateStages, maybeAdvance, resetFrom, type ProductionRow, type StageRow,
+  getStages, invalidateStages, isDepartment, maybeAdvance, resetFrom, resumeProduction, reviewStage, setStageMode, type ProductionRow, type StageRow,
 } from '../ai/production/engine';
 import { intakeForProject, planProductionStages, regenerateSceneVisual } from '../ai/production/stages';
 import { aspectForFootage } from '../ai/intake';
@@ -17,6 +17,7 @@ import { signStockRef, stockSignKey, verifyStockRef } from '../ai/production/sto
 import { loadKey } from '../settings';
 import { selectTtsProvider, TTS_VOICES } from '../providers/media';
 import { downloadStock, providersForKind, safeStockFetch, stockCapabilities, type StockKind } from '../providers/stock';
+import { clientWorkspace, requireUsableClient, writableWorkspace } from './clients';
 import { z } from 'zod';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -41,7 +42,13 @@ async function productionView(ctx: Ctx, providers: Providers, production: Produc
   const approvals = await ctx.db.query(
     `SELECT s.stage_key, ap.decision, ap.feedback, ap.stage_version, ap.created_at
        FROM production_approvals ap JOIN production_stages s ON s.id=ap.stage_id WHERE s.production_id=$1 ORDER BY ap.created_at DESC LIMIT 100`, [production.id]);
-  return { production, stages, events, producedAssets, approvals, capabilities: await mediaCapabilities(ctx.cfg, providers) };
+  const [client] = production.client_id ? await ctx.db.query<{ id: string; name: string }>('SELECT id, name FROM clients WHERE id=$1', [production.client_id]) : [];
+  const [proj] = await ctx.db.query<{ workspace_id: string }>('SELECT workspace_id FROM projects WHERE id=$1', [production.project_id]);
+  return {
+    production, workspaceId: proj?.workspace_id ?? null, client: client ?? null, events, producedAssets, approvals, capabilities: await mediaCapabilities(ctx.cfg, providers),
+    stages: stages.map((s) => ({ ...s, mode_locked: s.approval_mode !== null && !isDepartment(s) })),
+    reviewCount: stages.filter((s) => s.needs_review).length,
+  };
 }
 
 export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, providers: Providers) {
@@ -56,14 +63,18 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
   // List the current user's productions (across every project they can access).
   app.get('/api/productions', async (req) => {
     const user = requireUser(req);
+    const { clientId } = parse(z.object({ clientId: z.string().uuid().optional() }), req.query);
     return ctx.db.query(
-      `SELECT pr.id, pr.title, pr.scenario, pr.status, pr.current_stage, pr.project_id, pr.created_at, pr.updated_at,
+      `SELECT pr.id, pr.title, pr.scenario, pr.status, pr.current_stage, pr.project_id, pr.client_id, pr.created_at, pr.updated_at,
+              CASE WHEN c.id IS NULL THEN NULL ELSE json_build_object('id', c.id, 'name', c.name) END AS client,
               (SELECT count(*)::int FROM production_stages s WHERE s.production_id=pr.id AND s.status='APPROVED') AS approved_stages,
               (SELECT count(*)::int FROM production_stages s WHERE s.production_id=pr.id AND s.status NOT IN ('SKIPPED')) AS active_stages
          FROM productions pr
          JOIN projects p ON p.id=pr.project_id AND p.deleted_at IS NULL
          JOIN workspace_members m ON m.workspace_id=p.workspace_id AND m.user_id=$1
-        ORDER BY pr.updated_at DESC LIMIT 100`, [user.id]);
+         LEFT JOIN clients c ON c.id=pr.client_id
+        WHERE ($2::uuid IS NULL OR pr.client_id=$2)
+        ORDER BY pr.updated_at DESC LIMIT 100`, [user.id, clientId ?? null]);
   });
 
   // Create a brand-new project AND its production in one step (the usual entry point from the UI).
@@ -71,19 +82,17 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
     const user = requireUser(req);
     const body = parse(CreateProductionSchema, req.body);
     const settings = ProjectSettingsSchema.parse({ ...body.settings, brief: body.idea || body.settings.brief || '' });
-    const [ws] = await ctx.db.query<{ workspace_id: string }>(
-      `SELECT m.workspace_id FROM workspace_members m JOIN workspaces w ON w.id=m.workspace_id
-        WHERE m.user_id=$1 AND m.role IN ('owner','editor') ORDER BY (w.owner_id=$1) DESC, w.created_at LIMIT 1`, [user.id]);
-    if (!ws) throw new HttpError(403, 'No writable workspace', 'forbidden');
+    const workspaceId = body.clientId ? await clientWorkspace(ctx, body.clientId, user.id) : await writableWorkspace(ctx, user.id);
+    if (body.clientId) await requireUsableClient(ctx, body.clientId, workspaceId);
     const { width, height } = frameSize(settings);
     const projectId = await ctx.db.tx(async (t) => {
       const [p] = await t.query<{ id: string }>('INSERT INTO projects(workspace_id, name, settings, stage) VALUES ($1,$2,$3,$4) RETURNING id', [
-        ws.workspace_id, body.name, JSON.stringify(settings), 'brief']);
+        workspaceId, body.name, JSON.stringify(settings), 'brief']);
       await t.query('INSERT INTO timelines(project_id, data) VALUES ($1,$2)', [p!.id, JSON.stringify(emptyTimeline(settings.fps, width, height))]);
       return p!.id;
     });
-    const production = await startProduction(projectId, body.idea, user.id, body.scenario);
-    await audit(ctx, user.id, projectId, 'production.create', { productionId: production.id, scenario: production.scenario });
+    const production = await startProduction(projectId, body.idea, user.id, body.scenario, body.approvalPreset, body.clientId);
+    await audit(ctx, user.id, projectId, 'production.create', { productionId: production.id, scenario: production.scenario, preset: production.approval_preset, clientId: body.clientId });
     return production;
   });
 
@@ -91,15 +100,30 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
   app.post('/api/projects/:id/productions', async (req) => {
     const p = await requireProject(ctx, req, (req.params as { id: string }).id, 'write');
     const settings = ProjectSettingsSchema.parse(p.settings ?? {});
-    const body = parse(z.object({ scenario: ProductionScenarioSchema.optional() }).default({}), req.body ?? {});
-    const production = await startProduction(p.id, settings.brief, req.user!.id, body.scenario);
-    await audit(ctx, req.user!.id, p.id, 'production.create', { productionId: production.id, scenario: production.scenario });
+    const body = parse(z.object({ scenario: ProductionScenarioSchema.optional(), approvalPreset: ApprovalPresetSchema.optional(), clientId: z.string().uuid().optional() }).default({}), req.body ?? {});
+    if (body.clientId) await requireUsableClient(ctx, body.clientId, p.workspace_id);
+    const production = await startProduction(p.id, settings.brief, req.user!.id, body.scenario, body.approvalPreset, body.clientId);
+    await audit(ctx, req.user!.id, p.id, 'production.create', { productionId: production.id, scenario: production.scenario, preset: production.approval_preset, clientId: body.clientId });
     return production;
   });
 
   app.get('/api/productions/:pid', async (req) => {
     const production = await requireProduction(ctx, req, (req.params as Params).pid, 'read');
     return productionView(ctx, providers, production);
+  });
+
+  // Change which client's brand shapes the film: only while the next concept will be made from scratch (not started, or
+  // its run failed and made nothing), since the concept plans from the brand.
+  app.patch('/api/productions/:pid', async (req) => {
+    const production = await requireProduction(ctx, req, (req.params as Params).pid, 'write');
+    const { clientId } = parse(z.object({ clientId: z.string().uuid().nullable() }), req.body);
+    const concept = (await getStages(ctx, production.id)).find((s) => s.stage_key === 'concept');
+    if (concept && concept.status !== 'NOT_STARTED' && concept.status !== 'FAILED')
+      throw new HttpError(409, 'The concept has already been made from the current brand, so the client can no longer change.', 'conflict');
+    if (clientId) await requireUsableClient(ctx, clientId, (await requireProject(ctx, req, production.project_id, 'write')).workspace_id);
+    await ctx.db.query('UPDATE productions SET client_id=$2, updated_at=now() WHERE id=$1', [production.id, clientId]);
+    await audit(ctx, req.user!.id, production.project_id, 'production.client', { productionId: production.id, clientId });
+    return productionView(ctx, providers, (await getProduction(ctx, production.id))!);
   });
 
   app.get('/api/productions/:pid/events', async (req) => {
@@ -110,9 +134,21 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
   // (Re)start the chain: advance to the next runnable stage.
   app.post('/api/productions/:pid/start', async (req) => {
     const production = await requireProduction(ctx, req, (req.params as Params).pid, 'write');
+    if (production.status === 'paused') throw new HttpError(409, `${production.pause_reason ?? 'The production is paused.'} Use Resume to carry on now.`, 'conflict');
     if (production.status === 'cancelled' || production.status === 'completed')
       await ctx.db.query(`UPDATE productions SET status='active' WHERE id=$1`, [production.id]);
     await maybeAdvance(ctx, providers, { ...production, status: 'active' });
+    return productionView(ctx, providers, (await getProduction(ctx, production.id))!);
+  });
+
+  // Resume a production paused on Claude's usage limit now, instead of at the reset time. Not paused: nothing to do.
+  app.post('/api/productions/:pid/resume', async (req) => {
+    const production = await requireProduction(ctx, req, (req.params as Params).pid, 'write');
+    if (production.status === 'paused') {
+      providers.claude?.clearUsageLimit();
+      if (await resumeProduction(ctx, providers, production.id, 'by user'))
+        await audit(ctx, req.user!.id, production.project_id, 'production.resume', { productionId: production.id });
+    }
     return productionView(ctx, providers, (await getProduction(ctx, production.id))!);
   });
 
@@ -130,9 +166,31 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
     const params = req.params as Params;
     const production = await requireProduction(ctx, req, params.pid, 'write');
     const body = parse(ApprovalSchema, req.body);
-    const res = await decideStage(ctx, providers, production.id, String(params.key), body.decision, body.feedback, req.user!.id);
+    const res = await decideStage(ctx, providers, production.id, String(params.key), body.decision, body.feedback, req.user!.id, body.remember);
     if (!res.ok) throw new HttpError(409, res.reason ?? 'Cannot record decision', 'conflict');
     await audit(ctx, req.user!.id, production.project_id, 'production.decision', { productionId: production.id, stage: params.key, decision: body.decision });
+    return productionView(ctx, providers, (await getProduction(ctx, production.id))!);
+  });
+
+  // Change a department's approval mode (decide / review / trust). Film-level and technical stages refuse.
+  app.post('/api/productions/:pid/stages/:key/mode', async (req) => {
+    const params = req.params as Params;
+    const production = await requireProduction(ctx, req, params.pid, 'write');
+    const body = parse(StageModeSchema, req.body);
+    const res = await setStageMode(ctx, providers, production.id, String(params.key), body.mode, req.user!.id);
+    if (!res.ok) throw new HttpError(409, res.reason ?? 'Cannot change the approval mode', 'conflict');
+    await audit(ctx, req.user!.id, production.project_id, 'production.mode', { productionId: production.id, stage: params.key, mode: body.mode });
+    return productionView(ctx, providers, (await getProduction(ctx, production.id))!);
+  });
+
+  // The person's verdict on a "Show me" stage: looks good, or request changes (re-runs the stage).
+  app.post('/api/productions/:pid/stages/:key/review', async (req) => {
+    const params = req.params as Params;
+    const production = await requireProduction(ctx, req, params.pid, 'write');
+    const body = parse(StageReviewSchema, req.body);
+    const res = await reviewStage(ctx, providers, production.id, String(params.key), body.decision, body.feedback, req.user!.id, body.remember);
+    if (!res.ok) throw new HttpError(409, res.reason ?? 'Cannot review this stage', 'conflict');
+    await audit(ctx, req.user!.id, production.project_id, 'production.review', { productionId: production.id, stage: params.key, decision: body.decision });
     return productionView(ctx, providers, (await getProduction(ctx, production.id))!);
   });
 
@@ -296,7 +354,7 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
   });
 
   /** Classifies intake for a project, persists the stage plan, and advances to the first stage. */
-  async function startProduction(projectId: string, idea: string, userId: string, forceScenario?: ProductionScenario): Promise<ProductionRow> {
+  async function startProduction(projectId: string, idea: string, userId: string, forceScenario?: ProductionScenario, approvalPreset?: ApprovalPreset, clientId?: string): Promise<ProductionRow> {
     const intake = await intakeForProject(ctx, projectId, idea, forceScenario);
     if (intake.scenario === 'empty')
       throw new HttpError(400, 'Nothing to produce yet — add media or describe an idea first.', 'empty_intake');
@@ -319,7 +377,7 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
     const [proj] = await ctx.db.query<{ name: string }>('SELECT name FROM projects WHERE id=$1', [projectId]);
     const production = await createProductionRecord(ctx, {
       projectId, title: proj?.name ?? 'Production', scenario: intake.scenario,
-      config: { intake, options: {} }, inputs: { idea }, userId, stages,
+      config: { intake, options: {} }, inputs: { idea }, userId, stages, approvalPreset, clientId,
     });
     await maybeAdvance(ctx, providers, production);
     return (await getProduction(ctx, production.id)) ?? production;

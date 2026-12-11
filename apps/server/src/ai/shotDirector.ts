@@ -6,6 +6,8 @@ import type { Config } from '../config';
 import { ffmpeg, SAFE_INPUT } from '../media/ffmpeg';
 import { validateSceneCode } from './sceneCode';
 import type { ArtDirection, ShotSpec } from './blueprint';
+import { craftFor } from './craft';
+import type { Scenario } from './intake';
 
 /**
  * Idea-only shot direction: Claude authors ONE shot of the blueprint as deterministic code (a
@@ -30,14 +32,16 @@ export interface ShotBrief {
   textRole?: string;
   concept: string;
   direction?: ArtDirection;
+  /** The creation type, so the shot carries that recipe's craft rules (default idea_only). */
+  scenario?: Scenario;
 }
 
 const CAMERA_HOW: Record<string, string> = {
   'static': 'a locked-off camera; the life comes from motion inside the frame',
-  'push-in': 'the camera moves slowly toward the subject (dolly in), ease-in-out over the whole shot',
+  'push-in': 'the camera pushes toward the subject (dolly in), a clearly visible move that eases out at the end',
   'pull-back': 'the camera starts close and pulls back to reveal the wider scene, ease-in-out',
-  'pan-left': 'the camera pans right-to-left across the scene at a steady, slow rate',
-  'pan-right': 'the camera pans left-to-right across the scene at a steady, slow rate',
+  'pan-left': 'the camera pans right-to-left across the scene at a rate that reads clearly within the shot',
+  'pan-right': 'the camera pans left-to-right across the scene at a rate that reads clearly within the shot',
   'tilt-up': 'the camera tilts upward, revealing what is above',
   'tilt-down': 'the camera tilts downward onto the subject',
   'orbit': 'the camera orbits around the subject by about 40-70 degrees, keeping it centred',
@@ -68,7 +72,7 @@ export function shotPrompt(b: ShotBrief, width: number, height: number, critique
     b.mood ? `Mood: ${b.mood}.` : '',
     '',
     'CINEMATOGRAPHY:',
-    s ? `- Shot size: ${s.size}. Camera: ${CAMERA_HOW[s.camera] ?? s.camera}.` : '- A considered composition with one slow, purposeful camera move.',
+    s ? `- Shot size: ${s.size}. Camera: ${CAMERA_HOW[s.camera] ?? s.camera}.` : '- A considered composition with a clear, motivated camera move that reads within the shot.',
     s?.subjectMotion ? `- Motion inside the frame: ${s.subjectMotion}` : '',
     s?.composition ? `- Composition: ${s.composition}` : '',
     s?.lighting || d?.lighting ? `- Lighting: ${s?.lighting || d?.lighting}` : '',
@@ -84,11 +88,13 @@ export function shotPrompt(b: ShotBrief, width: number, height: number, critique
       : '- Three.js r160 (the THREE argument). Use MeshPhysicalMaterial / MeshStandardMaterial with considered roughness/metalness (transmission + ior for glass), at least a key, a fill and a rim light, renderer.toneMapping = THREE.ACESFilmicToneMapping, outputColorSpace sRGB, antialias.',
     '- Depth and atmosphere: a graded background (gradient or fog), foreground/midground/background layers, soft falloff. Never a flat solid backdrop, never default grey primitives.',
     '- Motion: everything driven by t with ease-in-out (smoothstep) curves; continuous over the full duration; no loops that visibly reset, no jitter, no random flicker. Seeded pseudo-random only (e.g. a hash of an index), never Math.random.',
-    '- One clear subject, a readable silhouette, intentional negative space. Restraint over clutter.',
+    '- One clear subject with a readable silhouette, set in layered depth with accents; every element has a job.',
     '- NO text, letters, numbers, logos or UI labels drawn anywhere in the frame (typography is added later by the editor).',
     '',
     critique ? ['A REVIEWER LOOKED AT FRAMES OF YOUR PREVIOUS RENDER OF THIS SHOT AND SENT IT BACK:', critique.notes,
       'Rewrite the shot to fix every note. Previous code (for reference):', critique.previous.slice(0, 12_000), ''].join('\n') : '',
+    craftFor('shot', b.scenario ?? 'idea_only'),
+    '',
     'Output ONLY JavaScript (no prose, no markdown fence, no HTML) that assigns exactly this global:',
     '  window.__createScene = function (THREE, stage, W, H) {',
     '    // build the scene, appending your renderer canvas to `stage`',
@@ -146,6 +152,8 @@ export async function reviewShot(
     'Check: is the intended subject recognisable? Is there depth, lighting and a considered composition? Does it follow',
     'the palette? Is anything broken (black frame, clipping, artefacts, frozen, a default grey/blue demo look)? Is any',
     'text, letters or numbers visible in the frame (that is a defect: typography is added later)?',
+    '',
+    craftFor('shot-review', b.scenario ?? 'idea_only'),
     '',
     'Reply with ONLY JSON, no fences: {"score": <1-10>, "textInFrame": <true|false>, "notes": "<the 2-4 most important concrete fixes, or \\"ok\\">"}',
   ].filter(Boolean).join('\n');

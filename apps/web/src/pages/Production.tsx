@@ -1,12 +1,13 @@
 import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
-  AlertTriangle, ArrowLeft, Check, CheckCircle2, CircleDashed, Clock, Download, Loader2, Play, RefreshCw, Sparkles, Trash2, Upload, Wand2, X, XCircle,
+  AlertTriangle, ArrowLeft, BookmarkPlus, Check, CheckCircle2, CircleDashed, Clock, Download, Loader2, Play, RefreshCw, Sparkles, Trash2, Upload, Wand2, X, XCircle,
 } from 'lucide-react';
-import { api, fileUrl, uploadFile, type Asset, type ExportRow, type MediaCapability, type ProducedAsset, type ProductionStage, type ProductionSummary, type ProductionView, type StageState } from '../api';
+import { api, fileUrl, uploadFile, type ApprovalMode, type ApprovalPreset, type Asset, type ExportRow, type MediaCapability, type ProducedAsset, type ProductionStage, type ProductionSummary, type ProductionTemplate, type ProductionView, type StageState } from '../api';
 import { toast } from '../store';
 import { TopBar } from './Dashboard';
+import { useClients } from './Clients';
 import { Badge, Button, cx, Dialog, Empty, ErrorNote, Field, Input, Panel, Select, Spinner, Textarea, fmtAgo, fmtDur } from '../ui';
 
 interface IntakePreview {
@@ -20,7 +21,21 @@ const SCENARIO_LABEL: Record<string, string> = {
 
 // The mode the user can pick on the start page. 'auto' keeps intake auto-detection.
 type ProductionMode = 'auto' | 'audio_only' | 'video_only' | 'video_plus_audio' | 'idea_only';
-const MODE_OPTIONS: { value: ProductionMode; label: string }[] = [
+
+const PRESETS: { value: ApprovalPreset; label: string; hint: string }[] = [
+  { value: 'approval', label: 'Approval-driven', hint: 'You approve every department.' },
+  { value: 'balanced', label: 'Balanced', hint: 'The storyboard waits for you; the rest carries on and is flagged for your review.' },
+  { value: 'autonomous', label: 'Autonomous', hint: 'Specialists and critics sign off. You still approve creative direction and the final cut.' },
+];
+const APPROVAL_MODES: { value: ApprovalMode; label: string; hint: string }[] = [
+  { value: 'decide', label: 'I decide', hint: 'Stops here until you approve.' },
+  { value: 'review', label: 'Show me', hint: 'Carries on, and flags this for your review.' },
+  { value: 'trust', label: 'Trust', hint: 'Specialists and critics sign it off.' },
+];
+const MODE_SHORT: Record<ApprovalMode, string> = { decide: 'you decide', review: 'show me', trust: 'trusted' };
+
+/** Native radios in a label: arrow keys, checked state and focus come from the browser. */
+const radioLabel = 'cursor-pointer has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-accent has-[:focus-visible]:outline-offset-1';const MODE_OPTIONS: { value: ProductionMode; label: string }[] = [
   { value: 'auto', label: 'Auto-detect from media' },
   { value: 'audio_only', label: 'Audio only' },
   { value: 'video_only', label: 'Video only' },
@@ -60,7 +75,14 @@ function StageIcon({ status }: { status: StageState }) {
 
 export function ProductionsDashboard() {
   const nav = useNavigate();
-  const list = useQuery({ queryKey: ['productions'], queryFn: () => api.get<ProductionSummary[]>('/api/productions'), refetchInterval: 5000 });
+  const [params, setParams] = useSearchParams();
+  const clientId = params.get('client') ?? '';
+  const clients = useClients(true);
+  const list = useQuery({
+    queryKey: ['productions', clientId],
+    queryFn: () => api.get<ProductionSummary[]>(`/api/productions${clientId ? `?clientId=${encodeURIComponent(clientId)}` : ''}`),
+    refetchInterval: 5000,
+  });
   return (
     <div className="h-full flex flex-col">
       <TopBar />
@@ -73,9 +95,22 @@ export function ProductionsDashboard() {
             </div>
             <Button variant="primary" onClick={() => nav('/ai/new')}><Wand2 size={15} />New production</Button>
           </div>
+          {(!!clients.data?.length || !!clientId) && (
+            <Field label="Client" className="w-64 max-w-full mb-4">
+              <Select value={clientId} onChange={(e) => setParams(e.target.value ? { client: e.target.value } : {}, { replace: true })}>
+                <option value="">All clients</option>
+                {(clients.data ?? []).map((c) => <option key={c.id} value={c.id}>{c.name}{c.archived_at ? ' (archived)' : ''}</option>)}
+              </Select>
+            </Field>
+          )}
           {list.isLoading ? <Spinner label="Loading" />
             : list.isError ? <ErrorNote error={list.error} />
-            : !list.data?.length ? (
+            : !list.data?.length && clientId ? (
+              <Empty icon={<Sparkles size={28} />} title="No productions for this client yet"
+                action={<Button variant="primary" onClick={() => nav('/ai/new')}><Wand2 size={15} />New production</Button>}>
+                Start a production and pick this client to see it here.
+              </Empty>
+            ) : !list.data?.length ? (
               <Empty icon={<Sparkles size={28} />} title="No productions yet"
                 action={<Button variant="primary" onClick={() => nav('/ai/new')}><Wand2 size={15} />Start your first production</Button>}>
                 An AI production is a persistent, resumable workflow. Progress is saved — you can close the tab and the work continues; approvals and revisions are remembered.
@@ -89,7 +124,7 @@ export function ProductionsDashboard() {
                         <span className="font-medium truncate flex-1">{p.title}</span>
                         <Badge tone={p.status === 'completed' ? 'ok' : p.status === 'failed' ? 'bad' : p.status === 'cancelled' ? 'neutral' : 'accent'}>{p.status}</Badge>
                       </div>
-                      <div className="text-[12px] text-dim">{SCENARIO_LABEL[p.scenario] ?? p.scenario}</div>
+                      <div className="text-[12px] text-dim truncate">{SCENARIO_LABEL[p.scenario] ?? p.scenario}{p.client && ` · ${p.client.name}`}</div>
                       <div className="mt-2 h-1 bg-line rounded overflow-hidden">
                         <div className="h-full bg-accent/70" style={{ width: `${p.active_stages ? (p.approved_stages / p.active_stages) * 100 : 0}%` }} />
                       </div>
@@ -126,7 +161,17 @@ export function NewProduction() {
   const [audience, setAudience] = useState('');
   const [mode, setMode] = useState<ProductionMode>('auto');
   const [aspect, setAspect] = useState<'16:9' | '9:16' | '1:1' | '4:5'>('16:9');
+  const [preset, setPreset] = useState<ApprovalPreset>('balanced');
+  const [clientId, setClientId] = useState('');
+  const clients = useClients();
+  const templates = useQuery({ queryKey: ['templates'], queryFn: () => api.get<ProductionTemplate[]>('/api/templates') });
+  // The template the form was filled from; its settings the form has no field for (style, grade, frame rate...) carry over.
+  const [tplId, setTplId] = useState('');
+  const [tplSettings, setTplSettings] = useState<Partial<ProductionTemplate['settings']>>({});
+  const [deletingTpl, setDeletingTpl] = useState(false);
+  const tpl = templates.data?.find((t) => t.id === tplId);
   const [projectId, setProjectId] = useState<string | null>(null);
+  const [projectWs, setProjectWs] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const projectRef = useRef<string | null>(null);
@@ -144,11 +189,24 @@ export function NewProduction() {
     enabled: !!projectId,
   });
 
+  const applyTemplate = (id: string) => {
+    const t = templates.data?.find((x) => x.id === id);
+    setTplId(t?.id ?? '');
+    setTplSettings(t?.settings ?? {});
+    if (!t) return;
+    setIdea(t.settings.brief ?? ''); setObjective(t.settings.objective ?? ''); setAudience(t.settings.audience ?? '');
+    setAspect(t.settings.aspect ?? '16:9'); setMode((t.scenario ?? 'auto') as ProductionMode); setPreset(t.approval_preset); setClientId(t.client_id ?? '');
+  };
+  const formSettings = () => ({ ...tplSettings, aspect, brief: idea.trim(), objective: objective.trim(), audience: audience.trim() });
+
   async function ensureProject(): Promise<string> {
     if (projectRef.current) return projectRef.current;
-    const p = await api.post<{ id: string }>('/api/projects', { name: name.trim() || 'Untitled production', settings: { aspect, brief: idea.trim(), objective: objective.trim(), audience: audience.trim() } });
+    // A chosen client decides the workspace the project is made in, else the template's (where the person can write).
+    const workspaceId = clients.data?.find((c) => c.id === clientId)?.workspace_id ?? (tpl && tpl.role !== 'viewer' ? tpl.workspace_id : undefined);
+    const p = await api.post<{ id: string; workspace_id: string }>('/api/projects', { name: name.trim() || 'Untitled production', settings: formSettings(), workspaceId });
     projectRef.current = p.id;
     setProjectId(p.id);
+    setProjectWs(p.workspace_id);
     return p.id;
   }
 
@@ -181,13 +239,26 @@ export function NewProduction() {
   const start = useMutation({
     mutationFn: async () => {
       const id = await ensureProject();
-      await api.patch(`/api/projects/${id}`, { name: name.trim() || 'Untitled production', settings: { brief: idea.trim(), aspect, objective: objective.trim(), audience: audience.trim() } });
-      return api.post<{ id: string }>(`/api/projects/${id}/productions`, { scenario: mode === 'auto' ? undefined : mode });
+      await api.patch(`/api/projects/${id}`, { name: name.trim() || 'Untitled production', settings: formSettings() });
+      return api.post<{ id: string }>(`/api/projects/${id}/productions`, { scenario: mode === 'auto' ? undefined : mode, approvalPreset: preset, clientId: pickedClient || undefined });
     },
     onSuccess: (p) => nav(`/ai/${p.id}`),
     onError: (e) => toast('error', (e as Error).message),
   });
+  const saveTplChanges = useMutation({
+    mutationFn: () => api.patch<ProductionTemplate>(`/api/templates/${tplId}`, { scenario: mode === 'auto' ? null : mode, approvalPreset: preset, clientId: pickedClient || null, settings: formSettings() }),
+    onSuccess: (t) => { setTplSettings(t.settings); void qc.invalidateQueries({ queryKey: ['templates'] }); toast('ok', `Template "${t.name}" updated. Productions already made from it keep their setup.`); },
+    onError: (e) => toast('error', (e as Error).message),
+  });
+  const deleteTpl = useMutation({
+    mutationFn: () => api.del(`/api/templates/${tplId}`),
+    onSuccess: () => { setDeletingTpl(false); applyTemplate(''); void qc.invalidateQueries({ queryKey: ['templates'] }); toast('ok', 'Template deleted'); },
+    onError: (e) => toast('error', (e as Error).message),
+  });
 
+  // Once a project exists (files were added) only its own workspace's clients apply.
+  const pickable = (clients.data ?? []).filter((c) => !projectWs || c.workspace_id === projectWs);
+  const pickedClient = pickable.some((c) => c.id === clientId) ? clientId : '';
   const list = assets.data?.assets ?? [];
   const hasMedia = list.length > 0;
   const canStart = (hasMedia || idea.trim().length > 0) && !list.some((a) => a.status === 'processing');
@@ -201,6 +272,22 @@ export function NewProduction() {
           <h1 className="text-xl font-semibold tracking-tight mb-1">New AI production</h1>
           <p className="text-dim mb-5">Describe an idea, or upload footage and/or audio, then pick a <strong className="text-fg font-medium">Mode</strong> — or leave it on auto-detect and EDIT2 chooses which of the four scenarios applies. The stage plan below updates to match.</p>
           <div className="flex flex-col gap-4">
+            {!!templates.data?.length && (
+              <div className="flex flex-col gap-2">
+                <Field label="Start from template (optional)" hint="Fills in the form. Change anything before you start; the production keeps its own copy.">
+                  <Select value={tplId} onChange={(e) => applyTemplate(e.target.value)} className="w-full">
+                    <option value="">No template</option>
+                    {templates.data.map((t) => <option key={t.id} value={t.id}>{t.name}{t.client ? ` · ${t.client.name}` : ''}</option>)}
+                  </Select>
+                </Field>
+                {tpl && tpl.role !== 'viewer' && (
+                  <div className="flex flex-wrap gap-2">
+                    <Button size="sm" busy={saveTplChanges.isPending} onClick={() => saveTplChanges.mutate()}>Save this form to the template</Button>
+                    <Button size="sm" variant="danger" onClick={() => setDeletingTpl(true)}><Trash2 size={13} />Delete template…</Button>
+                  </div>
+                )}
+              </div>
+            )}
             <Field label="Title"><Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. How tides work — 30s explainer" maxLength={120} autoFocus /></Field>
             <Field label="Idea / brief" hint="Used for idea-only productions and to steer creative direction when you also upload media.">
               <Textarea value={idea} onChange={(e) => setIdea(e.target.value)} rows={4} maxLength={10000} placeholder="A punchy 30-second explainer about how ocean tides work, calm and clear." />
@@ -216,6 +303,12 @@ export function NewProduction() {
             <Field label="Mode" hint="Pick the kind of production, or leave on auto-detect to let EDIT2 decide from the media you upload.">
               <Select value={mode} onChange={(e) => setMode(e.target.value as ProductionMode)} className="w-full">
                 {MODE_OPTIONS.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
+              </Select>
+            </Field>
+            <Field label="Client (optional)" hint={<>The film follows this client's tone, colours and fonts. You can change it until the concept is made. <Link to="/clients?new=1" className="text-accent hover:underline">Create a client</Link></>}>
+              <Select value={pickedClient} onChange={(e) => setClientId(e.target.value)} className="w-full">
+                <option value="">No client</option>
+                {pickable.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
               </Select>
             </Field>
             <Field label="Aspect ratio">
@@ -277,6 +370,21 @@ export function NewProduction() {
               </Panel>
             )}
 
+            <fieldset className="flex flex-col gap-1 min-w-0">
+              <legend className="text-[11px] font-medium uppercase tracking-wide text-faint mb-1">How much do you want to approve?</legend>
+              <div className="grid gap-2 sm:grid-cols-3">
+                {PRESETS.map((p) => (
+                  <label key={p.value} className={cx(radioLabel, 'rounded-[var(--radius-md)] border p-3 flex flex-col gap-1',
+                    preset === p.value ? 'border-accent bg-accent/10' : 'border-line-strong hover:bg-hover')}>
+                    <input type="radio" name="approval-preset" value={p.value} checked={preset === p.value} onChange={() => setPreset(p.value)} className="sr-only" />
+                    <span className="font-medium text-[13px]">{p.label}{p.value === 'balanced' && <span className="text-faint font-normal"> · default</span>}</span>
+                    <span className="text-[12px] text-dim">{p.hint}</span>
+                  </label>
+                ))}
+              </div>
+              <span className="text-[11px] text-faint">You can change this for each department later.</span>
+            </fieldset>
+
             <div className="flex justify-end gap-2 mt-1">
               <Button onClick={() => nav('/ai')}>Cancel</Button>
               <Button variant="primary" busy={start.isPending} disabled={!canStart} onClick={() => start.mutate()}>
@@ -287,6 +395,10 @@ export function NewProduction() {
           </div>
         </div>
       </main>
+      <Dialog open={deletingTpl} onClose={() => setDeletingTpl(false)} title="Delete template?"
+        footer={<><Button onClick={() => setDeletingTpl(false)}>Cancel</Button><Button variant="danger" busy={deleteTpl.isPending} onClick={() => deleteTpl.mutate()}>Delete template</Button></>}>
+        <p className="text-dim">"{tpl?.name}" is removed for everyone in its workspace. Productions made from it keep their setup.</p>
+      </Dialog>
     </div>
   );
 }
@@ -300,15 +412,20 @@ export function ProductionWorkspace() {
   const qc = useQueryClient();
   const nav = useNavigate();
   const [selected, setSelected] = useState<string | null>(null);
-  const [changesFor, setChangesFor] = useState<ProductionStage | null>(null);
+  // The note dialog: asks for changes, or (when the production has a client) approves with an optional note to remember.
+  const [ask, setAsk] = useState<{ stage: ProductionStage; positive: boolean; review: boolean } | null>(null);
   const [feedback, setFeedback] = useState('');
+  const [remember, setRemember] = useState(false);
+  // The save-as-template dialog's name; null while it is closed.
+  const [tplName, setTplName] = useState<string | null>(null);
+  const clients = useClients();
 
   const q = useQuery({
     queryKey: ['production', pid],
     queryFn: () => api.get<ProductionView>(`/api/productions/${pid}`),
     refetchInterval: (query) => {
       const d = query.state.data as ProductionView | undefined;
-      const busy = d?.stages.some((s) => s.status === 'PROCESSING') || d?.production.status === 'active';
+      const busy = d?.stages.some((s) => s.status === 'PROCESSING') || d?.production.status === 'active' || d?.production.status === 'paused';
       return busy ? 1500 : false;
     },
   });
@@ -317,6 +434,17 @@ export function ProductionWorkspace() {
   const act = useMutation({
     mutationFn: (fn: () => Promise<unknown>) => fn(),
     onSuccess: () => void refresh(),
+    onError: (e) => toast('error', (e as Error).message),
+  });
+  // Mode and review calls answer with the whole production view; use it as-is. A 409 carries its reason.
+  const viewAct = useMutation({
+    mutationFn: (fn: () => Promise<ProductionView>) => fn(),
+    onSuccess: (v) => qc.setQueryData(['production', pid], v),
+    onError: (e) => toast('error', (e as Error).message),
+  });
+  const saveTpl = useMutation({
+    mutationFn: (name: string) => api.post<ProductionTemplate>(`/api/productions/${pid}/template`, { name }),
+    onSuccess: (t) => { setTplName(null); void qc.invalidateQueries({ queryKey: ['templates'] }); toast('ok', `Template "${t.name}" saved. Pick it when you start a new production.`); },
     onError: (e) => toast('error', (e as Error).message),
   });
 
@@ -330,38 +458,90 @@ export function ProductionWorkspace() {
     ?? visible.find((s) => s.status === 'NOT_STARTED')
     ?? visible[visible.length - 1];
 
-  const decide = (stage: ProductionStage, decision: 'approved' | 'rejected' | 'changes', fb?: string) =>
-    act.mutate(() => api.post(`/api/productions/${pid}/stages/${stage.stage_key}/decision`, { decision, feedback: fb }));
+  const decide = (stage: ProductionStage, decision: 'approved' | 'rejected' | 'changes', fb?: string, rem?: boolean) =>
+    act.mutate(() => api.post(`/api/productions/${pid}/stages/${stage.stage_key}/decision`, { decision, feedback: fb, remember: rem || undefined }));
+  const setMode = (stage: ProductionStage, m: ApprovalMode) =>
+    viewAct.mutate(() => api.post<ProductionView>(`/api/productions/${pid}/stages/${stage.stage_key}/mode`, { mode: m }));
+  const review = (stage: ProductionStage, decision: 'ok' | 'changes', fb?: string, rem?: boolean) =>
+    viewAct.mutate(() => api.post<ProductionView>(`/api/productions/${pid}/stages/${stage.stage_key}/review`, { decision, feedback: fb, remember: rem || undefined }));
+  const openAsk = (stage: ProductionStage, positive: boolean, review: boolean) => { setAsk({ stage, positive, review }); setFeedback(''); setRemember(false); };
+  const sendAsk = () => {
+    const note = feedback.trim();
+    const rem = !!view.client && !!note && remember;
+    if (ask!.review) review(ask!.stage, ask!.positive ? 'ok' : 'changes', note || undefined, rem);
+    else decide(ask!.stage, ask!.positive ? 'approved' : 'changes', note || undefined, rem);
+    setAsk(null);
+  };
+  // The client can change until the concept has been made from its brand (the server enforces the same rule).
+  const concept = stages.find((s) => s.stage_key === 'concept');
+  const canPickClient = (prod.status === 'active' || prod.status === 'paused') && (!concept || concept.status === 'NOT_STARTED' || concept.status === 'FAILED');
+  const firstFlagged = stages.find((s) => s.needs_review);
   const runStage = (stage: ProductionStage) => act.mutate(() => api.post(`/api/productions/${pid}/stages/${stage.stage_key}/run`));
 
   return (
     <div className="h-full flex flex-col">
       <TopBar>
         <span className="text-faint hidden sm:inline" aria-hidden>/</span>
-        <button onClick={() => nav('/ai')} className="text-dim hover:text-fg hidden sm:inline-flex items-center gap-1 text-[13px]"><Sparkles size={14} />AI Production</button>
+        <button onClick={() => nav('/ai')} className="text-dim hover:text-fg hidden sm:inline-flex items-center gap-1 text-[13px] whitespace-nowrap"><Sparkles size={14} />AI Production</button>
         <span className="text-faint hidden sm:inline" aria-hidden>/</span>
         <span className="font-medium truncate">{prod.title}</span>
-        <span className="hidden sm:inline-flex"><Badge tone={prod.status === 'completed' ? 'ok' : prod.status === 'failed' ? 'bad' : prod.status === 'cancelled' ? 'neutral' : 'accent'}>{prod.status}</Badge></span>
+        <span className="hidden sm:inline-flex"><Badge tone={prod.status === 'completed' ? 'ok' : prod.status === 'failed' ? 'bad' : prod.status === 'cancelled' ? 'neutral' : prod.status === 'paused' ? 'warn' : 'accent'}>{prod.status}</Badge></span>
+        {firstFlagged && (
+          <button onClick={() => setSelected(firstFlagged.stage_key)} className="whitespace-nowrap rounded-[3px]" title="Go to the first stage waiting for your review">
+            <Badge tone="warn">{view.reviewCount} to review</Badge>
+          </button>
+        )}
         <Link to={`/p/${prod.project_id}/timeline`} className="text-dim hover:text-fg text-[12px] whitespace-nowrap hidden sm:inline">Open in editor →</Link>
         <span className="flex-1" />
-        <span className="text-[12px] text-dim hidden sm:inline">{SCENARIO_LABEL[prod.scenario] ?? prod.scenario}</span>
-        {prod.status === 'active' && <Button size="sm" variant="ghost" onClick={() => act.mutate(() => api.post(`/api/productions/${pid}/cancel`))}>Cancel</Button>}
+        <span className="text-[12px] text-dim hidden sm:inline whitespace-nowrap">{SCENARIO_LABEL[prod.scenario] ?? prod.scenario}</span>
+        {/* The header has little room: icon only below 2xl, and not on phones (their header has no space left; they still start from templates). */}
+        <span className="hidden sm:inline-flex"><Button size="sm" variant="ghost" aria-label="Save as template" title="Save as template" onClick={() => setTplName(prod.title)}><BookmarkPlus size={14} /><span className="hidden 2xl:inline">Save as template</span></Button></span>
+        {(prod.status === 'active' || prod.status === 'paused') && <Button size="sm" variant="ghost" onClick={() => act.mutate(() => api.post(`/api/productions/${pid}/cancel`))}>Cancel</Button>}
       </TopBar>
+      {prod.status === 'paused' && (
+        <div role="status" className="flex flex-wrap items-center gap-2 px-4 py-2 border-b border-warn/30 bg-warn/5 text-warn text-[13px]">
+          <AlertTriangle size={15} aria-hidden />
+          <span className="flex-1 min-w-0">{prod.pause_reason ?? 'Paused: Claude usage limit reached.'}</span>
+          <Button size="sm" busy={viewAct.isPending} onClick={() => viewAct.mutate(() => api.post<ProductionView>(`/api/productions/${pid}/resume`))}><Play size={14} />Resume now</Button>
+        </div>
+      )}
+      {(view.client || canPickClient) && (
+        <div className="flex flex-wrap items-center gap-2 px-4 py-1.5 border-b border-line bg-panel text-[12px]">
+          <label htmlFor={canPickClient ? 'prod-client' : undefined} className="text-[11px] font-medium uppercase tracking-wide text-faint">Client</label>
+          {canPickClient ? (
+            <span className="w-56 max-w-full"><Select id="prod-client" value={view.client?.id ?? ''} disabled={viewAct.isPending} className="h-7"
+              onChange={(e) => viewAct.mutate(() => api.patch<ProductionView>(`/api/productions/${pid}`, { clientId: e.target.value || null }))}>
+              <option value="">No client</option>
+              {view.client && !clients.data?.some((c) => c.id === view.client!.id) && <option value={view.client.id}>{view.client.name}</option>}
+              {(clients.data ?? []).filter((c) => c.workspace_id === view.workspaceId).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </Select></span>
+          ) : <Link to={`/clients/${view.client!.id}`} className="font-medium text-fg hover:text-accent">{view.client!.name}</Link>}
+          {canPickClient ? <span className="text-faint">Can change until the concept is made.</span> : <span className="text-faint">Fixed once the concept is made.</span>}
+        </div>
+      )}
       <div className="flex-1 flex min-h-0">
         {/* Stage rail */}
         <nav aria-label="Production stages" className="w-16 lg:w-64 shrink-0 border-r border-line bg-panel overflow-y-auto py-2">
           <ol>
             {visible.map((s, i) => (
               <li key={s.id}>
-                <button onClick={() => setSelected(s.stage_key)}
+                <button onClick={() => setSelected(s.stage_key)} title={s.title} aria-current={current?.stage_key === s.stage_key ? 'step' : undefined}
+                  aria-label={`${s.title}${s.needs_review ? ', needs your review' : ''}`}
                   className={cx('w-full flex items-center gap-2.5 h-10 px-2.5 text-left text-[13px] border-l-2',
                     current?.stage_key === s.stage_key ? 'bg-raised border-accent text-fg' : 'border-transparent text-dim hover:text-fg hover:bg-hover',
                     s.status === 'SKIPPED' && 'opacity-55')}>
-                  <StageIcon status={s.status} />
+                  <span className="relative inline-flex">
+                    <StageIcon status={s.status} />
+                    {s.needs_review && <span aria-hidden className="lg:hidden absolute -top-1 -right-1 h-2 w-2 rounded-full bg-warn" />}
+                  </span>
                   <span className="hidden lg:flex flex-col min-w-0 flex-1">
                     <span className="truncate">{s.title}{s.stale && <span className="text-warn"> · stale</span>}</span>
-                    <span className="text-[10px] text-faint">{s.kind === 'creative' ? 'creative' : 'technical'}{s.requires_approval ? ' · approval' : ''}</span>
+                    <span className="text-[10px] text-faint truncate">
+                      {s.kind === 'creative' ? 'creative' : 'technical'}
+                      {s.approval_mode ? ` · ${s.mode_locked ? 'always yours' : MODE_SHORT[s.approval_mode]}` : s.requires_approval ? ' · approval' : ''}
+                    </span>
                   </span>
+                  {s.needs_review && <span className="hidden lg:inline-flex"><Badge tone="warn">Review</Badge></span>}
                   <span className="hidden lg:block tc text-[10px] text-faint">{String(i + 1).padStart(2, '0')}</span>
                 </button>
               </li>
@@ -377,6 +557,7 @@ export function ProductionWorkspace() {
                 <div className="flex flex-wrap items-center gap-2 mb-1">
                   <h1 className="text-lg font-semibold tracking-tight flex-1">{current.title}</h1>
                   <StageBadge status={current.status} />
+                  {current.needs_review && <Badge tone="warn">Needs your review</Badge>}
                   {current.version > 0 && <span className="text-[11px] text-faint">v{current.version}</span>}
                 </div>
                 {current.reasoning && <p className="text-dim whitespace-pre-wrap">{current.reasoning}</p>}
@@ -390,9 +571,15 @@ export function ProductionWorkspace() {
                 <div className="flex flex-wrap items-center gap-2 mt-4">
                   {current.status === 'AWAITING_APPROVAL' && (
                     <>
-                      <Button variant="primary" busy={act.isPending} onClick={() => decide(current, 'approved')}><Check size={15} />Approve</Button>
-                      <Button onClick={() => { setChangesFor(current); setFeedback(''); }}><RefreshCw size={14} />Request changes</Button>
+                      <Button variant="primary" busy={act.isPending} onClick={() => (view.client ? openAsk(current, true, false) : decide(current, 'approved'))}><Check size={15} />Approve</Button>
+                      <Button onClick={() => openAsk(current, false, false)}><RefreshCw size={14} />Request changes</Button>
                       <Button variant="danger" onClick={() => decide(current, 'rejected')}><X size={14} />Reject</Button>
+                    </>
+                  )}
+                  {current.needs_review && (
+                    <>
+                      <Button variant="primary" busy={viewAct.isPending} onClick={() => (view.client ? openAsk(current, true, true) : review(current, 'ok'))}><Check size={15} />Looks good</Button>
+                      <Button onClick={() => openAsk(current, false, true)}><RefreshCw size={14} />Request changes</Button>
                     </>
                   )}
                   {['NOT_STARTED', 'FAILED', 'REJECTED', 'REVISION_REQUESTED'].includes(current.status) && current.status !== 'SKIPPED' && (
@@ -406,6 +593,7 @@ export function ProductionWorkspace() {
                     </Button>
                   )}
                 </div>
+                <ModeControl stage={current} busy={viewAct.isPending} onChange={(m) => setMode(current, m)} />
               </section>
             )}
 
@@ -420,31 +608,131 @@ export function ProductionWorkspace() {
         </main>
       </div>
 
-      <Dialog open={!!changesFor} onClose={() => setChangesFor(null)} title={`Request changes — ${changesFor?.title ?? ''}`}
-        footer={<><Button onClick={() => setChangesFor(null)}>Cancel</Button>
-          <Button variant="primary" disabled={!feedback.trim()} onClick={() => { decide(changesFor!, 'changes', feedback.trim()); setChangesFor(null); }}>Send &amp; revise</Button></>}>
-        <Field label="What should change?" hint="EDIT2 revises this stage with your feedback straight away. Earlier feedback since the last approval is applied too.">
-          <Textarea value={feedback} onChange={(e) => setFeedback(e.target.value)} rows={4} autoFocus placeholder="e.g. Make the tone more energetic and cut it to 20 seconds." />
+      <Dialog open={tplName !== null} onClose={() => setTplName(null)} title="Save as template"
+        footer={<><Button onClick={() => setTplName(null)}>Cancel</Button>
+          <Button variant="primary" busy={saveTpl.isPending} disabled={!tplName?.trim()} onClick={() => saveTpl.mutate(tplName!.trim())}>Save template</Button></>}>
+        <Field label="Template name" hint="Keeps the mode, brief, style, format, approval level and client. New productions copy it, so changing the template later never changes them.">
+          <Input value={tplName ?? ''} onChange={(e) => setTplName(e.target.value)} maxLength={80} autoFocus />
         </Field>
       </Dialog>
+      <Dialog open={!!ask} onClose={() => setAsk(null)} title={ask ? `${ask.positive ? (ask.review ? 'Looks good' : 'Approve') : 'Request changes'} — ${ask.stage.title}` : ''}
+        footer={<><Button onClick={() => setAsk(null)}>Cancel</Button>
+          <Button variant="primary" disabled={!!ask && !ask.positive && !feedback.trim()} onClick={sendAsk}>{ask?.positive ? (ask.review ? 'Looks good' : 'Approve') : 'Send & revise'}</Button></>}>
+        <div className="flex flex-col gap-3">
+          {ask?.positive ? (
+            <Field label="Anything to note? (optional)" hint="What worked, in a line or two.">
+              <Textarea value={feedback} onChange={(e) => setFeedback(e.target.value)} rows={3} autoFocus placeholder="e.g. The calm pacing and the warm colours." />
+            </Field>
+          ) : (
+            <Field label="What should change?" hint="EDIT2 revises this stage with your feedback straight away. Earlier feedback since the last approval is applied too.">
+              <Textarea value={feedback} onChange={(e) => setFeedback(e.target.value)} rows={4} autoFocus placeholder="e.g. Make the tone more energetic and cut it to 20 seconds." />
+            </Field>
+          )}
+          {view.client && (
+            <label className="flex items-start gap-2 cursor-pointer has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-60">
+              <input type="checkbox" checked={remember && !!feedback.trim()} disabled={!feedback.trim()} onChange={(e) => setRemember(e.target.checked)} className="mt-0.5 accent-[var(--color-accent)]" />
+              <span>Remember this for {view.client.name}
+                <span className="block text-[11px] text-faint">{feedback.trim() ? `Your note is saved to their ${ask?.positive ? 'liked' : 'rejected'} list and guides later films.` : 'Write a note first.'}</span>
+              </span>
+            </label>
+          )}
+        </div>
+      </Dialog>
+    </div>
+  );
+}
+
+/** How much of this department the person wants to approve. Locked stages (creative direction, final cut) are always theirs. */
+function ModeControl({ stage, busy, onChange }: { stage: ProductionStage; busy: boolean; onChange: (m: ApprovalMode) => void }) {
+  if (!stage.approval_mode) return null; // technical stage: EDIT2 just does it
+  const labelId = `mode-label-${stage.stage_key}`;
+  if (stage.mode_locked) {
+    return <p className="mt-4 border-t border-line pt-3 text-[12px] text-faint"><span className="font-medium uppercase tracking-wide text-[11px]">Approval</span> · <span className="text-fg">Always yours</span> — you decide this one in every preset.</p>;
+  }
+  const active = APPROVAL_MODES.find((m) => m.value === stage.approval_mode)!;
+  return (
+    <div className="mt-4 border-t border-line pt-3">
+      <div id={labelId} className="text-[11px] font-medium uppercase tracking-wide text-faint mb-1.5">Approval for {stage.title}</div>
+      <div role="radiogroup" aria-labelledby={labelId} className="inline-flex max-w-full rounded-[var(--radius-sm)] border border-line-strong divide-x divide-line-strong">
+        {APPROVAL_MODES.map((m) => (
+          <label key={m.value} className={cx(radioLabel, 'h-8 px-3 inline-flex items-center text-[12px] first:rounded-l-[var(--radius-sm)] last:rounded-r-[var(--radius-sm)]',
+            stage.approval_mode === m.value ? 'bg-accent/10 text-fg font-medium' : 'text-dim hover:text-fg hover:bg-hover', busy && 'opacity-60')}>
+            <input type="radio" name={`mode-${stage.stage_key}`} value={m.value} checked={stage.approval_mode === m.value} onChange={() => onChange(m.value)} className="sr-only" />
+            {m.label}
+          </label>
+        ))}
+      </div>
+      <p className="text-[12px] text-faint mt-1.5">{active.hint}</p>
     </div>
   );
 }
 
 // ----- Stage output previews (scenario-aware) -----
 
-function StageOutputs({ stage, busy, onRegenerate }:
+function StageOutputs(p: { stage: ProductionStage; busy: boolean; onRegenerate: (sceneIndex: number) => void }) {
+  const c = p.stage.outputs?.critique;
+  return <>{c && Array.isArray(c.critics) && <CritiqueBlock c={c} />}<StageOutputsBody {...p} /></>;
+}
+
+/** What the specialist critics found before the stage waited for approval, and whether it was revised for them. */
+function CritiqueBlock({ c }: { c: { critics: string[]; issues?: { critic: string; severity: string; note: string }[]; revised?: boolean; skipped?: string[] } }) {
+  const issues = [...(c.issues ?? [])].sort((a, b) => Number(b.severity === 'must') - Number(a.severity === 'must'));
+  const skipped = c.skipped ?? [];
+  const fixes = issues.filter((i) => i.severity === 'must').length;
+  return (
+    <div className="mt-3 border border-line rounded-[var(--radius-sm)] p-2.5 text-[13px] flex flex-col gap-1.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-faint text-[12px]">Checked by</span>
+        {c.critics.map((id) => <Badge key={id} tone={skipped.includes(id) ? 'warn' : 'neutral'}>{id.replace('-', ' ')}{skipped.includes(id) ? ' · skipped' : ''}</Badge>)}
+        {c.revised && <Badge tone="ok">{fixes} fix{fixes === 1 ? '' : 'es'} applied</Badge>}
+      </div>
+      {issues.length ? (
+        <ul className="flex flex-col gap-1">
+          {issues.map((it, i) => (
+            <li key={i} className="flex items-start gap-2">
+              <Badge tone={it.severity === 'must' ? 'warn' : 'neutral'}>{it.severity}</Badge>
+              <span className="text-dim flex-1 min-w-0 break-words">{it.note}</span>
+            </li>
+          ))}
+        </ul>
+      ) : skipped.length === c.critics.length
+        ? <p className="text-faint text-[12px]">Not reviewed: the critic could not run.</p>
+        : <p className="text-ok text-[12px]">No issues found.</p>}
+    </div>
+  );
+}
+
+function StageOutputsBody({ stage, busy, onRegenerate }:
   { stage: ProductionStage; busy: boolean; onRegenerate: (sceneIndex: number) => void }) {
   const o = stage.outputs ?? {};
   if (stage.stage_key === 'concept' && o.concept) {
+    const a = o.analysis, d = o.direction;
     return (
       <div className="mt-3 flex flex-col gap-2 text-[13px]">
+        {a?.message && <KV k="The one takeaway" v={a.message} />}
         <KV k="Concept" v={o.concept} />
-        {o.toneAndStyle && <KV k="Tone & style" v={o.toneAndStyle} />}
+        {a?.format && <div><Badge tone="info">{a.format}</Badge></div>}
+        {a?.audience && <KV k="Audience" v={a.audience} />}
+        {a?.emotion && <KV k="Emotion" v={a.emotion} />}
+        {o.narrative && <KV k="Story" v={o.narrative} />}
+        {d && <DirectionCard d={d} />}
+        {!d && o.toneAndStyle && <KV k="Tone & style" v={o.toneAndStyle} />}
         {o.musicDirection && <KV k="Music" v={o.musicDirection} />}
+        {a && (a.assumptions?.length || a.avoidClaims?.length) ? (
+          <details className="text-dim">
+            <summary className="cursor-pointer text-[12px] text-faint">Assumptions and claims it will not make</summary>
+            {a.assumptions?.length ? <ul className="list-disc pl-5 mt-1">{a.assumptions.map((x: string, i: number) => <li key={i}>{x}</li>)}</ul> : null}
+            {a.avoidClaims?.length ? <p className="mt-1"><span className="text-faint">Avoids: </span>{a.avoidClaims.join('; ')}</p> : null}
+          </details>
+        ) : null}
+        {Array.isArray(o.problems) && o.problems.length ? <p className="text-warn text-[12px]">Still open after one rewrite: {o.problems.join(' ')}</p> : null}
         {Array.isArray(o.scenes) && <SceneList scenes={o.scenes} />}
       </div>
     );
+  }
+  if (stage.stage_key === 'music' && o.spec) {
+    const s = o.spec;
+    return <p className="mt-3 text-[13px] text-dim">Synthesised score: {s.key} {s.mode}, {s.tempo} BPM, chords {s.progression.join(' – ')}, {s.instruments.join(', ')}.</p>;
   }
   if (stage.stage_key === 'script' && o.fullScript) {
     return <Panel title="Script" className="mt-3"><pre className="whitespace-pre-wrap text-[13px] text-fg">{o.fullScript}</pre></Panel>;
@@ -453,7 +741,7 @@ function StageOutputs({ stage, busy, onRegenerate }:
     return <div className="mt-3"><SceneList scenes={o.scenes} /></div>;
   }
   if (stage.stage_key === 'visuals') {
-    const items = (Array.isArray(o.items) ? o.items : []) as { sceneIndex: number; assetId: string; kind?: string; provider?: string; fallback?: boolean }[];
+    const items = (Array.isArray(o.items) ? o.items : []) as { sceneIndex: number; assetId: string; kind?: string; provider?: string; fallback?: boolean; review?: { score: number; notes: string } | null; attempts?: number }[];
     if (!items.length) return null;
     const canRegen = stage.status === 'AWAITING_APPROVAL' || stage.status === 'APPROVED';
     const rendered = Number(o.rendered ?? 0);
@@ -472,7 +760,8 @@ function StageOutputs({ stage, busy, onRegenerate }:
                 {it.fallback ? <Badge tone="warn">placeholder</Badge>
                   : it.kind === 'video' ? <Badge tone="info">AI · animated</Badge>
                   : <Badge tone="info">AI · {it.provider?.split(':')[0]}</Badge>}
-                <span className="flex-1 text-faint">scene {it.sceneIndex + 1}</span>
+                {it.review && <Badge tone={it.review.score >= 7 ? 'ok' : it.review.score >= 5 ? 'neutral' : 'warn'}><span title={it.review.notes}>{it.review.score}/10</span></Badge>}
+                <span className="flex-1 text-faint">shot {it.sceneIndex + 1}{(it.attempts ?? 1) > 1 ? ' · rewritten' : ''}</span>
                 {canRegen && <button disabled={busy} onClick={() => onRegenerate(it.sceneIndex)} className="text-dim hover:text-fg disabled:opacity-40 inline-flex items-center gap-1" title="Regenerate this scene"><RefreshCw size={12} /></button>}
               </figcaption>
             </figure>
@@ -482,16 +771,20 @@ function StageOutputs({ stage, busy, onRegenerate }:
     );
   }
   if (stage.stage_key === 'qc' && Array.isArray(o.issues)) {
-    if (!o.issues.length) return <p className="mt-3 text-ok text-[13px]">No issues found.</p>;
     return (
-      <ul className="mt-3 flex flex-col gap-1.5 text-[13px]">
-        {o.issues.slice(0, 20).map((it: { severity: string; message: string; hint?: string }, i: number) => (
-          <li key={i} className="flex items-start gap-2">
-            <Badge tone={it.severity === 'error' ? 'bad' : it.severity === 'warning' ? 'warn' : 'info'}>{it.severity}</Badge>
-            <span className="text-dim flex-1">{it.message}{it.hint && <span className="block text-faint text-[12px]">{it.hint}</span>}</span>
-          </li>
-        ))}
-      </ul>
+      <div className="mt-3 flex flex-col gap-3">
+        {(typeof o.score === 'number' || o.hardRejects?.length) ? <QcSummary o={o} /> : null}
+        {o.issues.length ? (
+          <ul className="flex flex-col gap-1.5 text-[13px]">
+            {o.issues.slice(0, 20).map((it: { severity: string; message: string; hint?: string }, i: number) => (
+              <li key={i} className="flex items-start gap-2">
+                <Badge tone={it.severity === 'error' ? 'bad' : it.severity === 'warning' ? 'warn' : 'info'}>{it.severity}</Badge>
+                <span className="text-dim flex-1">{it.message}{it.hint && <span className="block text-faint text-[12px]">{it.hint}</span>}</span>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="text-ok text-[13px]">No issues found.</p>}
+      </div>
     );
   }
   if (stage.stage_key === 'compose' && o.revision) {
@@ -505,13 +798,71 @@ function SceneList({ scenes }: { scenes: any[] }) {
     <ol className="flex flex-col gap-2 mt-1">
       {scenes.slice(0, 40).map((s, i) => (
         <li key={i} className="border border-line rounded-[var(--radius-sm)] p-2.5 text-[13px]">
-          <div className="flex items-center gap-2 text-faint text-[11px] mb-0.5"><span>Scene {(s.index ?? i) + 1}</span><span aria-hidden>·</span><span>{Math.round(s.durationSec ?? 0)}s</span>{s.sourceHint && <Badge tone="neutral">{s.sourceHint}</Badge>}</div>
+          <div className="flex flex-wrap items-center gap-2 text-faint text-[11px] mb-0.5">
+            <span>{s.shot ? 'Shot' : 'Scene'} {(s.index ?? i) + 1}</span><span aria-hidden>·</span><span>{Math.round(s.durationSec ?? 0)}s</span>
+            {s.purpose && <span>· {s.purpose}</span>}
+            {s.shot && <Badge tone="neutral">{s.shot.size} · {s.shot.camera}</Badge>}
+            {s.render && <Badge tone="neutral">{s.render === 'scene3d' ? '3D scene' : s.render === 'motion2d' ? 'motion graphics' : 'still'}</Badge>}
+            {s.transition && i > 0 && <span>{s.transition} in</span>}
+            {s.sourceHint && !s.shot && <Badge tone="neutral">{s.sourceHint}</Badge>}
+          </div>
           <div>{s.visual}</div>
+          {s.shot?.subjectMotion && <div className="text-faint text-[12px] mt-0.5">{s.shot.subjectMotion}</div>}
           {s.onScreenText && <div className="text-accent mt-1">“{s.onScreenText}”</div>}
           {s.narration && <div className="text-dim mt-1 italic">{s.narration}</div>}
         </li>
       ))}
     </ol>
+  );
+}
+
+/** The blueprint's art direction: palette swatches, the typeface set in itself, and the reasoning. */
+function DirectionCard({ d }: { d: { palette: string[]; typeface: string; lighting?: string; motionLanguage?: string; editingLanguage?: string; rationale?: string } }) {
+  return (
+    <div className="border border-line rounded-[var(--radius-sm)] p-2.5 flex flex-col gap-2">
+      <div className="flex items-center gap-3 flex-wrap">
+        <div className="flex" role="img" aria-label={`Palette ${d.palette.join(', ')}`}>
+          {d.palette.map((c) => <span key={c} title={c} className="w-6 h-6 first:rounded-l-[4px] last:rounded-r-[4px] border border-line" style={{ background: c }} />)}
+        </div>
+        <span className="text-fg text-[15px]" style={{ fontFamily: d.typeface }}>{d.typeface}</span>
+      </div>
+      {d.rationale && <p className="text-dim">{d.rationale}</p>}
+      <details className="text-dim">
+        <summary className="cursor-pointer text-[12px] text-faint">Lighting, motion and editing language</summary>
+        {d.lighting && <p className="mt-1"><span className="text-faint">Light: </span>{d.lighting}</p>}
+        {d.motionLanguage && <p className="mt-1"><span className="text-faint">Motion: </span>{d.motionLanguage}</p>}
+        {d.editingLanguage && <p className="mt-1"><span className="text-faint">Edit: </span>{d.editingLanguage}</p>}
+      </details>
+    </div>
+  );
+}
+
+const QC_DIMS: [string, string][] = [['creative', 'Creative'], ['narrative', 'Story'], ['visual', 'Visuals'], ['cinematography', 'Camera'], ['motion', 'Motion'], ['editing', 'Editing'], ['audio', 'Audio'], ['technical', 'Technical']];
+
+/** Render-level QC: overall score, the eight dimensions, hard rejects and shots QC re-made. */
+function QcSummary({ o }: { o: any }) {
+  const rejects: string[] = o.hardRejects ?? [];
+  return (
+    <div className="border border-line rounded-[var(--radius-sm)] p-2.5 flex flex-col gap-2 text-[13px]">
+      <div className="flex items-baseline gap-2">
+        <span className={cx('text-[22px] font-semibold tabular-nums', rejects.length ? 'text-bad' : 'text-fg')}>{typeof o.score === 'number' ? o.score : '–'}</span>
+        <span className="text-faint">/ 100 · judged on the rendered film</span>
+        {rejects.length ? <Badge tone="bad">rejected for delivery</Badge> : <Badge tone="ok">deliverable</Badge>}
+      </div>
+      {o.dimensions && (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-3 gap-y-1">
+          {QC_DIMS.filter(([k]) => typeof o.dimensions[k] === 'number').map(([k, label]) => (
+            <div key={k} className="flex flex-col">
+              <span className="text-[11px] text-faint">{label} {o.dimensions[k]}/10</span>
+              <span className="h-1.5 rounded bg-line overflow-hidden"><span className="block h-full bg-accent" style={{ width: `${o.dimensions[k] * 10}%` }} /></span>
+            </div>
+          ))}
+        </div>
+      )}
+      {o.review?.summary && <p className="text-dim">{o.review.summary}</p>}
+      {rejects.length ? <ul className="list-disc pl-5 text-bad">{rejects.map((r, i) => <li key={i}>{r}</li>)}</ul> : null}
+      {o.remade?.length ? <p className="text-dim text-[12px]">QC re-made shot{o.remade.length === 1 ? '' : 's'} {o.remade.map((r: any) => `${r.shot} (was ${r.before}/10)`).join(', ')} and inspected the new render.</p> : null}
+    </div>
   );
 }
 

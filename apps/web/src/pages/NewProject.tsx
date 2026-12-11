@@ -21,6 +21,11 @@ export function SettingsForm({ value, onChange }: { value: ProjectSettings; onCh
           {['clean', 'energetic', 'cinematic', 'minimal', 'documentary'].map((c) => <option key={c}>{c}</option>)}
         </Select>
       </Field>
+      <Field label="Colour grade" hint="Auto follows the editing style.">
+        <Select value={value.grade} onChange={(e) => set('grade', e.target.value as ProjectSettings['grade'])}>
+          {['auto', 'none', 'warm', 'cool', 'punchy', 'filmic', 'mono'].map((g) => <option key={g}>{g}</option>)}
+        </Select>
+      </Field>
       <Field label="Aspect ratio">
         <Select value={value.aspect} onChange={(e) => set('aspect', e.target.value as ProjectSettings['aspect'])}>
           <option value="16:9">16:9 landscape</option><option value="9:16">9:16 vertical</option><option value="1:1">1:1 square</option><option value="4:5">4:5 portrait</option>

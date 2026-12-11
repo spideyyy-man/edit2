@@ -9,7 +9,7 @@ import { piperTtsProvider, selectTtsProvider } from '../src/providers/media';
 
 // Phase (keyless): local Piper TTS. Skipped unless a Piper binary + voice are present (auto-detected
 // under .piper), so CI without them stays green; runs for real where they are installed.
-const cfg = loadConfig({ openaiApiKey: '' });
+const cfg = loadConfig({ openaiApiKey: '', kokoroPython: '' }); // Kokoro, when installed, is chosen before Piper
 const havePiper = !!cfg.piperPath && !!cfg.piperVoice;
 
 describe.skipIf(!havePiper)('local Piper TTS (keyless)', () => {

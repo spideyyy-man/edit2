@@ -206,16 +206,22 @@ export type StageState =
   | 'NOT_STARTED' | 'PROCESSING' | 'AWAITING_APPROVAL' | 'APPROVED' | 'REJECTED' | 'REVISION_REQUESTED' | 'FAILED' | 'SKIPPED';
 
 export interface ProductionSummary {
-  id: string; title: string; scenario: string; status: 'active' | 'completed' | 'failed' | 'cancelled';
+  id: string; title: string; scenario: string; status: 'active' | 'paused' | 'completed' | 'failed' | 'cancelled';
   current_stage: string | null; project_id: string; created_at: string; updated_at: string;
   approved_stages: number; active_stages: number;
+  client_id: string | null;
+  client: { id: string; name: string } | null;
 }
 
 export interface ProductionStage {
   id: string; stage_key: string; seq: number; title: string; kind: 'technical' | 'creative';
   status: StageState; requires_approval: boolean; depends_on: string[];
   outputs: any | null; reasoning: string; feedback: string | null; error: string | null; version: number; stale: boolean;
+  approval_mode: ApprovalMode | null; needs_review: boolean; mode_locked: boolean;
 }
+
+export type ApprovalMode = 'decide' | 'review' | 'trust';
+export type ApprovalPreset = 'approval' | 'balanced' | 'autonomous';
 
 export interface MediaCapability {
   kind: 'stt' | 'tts' | 'image' | 'video' | 'music' | 'sfx' | 'stock';
@@ -231,12 +237,51 @@ export interface ProductionApproval { stage_key: string; decision: string; feedb
 
 export interface ProductionView {
   production: {
-    id: string; title: string; scenario: string; status: 'active' | 'completed' | 'failed' | 'cancelled';
+    id: string; title: string; scenario: string; status: 'active' | 'paused' | 'completed' | 'failed' | 'cancelled';
+    /** While paused (Claude usage limit): why, and when it resumes by itself. */
+    pause_reason: string | null; resume_at: string | null;
     config: any; inputs: any; current_stage: string | null; project_id: string; created_at: string; updated_at: string;
+    approval_preset: ApprovalPreset;
   };
+  /** The client whose brand shapes this film, if any. */
+  client: { id: string; name: string } | null;
+  /** The workspace of the production's project: only its clients can be attached. */
+  workspaceId: string | null;
   stages: ProductionStage[];
+  reviewCount: number;
   events: ProductionEvent[];
   producedAssets: ProducedAsset[];
   approvals: ProductionApproval[];
   capabilities: MediaCapability[];
+}
+
+// ---------- Clients ----------
+
+export interface Client {
+  id: string; workspace_id: string; name: string; tone: string; colors: string[]; fonts: string[]; references: string; notes: string;
+  /** Feedback memory: what this client liked, and what they asked to change (newest 20 each). */
+  liked: string[]; disliked: string[];
+  has_logo: boolean; archived_at: string | null; created_at: string; updated_at: string; role: 'owner' | 'editor' | 'viewer';
+}
+export type ClientFields = Pick<Client, 'name' | 'tone' | 'colors' | 'fonts' | 'references' | 'notes' | 'liked' | 'disliked'>;
+
+/** A saved production setup. scenario null = auto-detect; settings are the project settings it starts with. */
+export interface ProductionTemplate {
+  id: string; workspace_id: string; name: string; scenario: string | null; approval_preset: ApprovalPreset;
+  client_id: string | null; client: { id: string; name: string } | null; settings: import('@cutroom/shared').ProjectSettings;
+  created_at: string; updated_at: string; role: 'owner' | 'editor' | 'viewer';
+}
+
+/** `v` (the client's updated_at) busts the browser's one-minute cache after a new upload. */
+export const clientLogoUrl = (c: Pick<Client, 'id' | 'updated_at'>) => `/api/clients/${c.id}/logo?v=${encodeURIComponent(c.updated_at)}`;
+
+export const removeClientLogo = (id: string) => api.del<Client>(`/api/clients/${id}/logo`);
+
+export async function uploadClientLogo(id: string, file: File): Promise<Client> {
+  const form = new FormData();
+  form.append('file', file);
+  const res = await fetch(`/api/clients/${id}/logo`, { method: 'POST', credentials: 'same-origin', headers: { 'x-requested-with': 'cutroom' }, body: form });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new ApiError(res.status, data?.error ?? 'Upload failed', data?.code ?? 'error');
+  return data as Client;
 }

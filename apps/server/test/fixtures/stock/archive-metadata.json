@@ -1,0 +1,49 @@
+{
+ "server": "dn600309.us.archive.org",
+ "dir": "/0/items/ocean-wave",
+ "metadata": {
+  "identifier": "ocean-wave",
+  "title": "Ocean Wave",
+  "creator": "Amy Lohrman",
+  "licenseurl": "http://creativecommons.org/publicdomain/zero/1.0/"
+ },
+ "files": [
+  {
+   "name": "Ocean Wave 1.mp4",
+   "source": "original",
+   "mtime": "1638900249",
+   "size": "85026676",
+   "md5": "dbaf99bc600bdd0c0b4f7cb9b6087b1d",
+   "crc32": "c3028588",
+   "sha1": "be0de8b81d965a9accbddb526b4cdfead68da6ab",
+   "format": "MPEG4",
+   "length": "97.28",
+   "width": "960",
+   "height": "1706"
+  },
+  {
+   "name": "Ocean Wave 2.mp4",
+   "source": "original",
+   "mtime": "1638900417",
+   "size": "82492319",
+   "md5": "1d6859db6f9efc7a10daaae736532f66",
+   "crc32": "92aa7bc7",
+   "sha1": "6489b992fa60b5f98247842c91474026349a6526",
+   "format": "MPEG4",
+   "length": "97.28",
+   "width": "960",
+   "height": "540"
+  },
+  {
+   "name": "__ia_thumb.jpg",
+   "source": "original",
+   "mtime": "1638900399",
+   "size": "8902",
+   "md5": "8c0950c108d9a7d24790072af3f2e5ee",
+   "crc32": "80d65cfd",
+   "sha1": "f4c50e25d611e64b1ad5d6bd282d1ddbfb991f31",
+   "format": "Item Tile",
+   "rotation": "0"
+  }
+ ]
+}

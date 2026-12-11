@@ -1,0 +1,80 @@
+{
+ "collection": {
+  "version": "1.1",
+  "href": "http://images-api.nasa.gov/search?q=ocean%20waves&media_type=video&page_size=2",
+  "items": [
+   {
+    "href": "https://images-assets.nasa.gov/video/GSFC_20161212_Tidal_m12450_Magnetic/collection.json",
+    "data": [
+     {
+      "album": [
+       "Magnetic Fields"
+      ],
+      "center": "GSFC",
+      "date_created": "2016-12-12T00:00:00Z",
+      "description": "Earth’s magnetic field is built up from many contributing sources ranging from the planet’s core to the magnetosphere in space. Untangling and identifying the different sources allows geomagnetic scientists to gather information about the individual processes that combine to create the full field.   One contributor is the ocean, although it is a small contributor. From that isolated contribution, scientists at NASA Goddard Space Flight Center have developed a way to determine the heat content of the ocean. But how do the tides affect Earth’s magnetic field?   Seawater is an electrical conductor, and therefore interacts with the magnetic field. As the tides cycle around the ocean basins, the ocean water essentially tries to pull the geomagnetic field lines along.   Because the salty water is a good, but not great, conductor, the interaction is relatively weak. The strongest component is from the regular lunar tide that happens about twice per day (actually 12.42 hours). Other contributions come from ocean swell, eddies, and even tsunamis.  The strength of the interaction depends on the temperature of the ocean water, and scientists are now able to determine how much heat is being stored in the entire ocean, from wave top to sea floor.",
+      "description_508": "Seawater is an electrical conductor, and therefore interacts with the magnetic field. As the tides cycle around the ocean basins, the ocean water essentially tries to pull the geomagnetic field lines along. Because the salty water is a good, but not great, conductor, the interaction is relatively weak. Scientists at NASA Goddard Space Flight Center are developing improved methods to isolate the signal from ocean tides and use that information to determine the heat content of the ocean.",
+      "keywords": [
+       "Geology",
+       "Geophysics",
+       "Magnetic Fields",
+       "Physical Oceanography",
+       "Ocean Heat Budget",
+       "Tides",
+       "Heat Flux",
+       "Tidal Components",
+       "Magnetic Field",
+       "Earth"
+      ],
+      "location": "Goddard Space Flight Center",
+      "media_type": "video",
+      "nasa_id": "GSFC_20161212_Tidal_m12450_Magnetic",
+      "secondary_creator": "Matthew R. Radcliff, Brian Monroe, Kate Ramsayer, Robert H. Tyler, Terence J. Sabaka, Michael Lentz, Mike Velle",
+      "title": "Ocean Tides and Magnetic Fields"
+     }
+    ],
+    "links": [
+     {
+      "href": "https://images-assets.nasa.gov/video/GSFC_20161212_Tidal_m12450_Magnetic/GSFC_20161212_Tidal_m12450_Magnetic~large.jpg",
+      "rel": "alternate",
+      "render": "image",
+      "width": 800,
+      "size": 49000,
+      "height": 450
+     },
+     {
+      "href": "https://images-assets.nasa.gov/video/GSFC_20161212_Tidal_m12450_Magnetic/GSFC_20161212_Tidal_m12450_Magnetic~medium.jpg",
+      "rel": "alternate",
+      "render": "image",
+      "width": 400,
+      "size": 19000,
+      "height": 225
+     },
+     {
+      "href": "https://images-assets.nasa.gov/video/GSFC_20161212_Tidal_m12450_Magnetic/GSFC_20161212_Tidal_m12450_Magnetic~small.jpg",
+      "rel": "alternate",
+      "render": "image",
+      "width": 200,
+      "size": 6400,
+      "height": 112
+     },
+     {
+      "href": "https://images-assets.nasa.gov/video/GSFC_20161212_Tidal_m12450_Magnetic/GSFC_20161212_Tidal_m12450_Magnetic~thumb.jpg",
+      "rel": "preview",
+      "render": "image",
+      "width": 300,
+      "size": 10000,
+      "height": 168
+     },
+     {
+      "href": "https://images-assets.nasa.gov/video/GSFC_20161212_Tidal_m12450_Magnetic/GSFC_20161212_Tidal_m12450_Magnetic.vtt",
+      "rel": "captions"
+     }
+    ]
+   }
+  ],
+  "metadata": {
+   "total_hits": 7
+  }
+ }
+}

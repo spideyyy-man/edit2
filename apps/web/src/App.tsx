@@ -10,6 +10,7 @@ import { NewProject } from './pages/NewProject';
 import { Workspace } from './pages/Workspace';
 import { InvitePage, TeamPage } from './pages/Team';
 import { SettingsPage } from './pages/Settings';
+import { ClientPage, ClientsPage } from './pages/Clients';
 import { NewProduction, ProductionsDashboard, ProductionWorkspace } from './pages/Production';
 
 export interface Me { id: string; email: string; brand: string; isAdmin: boolean }
@@ -73,6 +74,8 @@ export function App() {
             <Route path="/ai" element={<ProductionsDashboard />} />
             <Route path="/ai/new" element={<NewProduction />} />
             <Route path="/ai/:pid" element={<ProductionWorkspace />} />
+            <Route path="/clients" element={<ClientsPage />} />
+            <Route path="/clients/:id" element={<ClientPage />} />
             <Route path="/team" element={<TeamPage />} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="/invite/:token" element={<InvitePage />} />

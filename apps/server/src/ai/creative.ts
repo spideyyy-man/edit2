@@ -1,7 +1,10 @@
 import type { ClaudeController } from '../claude/controller';
 import type { ProjectSettings } from '@cutroom/shared';
 import type { Scenario } from './intake';
+import { craftFor } from './craft';
 import type { ArtDirection, IdeaAnalysis, ShotSpec } from './blueprint';
+import type { FilmMode } from './design';
+import { SHOT_KIT_NAMES, type ShotKit } from './skills';
 
 /**
  * Creative direction via the LOCAL Claude Code CLI. Given a brief/idea (and, when available, a
@@ -35,9 +38,13 @@ export interface StoryboardScene {
   /** Idea-only blueprint: which text this shot carries (captions, a headline, the call to action, none). */
   textRole?: 'none' | 'caption' | 'headline' | 'cta';
   /** Idea-only blueprint: how the shot is made (3D scene, 2D motion graphics, still with a camera move). */
-  render?: 'scene3d' | 'motion2d' | 'still';
+  render?: 'scene3d' | 'motion2d' | 'still' | 'stock';
+  /** Idea-only blueprint, scene3d/motion2d only: the skill kit the studio worker gets for this shot. */
+  kit?: ShotKit;
   /** Idea-only blueprint: cinematography for the shot. */
   shot?: ShotSpec;
+  /** Idea-only blueprint: how hard the score drives under this shot (0..1). */
+  energy?: number;
 }
 
 export interface CreativeConcept {
@@ -47,10 +54,14 @@ export interface CreativeConcept {
   scenes: StoryboardScene[];
   musicDirection: string;
   needsVoiceover: boolean;
+  /** Idea-only blueprint: explainer teaches, promo sells; later stages keep only that mode's director pack. */
+  mode?: FilmMode;
   /** Idea-only blueprint: what the idea is and what it must achieve. */
   analysis?: IdeaAnalysis;
   /** Idea-only blueprint: palette, type, lighting, motion and editing language. */
   direction?: ArtDirection;
+  /** Idea-only blueprint: parameters for the synthesised score (sanitised by media/scoreSynth). */
+  score?: unknown;
 }
 
 export interface CreativeResult {
@@ -71,6 +82,7 @@ export interface BrandContext {
   liked?: string[];
   disliked?: string[];
   notes?: string;
+  references?: string;
 }
 
 export interface CreativeInput {
@@ -103,14 +115,25 @@ export function briefBlock(s: ProjectSettings, brand?: BrandContext | null): str
     line('Must include', s.mustInclude),
     line('Avoid', s.avoid),
     line('References', s.reference),
-    brand ? '\nBrand / client:' : null,
-    brand ? line('Brand', brand.name) : null,
-    brand ? line('Brand tone', brand.tone) : null,
-    brand ? list('Brand colours', brand.colors) : null,
-    brand ? list('Brand fonts', brand.fonts) : null,
-    brand ? list('This client liked before', brand.liked) : null,
-    brand ? list('This client rejected before', brand.disliked) : null,
-    brand ? line('Brand notes', brand.notes) : null,
+    brand ? brandBlock(brand) : null,
+  ].filter(Boolean).join('\n');
+}
+
+/** The client's brand as prompt text (empty without one). briefBlock includes it; a reviewer that does not read the brief uses it directly. */
+export function brandBlock(brand?: BrandContext | null): string {
+  if (!brand) return '';
+  const line = (label: string, v?: string | null) => (v && v.trim() ? `${label}: ${v.trim()}` : null);
+  const list = (label: string, v?: string[]) => (v?.length ? `${label}: ${v.join('; ')}` : null);
+  return [
+    '\nBrand / client:',
+    line('Brand', brand.name),
+    line('Brand tone', brand.tone),
+    list('Brand colours', brand.colors),
+    list('Brand fonts', brand.fonts),
+    line('Brand references', brand.references),
+    list('This client liked before', brand.liked),
+    list('This client rejected before', brand.disliked),
+    line('Brand notes', brand.notes),
   ].filter(Boolean).join('\n');
 }
 
@@ -143,6 +166,8 @@ export async function proposeConcept(ctl: ClaudeController | null, input: Creati
     input.assetSummaries?.length ? `\nAvailable media:\n- ${input.assetSummaries.join('\n- ')}` : '\nNo media uploaded; visuals must be sourced or generated.',
     input.transcriptExcerpt ? `\nTranscript excerpt:\n"""${input.transcriptExcerpt.slice(0, 4000)}"""` : '',
     feedbackBlock(input.feedback),
+    '',
+    craftFor('concept', input.scenario),
     '',
     'Produce a storyboard whose scene durations roughly sum to the target duration. For each scene set',
     'sourceHint to one of: footage, broll, generated-image, motion-graphic, stock — based on what is realistic',
@@ -199,7 +224,8 @@ export function sanitizeScenes(raw: unknown[]): StoryboardScene[] {
     transition: (['cut', 'fade', 'dissolve', 'slide'] as const).includes(sc?.transition as never) ? sc.transition : undefined,
     // Blueprint fields pass through a revision untouched (re-validated by the idea-only stages).
     ...(sc?.textRole ? { textRole: sc.textRole } : {}),
-    ...(sc?.render ? { render: sc.render } : {}),
+    ...(sc?.render ? { render: sc.render } : {}),    ...(typeof sc?.energy === 'number' ? { energy: sc.energy } : {}),
+    ...(SHOT_KIT_NAMES.includes(sc?.kit as ShotKit) ? { kit: sc.kit } : {}), // validated: it names skill folders to copy
     ...(sc?.shot && typeof sc.shot === 'object' ? { shot: sc.shot } : {}),
   }));
 }
@@ -208,11 +234,13 @@ export interface ReviseInput {
   settings: ProjectSettings;
   brand?: BrandContext | null;
   /** The approved concept the scenes belong to (kept fixed). */
-  concept: { concept?: string; narrative?: string; toneAndStyle?: string };
+  concept: { concept?: string; narrative?: string; toneAndStyle?: string; mode?: FilmMode };
   scenes: StoryboardScene[];
   feedback: string[];
   /** script: change the spoken lines; storyboard: change visuals, order, timing, on-screen text. */
   focus: 'script' | 'storyboard';
+  /** The creation type, for its craft rules. */
+  scenario?: Scenario;
 }
 
 /**
@@ -237,6 +265,8 @@ export async function reviseScenes(ctl: ClaudeController | null, input: ReviseIn
     '',
     `Current scenes (JSON):\n${JSON.stringify(input.scenes).slice(0, 12_000)}`,
     feedbackBlock(input.feedback),
+    '',
+    craftFor('storyboard', input.scenario ?? 'idea_only', input.concept.mode),
     '',
     `Reply with ONLY a JSON object, no markdown fences: { "scenes": [ ${SCENE_SHAPE} ] }`,
   ].join('\n');

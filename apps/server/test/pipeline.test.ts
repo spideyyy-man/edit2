@@ -39,7 +39,7 @@ async function session(email: string) {
 
 beforeAll(async () => {
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cutroom-test-'));
-  A = await buildApp(loadConfig({ env: 'test', databaseUrl: '', dataDir, storageDir: path.join(dataDir, 'storage'), tmpDir: path.join(dataDir, 'tmp'), openaiApiKey: '', anthropicApiKey: '', whisperPython: '' }), { startWorker: true });
+  A = await buildApp(loadConfig({ env: 'test', databaseUrl: '', dataDir, storageDir: path.join(dataDir, 'storage'), tmpDir: path.join(dataDir, 'tmp'), openaiApiKey: '', anthropicApiKey: '', whisperPython: '', kokoroPython: '' }), { startWorker: true });
   await A.worker!.stop(); // tests drive the worker explicitly via drain()
   (A.worker as unknown as { stopped: boolean }).stopped = false;
 });

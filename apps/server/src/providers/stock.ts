@@ -14,7 +14,32 @@ import type { Config } from '../config';
  * and the stored asset records its provider, source URL, author and licence.
  */
 
-export type StockKind = 'image' | 'video' | 'music';
+export type StockKind = 'image' | 'video' | 'music' | 'sfx';
+
+/**
+ * True for licences that allow commercial reuse and editing without share-alike: CC0, public domain,
+ * CC BY, NASA media, Pexels and Pixabay. Anything NC, ND or SA, or unknown, is refused.
+ */
+export function isAllowedLicence(licence: string): boolean {
+  const l = licence.toLowerCase().trim();
+  if (/(^|[^a-z])(nc|nd|sa)([^a-z]|$)/.test(l)) return false;
+  return /cc0|publicdomain|public domain|^pdm$|^by$|\bcc[ -]by\b|licenses\/by\/|\bnasa\b|pexels|pixabay/.test(l);
+}
+
+/** Keyless APIs ask clients to identify themselves; generic on purpose (no personal details). */
+const UA = 'EDIT2/0.1 (local video editor)';
+
+async function getJson(url: string, signal: AbortSignal, what: string): Promise<any> {
+  const res = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]) });
+  if (!res.ok) throw new Error(`${what} HTTP ${res.status}`);
+  return res.json();
+}
+
+const https = (u: string) => u.replace(/^http:\/\//i, 'https://');
+const hostIn = (url: string, hosts: string[]) => {
+  try { const h = new URL(url).hostname.toLowerCase(); return hosts.some((x) => h === x || h.endsWith(`.${x}`)); } catch { return false; }
+};
+const stripHtml = (s: unknown) => String(s ?? '').replace(/<[^>]*>/g, '').trim();
 
 export interface StockCandidate {
   provider: string;
@@ -106,11 +131,138 @@ function jamendoProvider(cfg: Config): StockProvider {
   };
 }
 
-/** The configured stock providers (those with credentials). */
+// Docs: https://api.openverse.org/v1/schema/ (GET /v1/images/, /v1/audio/; duration is in ms).
+function openverseProvider(): StockProvider {
+  // Openverse indexes files hosted at their sources; only these sources are downloadable here.
+  const hosts = ['openverse.org', 'staticflickr.com', 'flickr.com', 'wikimedia.org', 'freesound.org'];
+  return {
+    name: 'openverse',
+    kinds: ['image', 'sfx'],
+    hosts,
+    async search(query, kind, signal, limit) {
+      const path = kind === 'sfx' ? 'audio' : 'images';
+      const per = Math.min(Math.max(limit * 2, 1), 20); // 20 is the anonymous page-size cap
+      const j = await getJson(`https://api.openverse.org/v1/${path}/?q=${encodeURIComponent(query.slice(0, 200))}&license=cc0,pdm,by&page_size=${per}`, signal, 'Openverse');
+      return (j.results ?? []).map((r: any) => ({
+        provider: 'openverse', kind: kind === 'sfx' ? 'sfx' as const : 'image' as const,
+        thumbUrl: r.thumbnail ?? '', previewUrl: r.url ?? null, downloadUrl: r.url,
+        width: r.width, height: r.height, durationSec: r.duration ? r.duration / 1000 : undefined,
+        title: r.title || undefined, author: r.creator || undefined, authorUrl: r.creator_url || undefined,
+        sourceUrl: r.foreign_landing_url ?? '', license: String(r.license ?? ''),
+      }))
+        // sound effects are short; a long recording is ambience or music
+        .filter((c: StockCandidate) => c.downloadUrl && hostIn(c.downloadUrl, hosts) && isAllowedLicence(c.license) && (c.kind !== 'sfx' || (c.durationSec ?? 99) <= 20))
+        .map((c: StockCandidate) => ({ ...c, license: `${c.license === 'by' ? 'CC BY' : c.license.toUpperCase()} (via Openverse)` }))
+        .slice(0, limit);
+    },
+  };
+}
+
+// Docs: https://www.mediawiki.org/wiki/API:Imageinfo and https://www.mediawiki.org/wiki/API:Search
+function wikimediaProvider(): StockProvider {
+  return {
+    name: 'wikimedia',
+    kinds: ['image', 'video'],
+    hosts: ['wikimedia.org'],
+    async search(query, kind, signal, limit) {
+      const q = `${query} filetype:${kind === 'video' ? 'video' : 'bitmap'}`;
+      const j = await getJson(`https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search&gsrsearch=${encodeURIComponent(q)}`
+        + `&gsrnamespace=6&gsrlimit=${Math.min(limit * 3, 30)}&prop=imageinfo&iiprop=url|size|mime|extmetadata&iiurlwidth=640`
+        + '&iiextmetadatafilter=LicenseShortName|Artist|LicenseUrl', signal, 'Wikimedia');
+      const want = kind === 'video' ? /^video\// : /^image\/(jpeg|png|webp)$/;
+      return Object.values<any>(j.query?.pages ?? {}).map((p) => {
+        const i = p.imageinfo?.[0] ?? {};
+        return {
+          provider: 'wikimedia', kind, mime: String(i.mime ?? ''),
+          thumbUrl: i.thumburl ?? '', previewUrl: i.thumburl ?? null, downloadUrl: i.url,
+          width: i.width, height: i.height, title: String(p.title ?? '').replace(/^File:/, '') || undefined,
+          author: stripHtml(i.extmetadata?.Artist?.value) || undefined,
+          sourceUrl: i.descriptionurl ?? '', license: String(i.extmetadata?.LicenseShortName?.value ?? ''),
+        };
+      }).filter((c) => c.downloadUrl && want.test(c.mime) && isAllowedLicence(c.license))
+        .map(({ mime: _m, ...c }) => c)
+        .slice(0, limit);
+    },
+  };
+}
+
+// Docs: https://images.nasa.gov/docs/images.nasa.gov_api_docs.pdf (shape confirmed against the live API 2026-12-06).
+function nasaProvider(): StockProvider {
+  const LICENSE = 'NASA media (no copyright; not for endorsement — nasa.gov/nasa-brand-center/images-and-media)';
+  return {
+    name: 'nasa',
+    kinds: ['image', 'video'],
+    hosts: ['nasa.gov'],
+    async search(query, kind, signal, limit) {
+      const j = await getJson(`https://images-api.nasa.gov/search?q=${encodeURIComponent(query)}&media_type=${kind === 'video' ? 'video' : 'image'}&page_size=${Math.min(limit * 2, 20)}`, signal, 'NASA');
+      // Third-party works in the library carry a copyright note in their description; skip them.
+      const items = (j.collection?.items ?? []).filter((it: any) => !/copyright|©/i.test(`${it.data?.[0]?.description ?? ''} ${it.data?.[0]?.description_508 ?? ''}`)).slice(0, limit);
+      const out: StockCandidate[] = [];
+      for (const it of items) {
+        const d = it.data?.[0] ?? {};
+        const preview = (it.links ?? []).find((l: any) => l.rel === 'preview')?.href;
+        let file: string | undefined;
+        if (kind === 'video') {
+          const files: string[] = await getJson(https(String(it.href)), signal, 'NASA assets').catch(() => []);
+          file = ['~medium.mp4', '~mobile.mp4', '~orig.mp4'].map((s) => files.find((f) => f.endsWith(s))).find(Boolean);
+        } else {
+          const alts = (it.links ?? []).filter((l: any) => l.render === 'image');
+          file = (alts.find((l: any) => /~large\.jpg$/.test(l.href)) ?? alts.find((l: any) => /~orig\.jpg$/.test(l.href)) ?? alts[0])?.href;
+        }
+        if (!file || !d.nasa_id) continue;
+        out.push({
+          provider: 'nasa', kind, thumbUrl: preview ? https(preview) : '', previewUrl: kind === 'video' ? https(file) : (preview ? https(preview) : null), downloadUrl: https(file),
+          title: d.title || undefined, author: d.photographer || d.secondary_creator || (d.center ? `NASA ${d.center}` : 'NASA'),
+          sourceUrl: `https://images.nasa.gov/details/${encodeURIComponent(d.nasa_id)}`, license: LICENSE,
+        });
+      }
+      return out;
+    },
+  };
+}
+
+// Docs: https://archive.org/advancedsearch.php and https://archive.org/developers/md-read.html (Metadata API).
+function archiveProvider(): StockProvider {
+  const MAX_FILE = 150 * 1024 * 1024;
+  return {
+    name: 'archive',
+    kinds: ['video'],
+    hosts: ['archive.org'],
+    async search(query, _kind, signal, limit) {
+      // The search backend rejects licence wildcards in q, so licences are filtered here.
+      const q = encodeURIComponent(`(${query}) AND mediatype:movies`);
+      const j = await getJson(`https://archive.org/advancedsearch.php?q=${q}&fl[]=identifier&fl[]=title&fl[]=creator&fl[]=licenseurl&rows=${Math.min(limit * 5, 50)}&output=json`, signal, 'Internet Archive');
+      const docs = (j.response?.docs ?? []).filter((d: any) => d.identifier && isAllowedLicence(String(d.licenseurl ?? ''))).slice(0, limit);
+      const out: StockCandidate[] = [];
+      for (const d of docs) {
+        const id = String(d.identifier);
+        const m = await getJson(`https://archive.org/metadata/${encodeURIComponent(id)}`, signal, 'Internet Archive metadata').catch(() => null);
+        const f = (m?.files ?? []).filter((x: any) => /\.mp4$/i.test(String(x.name)) && Number(x.size) > 0 && Number(x.size) <= MAX_FILE)
+          .sort((a: any, b: any) => Number(b.size) - Number(a.size))[0];
+        if (!f) continue;
+        out.push({
+          provider: 'archive', kind: 'video', thumbUrl: `https://archive.org/services/img/${encodeURIComponent(id)}`, previewUrl: null,
+          downloadUrl: `https://archive.org/download/${encodeURIComponent(id)}/${String(f.name).split('/').map(encodeURIComponent).join('/')}`,
+          width: Number(f.width) || undefined, height: Number(f.height) || undefined, durationSec: Number(f.length) || undefined,
+          title: d.title || undefined, author: [d.creator].flat().filter(Boolean).join(', ') || undefined,
+          sourceUrl: `https://archive.org/details/${encodeURIComponent(id)}`, license: String(d.licenseurl),
+        });
+      }
+      return out;
+    },
+  };
+}
+
+/**
+ * The stock providers in use: keyed ones with their credentials, and the keyless ones (Openverse,
+ * Wikimedia Commons, NASA, Internet Archive) only when the person allows remote media, because a
+ * search sends words from the brief to those services.
+ */
 export function stockProviders(cfg: Config): StockProvider[] {
   const out: StockProvider[] = [];
   if (cfg.pexelsApiKey) out.push(pexelsProvider(cfg));
   if (cfg.jamendoClientId) out.push(jamendoProvider(cfg));
+  if (cfg.mediaRemoteEnabled) out.push(openverseProvider(), wikimediaProvider(), nasaProvider(), archiveProvider());
   return out;
 }
 
@@ -217,5 +369,6 @@ export function stockCapabilities(cfg: Config): StockCapability[] {
       reason: ps.length ? `Search & retrieval via ${ps.join(', ')} (remote; downloads are licence-tracked).` : `No provider configured — set ${envHint}, or upload your own.`,
     };
   };
-  return [describe('image', 'PEXELS_API_KEY'), describe('video', 'PEXELS_API_KEY'), describe('music', 'JAMENDO_CLIENT_ID')];
+  return [describe('image', 'PEXELS_API_KEY or MEDIA_REMOTE_ENABLED=true'), describe('video', 'PEXELS_API_KEY or MEDIA_REMOTE_ENABLED=true'),
+    describe('music', 'JAMENDO_CLIENT_ID'), describe('sfx', 'MEDIA_REMOTE_ENABLED=true')];
 }

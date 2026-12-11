@@ -6,6 +6,7 @@ import { ffmpeg, run, SAFE_INPUT } from '../media/ffmpeg';
 import type { Providers } from '../providers';
 import { stockCapabilities } from './stock';
 import { resolveVisualEngine, sceneRenderStatus } from './sceneRender';
+import { hyperframesCli } from '../claude/studio';
 
 /**
  * AI Production media provider layer.
@@ -274,9 +275,45 @@ export function piperTtsProvider(cfg: Config): TtsProvider {
   };
 }
 
+/**
+ * Local, keyless TTS via Kokoro-82M through `hyperframes tts` (the CLI's local engine; it never routes to
+ * a hosted voice). Its first run downloads the model (~340 MB) into the HyperFrames cache, so the timeout
+ * is generous. The text goes in a file, the wav comes back and is transcoded to the mp3 callers expect.
+ */
+export function kokoroTtsProvider(cfg: Config, deps: { run?: typeof run } = {}): TtsProvider {
+  const exec = deps.run ?? run;
+  return {
+    name: `kokoro:${cfg.kokoroVoice}`,
+    source: 'real',
+    remote: false,
+    async synthesize(req, outPath, cfg, signal) {
+      await fsp.mkdir(path.dirname(outPath), { recursive: true });
+      const base = outPath.replace(/\.[^.]+$/, '');
+      const txt = `${base}.kokoro.txt`;
+      const wav = `${base}.kokoro.wav`;
+      try {
+        await fsp.writeFile(txt, req.text.replace(/\s+/g, ' ').trim().slice(0, 8000));
+        const r = await exec(process.execPath, [hyperframesCli(), 'tts', txt, '-o', wav, '-v', cfg.kokoroVoice, '--json'], {
+          env: { HYPERFRAMES_PYTHON: cfg.kokoroPython, HYPERFRAMES_NO_TELEMETRY: '1', HYPERFRAMES_NO_UPDATE_CHECK: '1' },
+          signal, timeoutMs: 10 * 60_000,
+        });
+        if (r.code !== 0) {
+          let why = '';
+          try { why = JSON.parse(r.stdout.trim().split('\n').at(-1) ?? '').error?.message ?? ''; } catch { /* not the CLI's JSON */ }
+          throw new Error(`Kokoro TTS failed: ${why || r.stderr.trim().split('\n').slice(-2).join(' | ') || `exit ${r.code}`}`);
+        }
+        await ffmpeg(cfg, [...SAFE_INPUT, '-i', wav, '-codec:a', 'libmp3lame', '-q:a', '4', outPath], { signal, timeoutMs: cfg.jobTimeoutMs });
+      } finally {
+        await Promise.all([txt, wav].map((f) => fsp.rm(f, { force: true }).catch(() => {})));
+      }
+    },
+  };
+}
+
 /** The TTS provider to use, or null when none is configured (narration stays a written script). */
 export function selectTtsProvider(cfg: Config): TtsProvider | null {
   if (cfg.openaiApiKey) return openAiTtsProvider();
+  if (cfg.kokoroPython) return kokoroTtsProvider(cfg);
   if (cfg.piperPath && cfg.piperVoice) return piperTtsProvider(cfg);
   return null;
 }
@@ -337,7 +374,7 @@ export async function mediaCapabilities(cfg: Config, providers: Providers): Prom
         reason: tts
           ? (tts.remote
             ? `Text-to-speech via ${tts.name} (uses your OpenAI key; audio is synthesized remotely).`
-            : `Text-to-speech via ${tts.name} (local Piper voice; offline, no API key).`)
+            : `Text-to-speech via ${tts.name} (local ${tts.name.startsWith('kokoro:') ? 'Kokoro' : 'Piper'} voice; offline, no API key).`)
           : 'No text-to-speech provider configured. Add a local Piper voice under .piper/ (keyless), or set ' +
             'OPENAI_API_KEY, or upload a voiceover. Until then narration stays a written script, not audio.',
       };
