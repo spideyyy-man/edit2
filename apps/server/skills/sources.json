@@ -1,0 +1,316 @@
+{
+  "note": "Where each vendored skill comes from. Edit here, then run `npx tsx apps/server/scripts/vendor-skills.ts --apply <name>`. Never update skills automatically.",
+  "skills": [
+    {
+      "name": "hyperframes",
+      "source": "C:/Users/GOD/.agents/skills/hyperframes",
+      "repo": "https://github.com/heygen-com/hyperframes",
+      "licence": "Apache-2.0",
+      "exclude": [
+        "*.test.mjs"
+      ],
+      "overlays": [
+        "SKILL.md",
+        "references/captions.md",
+        "references/film.md",
+        "references/sound.md",
+        "references/story.md"
+      ]
+    },
+    {
+      "name": "hyperframes-core",
+      "source": "C:/Users/GOD/.agents/skills/hyperframes-core",
+      "repo": "https://github.com/heygen-com/hyperframes",
+      "licence": "Apache-2.0",
+      "exclude": [
+        "*.test.mjs"
+      ]
+    },
+    {
+      "name": "hyperframes-animation",
+      "source": "C:/Users/GOD/.agents/skills/hyperframes-animation",
+      "repo": "https://github.com/heygen-com/hyperframes",
+      "licence": "Apache-2.0",
+      "exclude": [
+        "*.test.mjs"
+      ]
+    },
+    {
+      "name": "hyperframes-keyframes",
+      "source": "C:/Users/GOD/.agents/skills/hyperframes-keyframes",
+      "repo": "https://github.com/heygen-com/hyperframes",
+      "licence": "Apache-2.0",
+      "exclude": [
+        "*.test.mjs"
+      ]
+    },
+    {
+      "name": "hyperframes-cli",
+      "source": "C:/Users/GOD/.agents/skills/hyperframes-cli",
+      "repo": "https://github.com/heygen-com/hyperframes",
+      "licence": "Apache-2.0",
+      "exclude": [
+        "*.test.mjs",
+        "references/cloud.md",
+        "references/cloudrun.md"
+      ],
+      "overlays": [
+        "SKILL.md",
+        "references/preview-render.md",
+        "references/upgrade-info-misc.md"
+      ]
+    },
+    {
+      "name": "hyperframes-registry",
+      "source": "C:/Users/GOD/.agents/skills/hyperframes-registry",
+      "repo": "https://github.com/heygen-com/hyperframes",
+      "licence": "Apache-2.0",
+      "exclude": [
+        "*.test.mjs",
+        "references/contributing.md",
+        "references/templates.md"
+      ],
+      "overlays": [
+        "SKILL.md",
+        "references/search.md"
+      ]
+    },
+    {
+      "name": "hyperframes-creative",
+      "source": "C:/Users/GOD/.agents/skills/hyperframes-creative",
+      "repo": "https://github.com/heygen-com/hyperframes",
+      "licence": "Apache-2.0",
+      "exclude": [
+        "*.test.mjs"
+      ]
+    },
+    {
+      "name": "hyperframes-audio",
+      "source": "C:/Users/GOD/.agents/skills/hyperframes-audio",
+      "repo": "https://github.com/heygen-com/hyperframes",
+      "licence": "Apache-2.0",
+      "exclude": [
+        "*.test.mjs"
+      ]
+    },
+    {
+      "name": "motion-graphics",
+      "source": "C:/Users/GOD/.agents/skills/motion-graphics",
+      "repo": "https://github.com/heygen-com/hyperframes",
+      "licence": "Apache-2.0",
+      "exclude": [
+        "*.test.mjs"
+      ],
+      "overlays": [
+        "catalog-map.md",
+        "agents/builder.md"
+      ]
+    },
+    {
+      "name": "faceless-explainer",
+      "source": "C:/Users/GOD/.agents/skills/faceless-explainer",
+      "repo": "https://github.com/heygen-com/hyperframes",
+      "licence": "Apache-2.0",
+      "exclude": [
+        "*.test.mjs",
+        "scripts/audio.mjs",
+        "scripts/assemble-index.mjs"
+      ],
+      "overlays": [
+        "SKILL.md"
+      ]
+    },
+    {
+      "name": "magic-ui",
+      "source": "D:/spideyy/_engineering-os/repos/magicuidesign--magicui/skills/magic-ui",
+      "repo": "https://github.com/magicuidesign/magicui",
+      "commit": "d13c610",
+      "licence": "MIT"
+    },
+    {
+      "name": "ui-ux-pro-max",
+      "source": "C:/Users/GOD/.agents/skills/ui-ux-pro-max",
+      "repo": "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill",
+      "commit": "8db3633",
+      "licence": "MIT"
+    },
+    {
+      "name": "diagram-design",
+      "source": "D:/spideyy/.account/claude/plugins/cache/diagram-design/diagram-design/2.6.141/skills/diagram-design",
+      "repo": "diagram-design plugin 2.6.141 (Cathryn Lavery)",
+      "licence": "MIT",
+      "exclude": [
+        "assets/example-*-dark.html",
+        "assets/example-*-full.html",
+        "assets/example-*-terminal.html"
+      ]
+    },
+    {
+      "name": "explainer-producer",
+      "source": "D:/spideyy/_engineering-os/repos/vidmoat--skills/skills/vidmoat/explainer-producer",
+      "repo": "https://github.com/vidmoat/skills",
+      "commit": "ec2c2a9",
+      "licence": "CC-BY-4.0"
+    },
+    {
+      "name": "ad-promo",
+      "source": "D:/spideyy/_engineering-os/repos/vidmoat--skills/skills/vidmoat/ad-promo",
+      "repo": "https://github.com/vidmoat/skills",
+      "commit": "ec2c2a9",
+      "licence": "CC-BY-4.0"
+    },
+    {
+      "name": "film-editor",
+      "source": "D:/spideyy/_engineering-os/repos/vidmoat--skills/skills/vidmoat/film-editor",
+      "repo": "https://github.com/vidmoat/skills",
+      "commit": "ec2c2a9",
+      "licence": "CC-BY-4.0"
+    },
+    {
+      "name": "pacing",
+      "source": "D:/spideyy/_engineering-os/repos/vidmoat--skills/skills/vidmoat/pacing",
+      "repo": "https://github.com/vidmoat/skills",
+      "commit": "ec2c2a9",
+      "licence": "CC-BY-4.0"
+    },
+    {
+      "name": "retention-editor",
+      "source": "D:/spideyy/_engineering-os/repos/vidmoat--skills/skills/vidmoat/retention-editor",
+      "repo": "https://github.com/vidmoat/skills",
+      "commit": "ec2c2a9",
+      "licence": "CC-BY-4.0"
+    },
+    {
+      "name": "motion-designer",
+      "source": "D:/spideyy/_engineering-os/repos/vidmoat--skills/skills/vidmoat/motion-designer",
+      "repo": "https://github.com/vidmoat/skills",
+      "commit": "ec2c2a9",
+      "licence": "CC-BY-4.0"
+    },
+    {
+      "name": "titles",
+      "source": "D:/spideyy/_engineering-os/repos/vidmoat--skills/skills/vidmoat/titles",
+      "repo": "https://github.com/vidmoat/skills",
+      "commit": "ec2c2a9",
+      "licence": "CC-BY-4.0"
+    },
+    {
+      "name": "colourist",
+      "source": "D:/spideyy/_engineering-os/repos/vidmoat--skills/skills/vidmoat/colourist",
+      "repo": "https://github.com/vidmoat/skills",
+      "commit": "ec2c2a9",
+      "licence": "CC-BY-4.0"
+    },
+    {
+      "name": "sound-designer",
+      "source": "D:/spideyy/_engineering-os/repos/vidmoat--skills/skills/vidmoat/sound-designer",
+      "repo": "https://github.com/vidmoat/skills",
+      "commit": "ec2c2a9",
+      "licence": "CC-BY-4.0"
+    },
+    {
+      "name": "music-bed",
+      "source": "D:/spideyy/_engineering-os/repos/vidmoat--skills/skills/vidmoat/music-bed",
+      "repo": "https://github.com/vidmoat/skills",
+      "commit": "ec2c2a9",
+      "licence": "CC-BY-4.0"
+    },
+    {
+      "name": "audio-ducking",
+      "source": "D:/spideyy/_engineering-os/repos/vidmoat--skills/skills/core/audio-ducking",
+      "repo": "https://github.com/vidmoat/skills",
+      "commit": "ec2c2a9",
+      "licence": "CC-BY-4.0"
+    },
+    {
+      "name": "caption-styling",
+      "source": "D:/spideyy/_engineering-os/repos/vidmoat--skills/skills/core/caption-styling",
+      "repo": "https://github.com/vidmoat/skills",
+      "commit": "ec2c2a9",
+      "licence": "CC-BY-4.0"
+    },
+    {
+      "name": "motion-design",
+      "source": "D:/spideyy/_engineering-os/repos/whaleyxbt--claude-motion/.claude/skills/motion-design",
+      "repo": "https://github.com/whaleyxbt/claude-motion",
+      "commit": "6f80380",
+      "licence": "MIT"
+    },
+    {
+      "name": "review-loop",
+      "source": "D:/spideyy/_engineering-os/repos/whaleyxbt--claude-motion/.claude/skills/review-loop",
+      "repo": "https://github.com/whaleyxbt/claude-motion",
+      "commit": "6f80380",
+      "licence": "MIT"
+    },
+    {
+      "name": "sound-design",
+      "source": "D:/spideyy/_engineering-os/repos/whaleyxbt--claude-motion/.claude/skills/sound-design",
+      "repo": "https://github.com/whaleyxbt/claude-motion",
+      "commit": "6f80380",
+      "licence": "MIT"
+    },
+    {
+      "name": "design-dna",
+      "source": "D:/spideyy/_engineering-os/repos/zanwei--design-dna",
+      "repo": "https://github.com/zanwei/design-dna",
+      "commit": "593e39b",
+      "licence": "MIT",
+      "include": [
+        "SKILL.md",
+        "references/**",
+        "LICENSE"
+      ]
+    },
+    {
+      "name": "hallmark",
+      "source": "D:/spideyy/_engineering-os/repos/nutlope--hallmark/skills/hallmark",
+      "repo": "https://github.com/nutlope/hallmark",
+      "commit": "04977e1",
+      "licence": "MIT",
+      "exclude": [
+        "agents/**"
+      ]
+    },
+    {
+      "name": "unslop",
+      "source": "D:/spideyy/_engineering-os/repos/heydamir--unslop/skills/unslop",
+      "repo": "https://github.com/heydamir/unslop",
+      "commit": "8091f22",
+      "licence": "CC-BY-4.0"
+    },
+    {
+      "name": "hairline-create",
+      "source": "D:/spideyy/_engineering-os/repos/lucasmarkes--hairline/skills/hairline-create",
+      "repo": "https://github.com/lucasmarkes/hairline",
+      "commit": "034f4bf",
+      "licence": "MIT",
+      "exclude": [
+        "bench.html"
+      ]
+    },
+    {
+      "name": "lemo-opuscar",
+      "source": "C:/Users/GOD/lemo-opuscar",
+      "repo": "https://github.com/lemomo-ai/lemo-opuscar",
+      "commit": "143f387",
+      "licence": "MIT",
+      "include": [
+        "DIRECTOR.md",
+        "LICENSE"
+      ]
+    },
+    {
+      "name": "general-video",
+      "source": "C:/Users/GOD/.agents/skills/general-video",
+      "repo": "https://github.com/heygen-com/hyperframes",
+      "licence": "Apache-2.0",
+      "exclude": [
+        "*.test.mjs"
+      ],
+      "overlays": [
+        "SKILL.md"
+      ]
+    }
+  ]
+}
