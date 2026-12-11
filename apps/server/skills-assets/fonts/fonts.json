@@ -1,0 +1,366 @@
+{
+  "Archivo": {
+    "files": [
+      {
+        "weight": "400 900",
+        "file": "archivo/archivo-400-900.woff2"
+      }
+    ],
+    "ttf": [
+      {
+        "weight": "400",
+        "file": "ttf/archivo-400.ttf"
+      },
+      {
+        "weight": "700",
+        "file": "ttf/archivo-700.ttf"
+      }
+    ],
+    "licence": "OFL-1.1"
+  },
+  "Archivo Black": {
+    "files": [
+      {
+        "weight": "400",
+        "file": "archivoblack/archivoblack-400.woff2"
+      }
+    ],
+    "ttf": [
+      {
+        "weight": "400",
+        "file": "ttf/archivoblack-400.ttf"
+      }
+    ],
+    "licence": "OFL-1.1"
+  },
+  "Barlow": {
+    "files": [
+      {
+        "weight": "400",
+        "file": "barlow/barlow-400.woff2"
+      },
+      {
+        "weight": "700",
+        "file": "barlow/barlow-700.woff2"
+      }
+    ],
+    "ttf": [
+      {
+        "weight": "400",
+        "file": "ttf/barlow-400.ttf"
+      },
+      {
+        "weight": "700",
+        "file": "ttf/barlow-700.ttf"
+      }
+    ],
+    "licence": "OFL-1.1"
+  },
+  "Bebas Neue": {
+    "files": [
+      {
+        "weight": "400",
+        "file": "bebasneue/bebasneue-400.woff2"
+      }
+    ],
+    "ttf": [
+      {
+        "weight": "400",
+        "file": "ttf/bebasneue-400.ttf"
+      }
+    ],
+    "licence": "OFL-1.1"
+  },
+  "Bodoni Moda": {
+    "files": [
+      {
+        "weight": "400 900",
+        "file": "bodonimoda/bodonimoda-400-900.woff2"
+      }
+    ],
+    "ttf": [
+      {
+        "weight": "400",
+        "file": "ttf/bodonimoda-400.ttf"
+      },
+      {
+        "weight": "700",
+        "file": "ttf/bodonimoda-700.ttf"
+      }
+    ],
+    "licence": "OFL-1.1"
+  },
+  "DM Mono": {
+    "files": [
+      {
+        "weight": "400",
+        "file": "dmmono/dmmono-400.woff2"
+      }
+    ],
+    "ttf": [
+      {
+        "weight": "400",
+        "file": "ttf/dmmono-400.ttf"
+      }
+    ],
+    "licence": "OFL-1.1"
+  },
+  "EB Garamond": {
+    "files": [
+      {
+        "weight": "400 800",
+        "file": "ebgaramond/ebgaramond-400-800.woff2"
+      }
+    ],
+    "ttf": [
+      {
+        "weight": "400",
+        "file": "ttf/ebgaramond-400.ttf"
+      },
+      {
+        "weight": "700",
+        "file": "ttf/ebgaramond-700.ttf"
+      }
+    ],
+    "licence": "OFL-1.1"
+  },
+  "Fredoka One": {
+    "files": [
+      {
+        "weight": "400",
+        "file": "fredokaone/fredokaone-400.woff2"
+      }
+    ],
+    "ttf": [
+      {
+        "weight": "400",
+        "file": "ttf/fredokaone-400.ttf"
+      }
+    ],
+    "licence": "OFL-1.1"
+  },
+  "Hanken Grotesk": {
+    "files": [
+      {
+        "weight": "400 900",
+        "file": "hankengrotesk/hankengrotesk-400-900.woff2"
+      }
+    ],
+    "ttf": [
+      {
+        "weight": "400",
+        "file": "ttf/hankengrotesk-400.ttf"
+      },
+      {
+        "weight": "700",
+        "file": "ttf/hankengrotesk-700.ttf"
+      }
+    ],
+    "licence": "OFL-1.1"
+  },
+  "IBM Plex Mono": {
+    "files": [
+      {
+        "weight": "400",
+        "file": "ibmplexmono/ibmplexmono-400.woff2"
+      },
+      {
+        "weight": "700",
+        "file": "ibmplexmono/ibmplexmono-700.woff2"
+      }
+    ],
+    "ttf": [
+      {
+        "weight": "400",
+        "file": "ttf/ibmplexmono-400.ttf"
+      },
+      {
+        "weight": "700",
+        "file": "ttf/ibmplexmono-700.ttf"
+      }
+    ],
+    "licence": "OFL-1.1"
+  },
+  "Instrument Serif": {
+    "files": [
+      {
+        "weight": "400",
+        "file": "instrumentserif/instrumentserif-400.woff2"
+      }
+    ],
+    "ttf": [
+      {
+        "weight": "400",
+        "file": "ttf/instrumentserif-400.ttf"
+      }
+    ],
+    "licence": "OFL-1.1"
+  },
+  "Inter": {
+    "files": [
+      {
+        "weight": "400 900",
+        "file": "inter/inter-400-900.woff2"
+      }
+    ],
+    "ttf": [
+      {
+        "weight": "400",
+        "file": "ttf/inter-400.ttf"
+      },
+      {
+        "weight": "700",
+        "file": "ttf/inter-700.ttf"
+      }
+    ],
+    "licence": "OFL-1.1"
+  },
+  "JetBrains Mono": {
+    "files": [
+      {
+        "weight": "400 800",
+        "file": "jetbrainsmono/jetbrainsmono-400-800.woff2"
+      }
+    ],
+    "ttf": [
+      {
+        "weight": "400",
+        "file": "ttf/jetbrainsmono-400.ttf"
+      },
+      {
+        "weight": "700",
+        "file": "ttf/jetbrainsmono-700.ttf"
+      }
+    ],
+    "licence": "OFL-1.1"
+  },
+  "Libre Baskerville": {
+    "files": [
+      {
+        "weight": "400 700",
+        "file": "librebaskerville/librebaskerville-400-700.woff2"
+      }
+    ],
+    "ttf": [
+      {
+        "weight": "400",
+        "file": "ttf/librebaskerville-400.ttf"
+      },
+      {
+        "weight": "700",
+        "file": "ttf/librebaskerville-700.ttf"
+      }
+    ],
+    "licence": "OFL-1.1"
+  },
+  "Newsreader": {
+    "files": [
+      {
+        "weight": "400 800",
+        "file": "newsreader/newsreader-400-800.woff2"
+      }
+    ],
+    "ttf": [
+      {
+        "weight": "400",
+        "file": "ttf/newsreader-400.ttf"
+      },
+      {
+        "weight": "700",
+        "file": "ttf/newsreader-700.ttf"
+      }
+    ],
+    "licence": "OFL-1.1"
+  },
+  "Playfair Display": {
+    "files": [
+      {
+        "weight": "400 900",
+        "file": "playfairdisplay/playfairdisplay-400-900.woff2"
+      }
+    ],
+    "ttf": [
+      {
+        "weight": "400",
+        "file": "ttf/playfairdisplay-400.ttf"
+      },
+      {
+        "weight": "700",
+        "file": "ttf/playfairdisplay-700.ttf"
+      }
+    ],
+    "licence": "OFL-1.1"
+  },
+  "Quicksand": {
+    "files": [
+      {
+        "weight": "400 700",
+        "file": "quicksand/quicksand-400-700.woff2"
+      }
+    ],
+    "ttf": [
+      {
+        "weight": "400",
+        "file": "ttf/quicksand-400.ttf"
+      },
+      {
+        "weight": "700",
+        "file": "ttf/quicksand-700.ttf"
+      }
+    ],
+    "licence": "OFL-1.1"
+  },
+  "Shrikhand": {
+    "files": [
+      {
+        "weight": "400",
+        "file": "shrikhand/shrikhand-400.woff2"
+      }
+    ],
+    "ttf": [
+      {
+        "weight": "400",
+        "file": "ttf/shrikhand-400.ttf"
+      }
+    ],
+    "licence": "OFL-1.1"
+  },
+  "Source Serif 4": {
+    "files": [
+      {
+        "weight": "400 900",
+        "file": "sourceserif4/sourceserif4-400-900.woff2"
+      }
+    ],
+    "ttf": [
+      {
+        "weight": "400",
+        "file": "ttf/sourceserif4-400.ttf"
+      },
+      {
+        "weight": "700",
+        "file": "ttf/sourceserif4-700.ttf"
+      }
+    ],
+    "licence": "OFL-1.1"
+  },
+  "Space Grotesk": {
+    "files": [
+      {
+        "weight": "400 700",
+        "file": "spacegrotesk/spacegrotesk-400-700.woff2"
+      }
+    ],
+    "ttf": [
+      {
+        "weight": "400",
+        "file": "ttf/spacegrotesk-400.ttf"
+      },
+      {
+        "weight": "700",
+        "file": "ttf/spacegrotesk-700.ttf"
+      }
+    ],
+    "licence": "OFL-1.1"
+  }
+}
