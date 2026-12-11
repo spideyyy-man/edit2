@@ -42,11 +42,11 @@ describe('image provider resolution (honest, configurable)', () => {
     expect(withKey.find((c) => c.kind === 'image')!.source).toBe('real');
     expect(withKey.find((c) => c.kind === 'tts')!.available).toBe(true);
     // With no key and no local Piper voice, TTS is unavailable (narration stays a written script).
-    const noTts = cfg({ piperPath: '', piperVoice: '' });
+    const noTts = cfg({ piperPath: '', piperVoice: '', kokoroPython: '' });
     expect((await mediaCapabilities(noTts, stubProviders())).find((c) => c.kind === 'tts')!.available).toBe(false);
     expect(selectTtsProvider(noTts)).toBeNull();
     // A local Piper voice makes TTS available with NO key, and it is reported as local (not remote).
-    const piper = cfg({ piperPath: '/opt/piper/piper', piperVoice: '/opt/piper/voice.onnx' });
+    const piper = cfg({ piperPath: '/opt/piper/piper', piperVoice: '/opt/piper/voice.onnx', kokoroPython: '' });
     const piperTts = (await mediaCapabilities(piper, stubProviders())).find((c) => c.kind === 'tts')!;
     expect(piperTts.available).toBe(true);
     expect(piperTts.remote).toBe(false);

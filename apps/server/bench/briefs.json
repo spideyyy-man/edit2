@@ -1,0 +1,20 @@
+[
+  {
+    "id": "tides",
+    "brief": "Why the ocean has two high tides a day: the Moon's pull, the bulge on the far side, and Earth turning underneath",
+    "durationSec": 40,
+    "scenario": "idea_only"
+  },
+  {
+    "id": "saas-feature",
+    "brief": "Launch video for Auto-Summary, a new feature in Acme Notes (a fictional meeting-notes app): it turns an hour-long meeting recording into a one-page brief with the decisions, the owners and the deadlines in under a minute. For team leads who lose an hour a day to meeting notes. Show the before (a wall of transcript) and the after (the one-page brief). End on 'Try Auto-Summary free'.",
+    "durationSec": 30,
+    "scenario": "idea_only"
+  },
+  {
+    "id": "data-story",
+    "brief": "The Keeling Curve as a data story: carbon dioxide measured at Mauna Loa rose from about 315 ppm in 1958 to about 425 ppm in 2024 (NOAA Global Monitoring Laboratory, public domain). Show the curve climbing, then zoom in on one year to show why it zigzags: northern forests breathe in every summer and out every winter.",
+    "durationSec": 40,
+    "scenario": "idea_only"
+  }
+]

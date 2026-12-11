@@ -12,7 +12,7 @@ export async function testApp(overrides: Partial<Config> = {}): Promise<{ A: App
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cutroom-test-'));
   const A = await buildApp(loadConfig({
     env: 'test', databaseUrl: '', dataDir, storageDir: path.join(dataDir, 'storage'), tmpDir: path.join(dataDir, 'tmp'),
-    openaiApiKey: '', anthropicApiKey: '', whisperPython: '', ...overrides,
+    openaiApiKey: '', anthropicApiKey: '', whisperPython: '', kokoroPython: '', stageMinFreeMb: 0, ...overrides, // 0: tests must not depend on this machine's free RAM
   }), { startWorker: true });
   await A.worker!.stop();
   (A.worker as unknown as { stopped: boolean }).stopped = false;

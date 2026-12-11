@@ -143,23 +143,31 @@ async function startProduction(projectId: string, scenario?: string) {
 }
 
 describe('AI Production e2e: real pipeline -> real MP4 for every scenario', () => {
-  it('IDEA ONLY (no input): generates visuals, burns captions from narration, renders a silent MP4', async () => {
+  it('IDEA ONLY (no input): the real pipeline runs end to end, and QC refuses to deliver a placeholder film', async () => {
+    // The fake Claude's storyboard is placeholder copy ("Here is the big idea") and, with no image key and
+    // VISUAL_ENGINE=image, every shot is a procedural fallback card. The pipeline must still plan, voice,
+    // compose and render a preview — and then QC, which inspects that render, must REJECT the film and
+    // the export must refuse to run, instead of shipping it as before.
     const projectId = await newProject('E2E idea-only');
     const prod = await startProduction(projectId, 'idea_only');
     expect(prod.scenario).toBe('idea_only');
-    await runToCompletion(prod.id);
-    const exp = await finishedExport(prod.id);
-    expect(exp.error).toBeNull();
-    expect(exp.status).toBe('succeeded');
-    expect(exp.probe!.hasVideo).toBe(true);
-    // Piper narration is the spine and its length varies run to run (~3.4-3.7 s), so check the render
-    // matches the timeline rather than a fixed number.
+    await expect(runToCompletion(prod.id)).rejects.toThrow(/QC rejected this film/);
+    const stages = await getStages(A.ctx, prod.id);
+    const qc = stages.find((s) => s.stage_key === 'qc')!;
+    const rejects = (qc.outputs!.hardRejects as string[]).join(' ');
+    expect(rejects).toMatch(/Placeholder copy/);
+    expect(rejects).toMatch(/procedural fallback card/);
+    // The narration was voiced line by line and the timeline cuts on it (one dialogue clip per line).
+    const vo = stages.find((s) => s.stage_key === 'voiceover')!.outputs!;
+    expect((vo.lines as unknown[]).length).toBe(2);
     const tl = (await loadTimeline(A.ctx, projectId)).data;
+    expect(tl.tracks.find((t) => t.kind === 'dialogue')!.clips.length).toBe(2);
     expect(timelineDuration(tl) / tl.fps).toBeGreaterThan(3);
-    expect(Math.abs(exp.probe!.duration - timelineDuration(tl) / tl.fps)).toBeLessThan(0.1);
-    expect(exp.probe!.width).toBe(1280); // 720p 16:9
-    await saveArtifact(exp, 'idea-only.mp4');
-  }, 240_000);
+    // QC really rendered and measured a preview of this timeline.
+    const rounds = qc.outputs!.rounds as { duration: number }[];
+    expect(Math.abs(rounds[0]!.duration - timelineDuration(tl) / tl.fps)).toBeLessThan(0.15);
+    expect(stages.find((s) => s.stage_key === 'export')!.status).toBe('FAILED');
+  }, 400_000);
 
   it('VIDEO ONLY (silent footage): edits the footage, adds captions, renders a real MP4', async () => {
     const projectId = await newProject('E2E video-only');

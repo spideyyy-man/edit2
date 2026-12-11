@@ -90,7 +90,12 @@ describe('worker crash recovery', () => {
     expect(exp!.probe!.duration).toBeCloseTo(120, 0);
     const job = ((await json('GET', `/api/projects/${p.id}/jobs`)).body as { id: string; attempts: number }[]).find((j) => j.id === jobId)!;
     expect(job.attempts).toBe(2);
-    const events = (await json('GET', `/api/jobs/${jobId}/events`)).body as { message: string }[];
+    // The export row flips to succeeded before the job logs 'Succeeded' (temp cleanup runs between), so wait for the event.
+    let events: { message: string }[] = [];
+    for (let i = 0; i < 60 && !events.some((e) => e.message === 'Succeeded'); i++) {
+      if (i) await new Promise((r) => setTimeout(r, 500));
+      events = (await json('GET', `/api/jobs/${jobId}/events`)).body as { message: string }[];
+    }
     expect(events.map((e) => e.message)).toEqual(expect.arrayContaining(['Started (attempt 1/2)', 'Started (attempt 2/2)', 'Succeeded']));
     killTree(child);
   }, 900_000);

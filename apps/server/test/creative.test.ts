@@ -3,7 +3,7 @@ import { ProjectSettingsSchema } from '@cutroom/shared';
 import { testApp, session } from './helpers';
 import type { App } from '../src/app';
 import type { ClaudeController } from '../src/claude/controller';
-import { briefBlock, proposeConcept } from '../src/ai/creative';
+import { briefBlock, proposeConcept, reviseScenes } from '../src/ai/creative';
 import { createProductionRecord, decideStage, enqueueStage, getStages } from '../src/ai/production/engine';
 
 // Phase 3 (creative intelligence): every brief field reaches the creative prompts, and a person's
@@ -37,6 +37,14 @@ describe('the brief reaches the creative prompts', () => {
     expect(res.ok).toBe(true);
     expect(r.prompts[0]).toContain('Sell the new roast');
     expect(r.prompts[0]).toMatch(/1\. too slow[\s\S]*2\. more premium/);
+  });
+
+  it("a storyboard revision carries only the director of the concept's mode", async () => {
+    const r = recorder(() => ({ scenes: SCENES }));
+    await reviseScenes(r.ctl, { settings: ProjectSettingsSchema.parse({}), concept: { ...CONCEPT, mode: 'promo' }, scenes: SCENES,
+      feedback: ['tighter'], focus: 'storyboard', scenario: 'idea_only' });
+    expect(r.prompts[0]).toContain('## Director: promo');
+    expect(r.prompts[0]).not.toContain('## Director: explainer');
   });
 });
 
@@ -72,8 +80,10 @@ describe('change requests change the script and storyboard', () => {
     expect(sb.status).toBe('AWAITING_APPROVAL');
     expect(sb.version).toBe(2);
     expect(sb.outputs!.scenes[0].visual).toBe('macro shot of steam rising');
-    expect(r.prompts.at(-1)).toContain('open on something more sensory');
-    expect(r.prompts.at(-1)).toContain('Sell the new roast'); // the brief travels with the revision
+    // The revision prompt, not the last one: the editor critic reviews every storyboard run after it.
+    const revision = r.prompts.filter((p) => p.includes('You are revising the storyboard')).at(-1);
+    expect(revision).toContain('open on something more sensory');
+    expect(revision).toContain('Sell the new roast'); // the brief travels with the revision
   });
 
   it('script feedback changes the narration, and the storyboard follows the revised script', async () => {

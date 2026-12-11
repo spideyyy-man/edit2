@@ -1,0 +1,159 @@
+{
+ "query": {
+  "pages": {
+   "16126888": {
+    "pageid": 16126888,
+    "ns": 6,
+    "title": "File:Porto Covo July 2011-6.jpg",
+    "index": 1,
+    "imagerepository": "local",
+    "imageinfo": [
+     {
+      "size": 4247364,
+      "width": 3134,
+      "height": 1846,
+      "thumburl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/44/Porto_Covo_July_2011-6.jpg/960px-Porto_Covo_July_2011-6.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+      "thumbwidth": 640,
+      "thumbheight": 377,
+      "responsiveUrls": {
+       "2": "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/44/Porto_Covo_July_2011-6.jpg/1280px-Porto_Covo_July_2011-6.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail"
+      },
+      "thumbattribs": {
+       "src": "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/44/Porto_Covo_July_2011-6.jpg/960px-Porto_Covo_July_2011-6.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+       "decoding": "async",
+       "loading": "lazy",
+       "width": 640,
+       "height": 377,
+       "srcset": "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/44/Porto_Covo_July_2011-6.jpg/1280px-Porto_Covo_July_2011-6.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail 2x"
+      },
+      "url": "https://upload.wikimedia.org/wikipedia/commons/4/44/Porto_Covo_July_2011-6.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "descriptionurl": "https://commons.wikimedia.org/wiki/File:Porto_Covo_July_2011-6.jpg",
+      "descriptionshorturl": "https://commons.wikimedia.org/wiki/Special:Redirect/page/16126888",
+      "extmetadata": {
+       "Artist": {
+        "value": "<a href=\"//commons.wikimedia.org/wiki/User:Alvesgaspar\" title=\"User:Alvesgaspar\">Alvesgaspar</a>",
+        "source": "commons-desc-page"
+       },
+       "LicenseShortName": {
+        "value": "CC BY-SA 3.0",
+        "source": "commons-desc-page",
+        "hidden": ""
+       },
+       "UsageTerms": {
+        "value": "Creative Commons Attribution-Share Alike 3.0",
+        "source": "commons-desc-page"
+       },
+       "LicenseUrl": {
+        "value": "https://creativecommons.org/licenses/by-sa/3.0",
+        "source": "commons-desc-page"
+       }
+      },
+      "mime": "image/jpeg"
+     }
+    ]
+   },
+   "81458449": {
+    "pageid": 81458449,
+    "ns": 6,
+    "title": "File:La horde - Surfers riding a wave in Paea, Tahiti.jpg",
+    "index": 3,
+    "imagerepository": "local",
+    "imageinfo": [
+     {
+      "size": 9623447,
+      "width": 4969,
+      "height": 3247,
+      "thumburl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d0/La_horde_-_Surfers_riding_a_wave_in_Paea%2C_Tahiti.jpg/960px-La_horde_-_Surfers_riding_a_wave_in_Paea%2C_Tahiti.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+      "thumbwidth": 640,
+      "thumbheight": 418,
+      "responsiveUrls": {
+       "2": "https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d0/La_horde_-_Surfers_riding_a_wave_in_Paea%2C_Tahiti.jpg/1280px-La_horde_-_Surfers_riding_a_wave_in_Paea%2C_Tahiti.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail"
+      },
+      "thumbattribs": {
+       "src": "https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d0/La_horde_-_Surfers_riding_a_wave_in_Paea%2C_Tahiti.jpg/960px-La_horde_-_Surfers_riding_a_wave_in_Paea%2C_Tahiti.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+       "decoding": "async",
+       "loading": "lazy",
+       "width": 640,
+       "height": 418,
+       "srcset": "https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d0/La_horde_-_Surfers_riding_a_wave_in_Paea%2C_Tahiti.jpg/1280px-La_horde_-_Surfers_riding_a_wave_in_Paea%2C_Tahiti.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail 2x"
+      },
+      "url": "https://upload.wikimedia.org/wikipedia/commons/d/d0/La_horde_-_Surfers_riding_a_wave_in_Paea%2C_Tahiti.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "descriptionurl": "https://commons.wikimedia.org/wiki/File:La_horde_-_Surfers_riding_a_wave_in_Paea,_Tahiti.jpg",
+      "descriptionshorturl": "https://commons.wikimedia.org/wiki/Special:Redirect/page/81458449",
+      "extmetadata": {
+       "Artist": {
+        "value": "<a href=\"//commons.wikimedia.org/w/index.php?title=User:Brigittebourger&amp;action=edit&amp;redlink=1\" class=\"new\" title=\"User:Brigittebourger (page does not exist)\">Brigittebourger</a> <a rel=\"nofollow\" class=\"external text\" href=\"https://brigittebourger.com/\">Brigitte Bourger</a>",
+        "source": "commons-desc-page"
+       },
+       "LicenseShortName": {
+        "value": "CC BY-SA 4.0",
+        "source": "commons-desc-page",
+        "hidden": ""
+       },
+       "UsageTerms": {
+        "value": "Creative Commons Attribution-Share Alike 4.0",
+        "source": "commons-desc-page"
+       },
+       "LicenseUrl": {
+        "value": "https://creativecommons.org/licenses/by-sa/4.0",
+        "source": "commons-desc-page"
+       }
+      },
+      "mime": "image/jpeg"
+     }
+    ]
+   },
+   "130842385": {
+    "pageid": 130842385,
+    "ns": 6,
+    "title": "File:Waves of Luputhana 11.jpg",
+    "index": 2,
+    "imagerepository": "local",
+    "imageinfo": [
+     {
+      "size": 7512792,
+      "width": 4768,
+      "height": 3179,
+      "thumburl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/f/f6/Waves_of_Luputhana_11.jpg/960px-Waves_of_Luputhana_11.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+      "thumbwidth": 640,
+      "thumbheight": 427,
+      "responsiveUrls": {
+       "2": "https://thumb.wikimedia.org/wikipedia/commons/thumb/f/f6/Waves_of_Luputhana_11.jpg/1280px-Waves_of_Luputhana_11.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail"
+      },
+      "thumbattribs": {
+       "src": "https://thumb.wikimedia.org/wikipedia/commons/thumb/f/f6/Waves_of_Luputhana_11.jpg/960px-Waves_of_Luputhana_11.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+       "decoding": "async",
+       "loading": "lazy",
+       "width": 640,
+       "height": 427,
+       "srcset": "https://thumb.wikimedia.org/wikipedia/commons/thumb/f/f6/Waves_of_Luputhana_11.jpg/1280px-Waves_of_Luputhana_11.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail 2x"
+      },
+      "url": "https://upload.wikimedia.org/wikipedia/commons/f/f6/Waves_of_Luputhana_11.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "descriptionurl": "https://commons.wikimedia.org/wiki/File:Waves_of_Luputhana_11.jpg",
+      "descriptionshorturl": "https://commons.wikimedia.org/wiki/Special:Redirect/page/130842385",
+      "extmetadata": {
+       "Artist": {
+        "value": "<a href=\"//commons.wikimedia.org/wiki/User:Snowmanstudios\" class=\"mw-redirect\" title=\"User:Snowmanstudios\">Thomas Fuhrmann</a>",
+        "source": "commons-desc-page"
+       },
+       "LicenseShortName": {
+        "value": "CC BY-SA 4.0",
+        "source": "commons-desc-page",
+        "hidden": ""
+       },
+       "UsageTerms": {
+        "value": "Creative Commons Attribution-Share Alike 4.0",
+        "source": "commons-desc-page"
+       },
+       "LicenseUrl": {
+        "value": "https://creativecommons.org/licenses/by-sa/4.0",
+        "source": "commons-desc-page"
+       }
+      },
+      "mime": "image/jpeg"
+     }
+    ]
+   }
+  }
+ }
+}

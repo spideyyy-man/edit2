@@ -1,5 +1,9 @@
 import type { ClaudeController } from '../claude/controller';
 import type { ProjectSettings } from '@cutroom/shared';
+import { craftFor } from './craft';
+import { DEFAULT_PRESET, FRAME_PRESETS, presetMenu, type FilmMode } from './design';
+import { queryFrom } from './production/broll';
+import { SHOT_KIT_NAMES } from './skills';
 import { briefBlock, sanitizeScenes, type BrandContext, type CreativeConcept, type CreativeResult, type StoryboardScene } from './creative';
 
 /**
@@ -18,7 +22,7 @@ import { briefBlock, sanitizeScenes, type BrandContext, type CreativeConcept, ty
 export const SHOT_SIZES = ['extreme-wide', 'wide', 'medium', 'close-up', 'extreme-close-up', 'macro', 'overhead', 'pov'] as const;
 export const CAMERA_MOVES = ['static', 'push-in', 'pull-back', 'pan-left', 'pan-right', 'tilt-up', 'tilt-down', 'orbit', 'crane-up', 'crane-down', 'tracking', 'handheld'] as const;
 export const TEXT_ROLES = ['none', 'caption', 'headline', 'cta'] as const;
-export const RENDER_KINDS = ['scene3d', 'motion2d', 'still'] as const;
+export const RENDER_KINDS = ['scene3d', 'motion2d', 'still', 'stock'] as const;
 export const TRANSITIONS = ['cut', 'dissolve', 'fade'] as const;
 /** Fonts the renderer (libass on Windows) and the editor both have. */
 export const BLUEPRINT_FONTS = ['Segoe UI', 'Bahnschrift', 'Georgia', 'Palatino Linotype', 'Impact', 'Trebuchet MS', 'Verdana', 'Arial'] as const;
@@ -45,7 +49,18 @@ export interface ArtDirection {
   motionLanguage: string;
   editingLanguage: string;
   rationale: string;
+  /** Finishing colour grade; applied to the project while its own grade is 'auto'. */
+  grade: ProjectSettings['grade'];
+  /** The HyperFrames frame preset the film's design.md is built from (one of FRAME_PRESETS). */
+  preset: string;
+  /** A short phrase plus default easing and speed, shared by every shot. */
+  motionPersonality: string;
+  /** Surface treatment: grain, paper, glow, halftone… or none. */
+  texture: string;
 }
+
+const GRADES = ['auto', 'none', 'warm', 'cool', 'punchy', 'filmic', 'mono'] as const;
+const MODES = ['explainer', 'promo'] as const satisfies readonly FilmMode[];
 
 export interface ShotSpec {
   size: (typeof SHOT_SIZES)[number];
@@ -92,10 +107,11 @@ function capabilityBlock(c: Capabilities): string {
     '  real camera move. Stylised and premium, not photographic.',
     '- motion2d: 2D motion graphics drawn on a canvas — diagrams, flows, charts with honest data, icons, shapes,',
     '  maps, timelines, split screens, abstract graphic compositions.');
-  if (c.stills) lines.push(`- still: a generated image of any subject (${c.stills}), shown with a slow camera move.`);
-  if (c.stock) lines.push(`- (stock footage search is available via ${c.stock})`);
+  if (c.stills) lines.push(`- still: a generated image of any subject (${c.stills}), given a camera move.`);
+  if (c.stock) lines.push(`- stock: real footage or photos found by a search (${c.stock}); give a "stockQuery" of 2-4 concrete words (subject + setting).`,
+    '  Use it for real-world subjects (places, nature, people at work) a viewer must believe. If nothing fits, the shot is rendered as scene3d.');
   lines.push(
-    'It CANNOT render: photoreal people or faces, real brand logos, real places as photographs, or readable text inside',
+    `${c.stock ? 'Apart from stock shots, it' : 'It'} CANNOT render: photoreal people or faces, real brand logos, real places as photographs, or readable text inside`,
     'the picture. All words on screen are added by the editor as typography, never drawn inside a shot.',
     c.stills ? '' : 'There is NO photographic image source: translate real-world subjects into evocative stylised imagery',
     c.stills ? '' : '(a perfume becomes a sculpted glass bottle refracting light inside drifting mist; ocean pollution becomes a',
@@ -109,28 +125,34 @@ const SHAPE = `{
   "analysis": { "subject": "", "message": "<the one thing the viewer should take away>", "audience": "", "objective": "",
     "emotion": "<the feeling arc, e.g. curiosity -> awe -> desire>", "format": "<ad|documentary|explainer|launch|brand film|promo|other>",
     "platform": "", "assumptions": ["<what you assumed>"], "avoidClaims": ["<claims not to make without a source>"] },
+  "mode": "<explainer|promo: explainer teaches, promo sells or launches>",
   "concept": "<the central creative premise in 1-2 sentences>",
   "narrative": "<hook -> development -> climax/reveal -> ending, in one paragraph>",
   "toneAndStyle": "<visual + audio tone in one line>",
   "direction": { "palette": ["#rrggbb", "... 3-5 colours, dominant first, accent last"], "typeface": "<one of: ${BLUEPRINT_FONTS.join(', ')}>",
     "lighting": "", "motionLanguage": "<how things move: pace, easing, energy>", "editingLanguage": "<cut rhythm, when to hold, transitions>",
-    "rationale": "<why this direction fits this idea and audience>" },
+    "rationale": "<why this direction fits this idea and audience>", "grade": "<finishing colour grade, one of: warm, cool, punchy, filmic, mono, none>",
+    "preset": "<one of the design presets listed above>", "motionPersonality": "<a short phrase plus default easing and speed, e.g. confident and precise: ease-out 0.4 s entrances, 0.2 s exits>",
+    "texture": "<surface treatment: fine film grain, paper, soft glow, halftone, or none>" },
   "needsVoiceover": true,
   "musicDirection": "<genre, tempo, instrumentation, and how it builds>",
+  "score": { "tempo": 72, "key": "<C|C#|D|Eb|E|F|F#|G|Ab|A|Bb|B>", "mode": "<major|minor|dorian|lydian>", "progression": ["<4 roman numerals, one chord per bar, e.g. i VI III VII>"],
+    "instruments": ["<from: pad, bass, pluck, strings, pulse — what the synthesised score should play>"] },
   "scenes": [ {
     "index": 0, "durationSec": 4, "purpose": "<hook|context|problem|mechanism|evidence|reveal|demonstration|emotion|resolution|cta>",
     "narration": "<the spoken line for this shot, or empty>",
     "textRole": "<${TEXT_ROLES.join('|')}>", "onScreenText": "<only for headline/cta: <= 6 words, NOT a repeat of the narration>",
-    "render": "<${RENDER_KINDS.join('|')}>",
+    "render": "<${RENDER_KINDS.join('|')}>", "stockQuery": "<only for render stock: 2-4 words to search>",
+    "kit": "<only for scene3d or motion2d, the skill kit its motion designer needs: kinetic-type (animated words), diagram (a mechanism or flow), data (a chart or numbers), ui (a product screen), illustration (a drawn scene), or base>",
     "visual": "<what the viewer sees, concretely: subject, setting, action, in one or two sentences>",
     "imagePrompt": "<a self-contained description of the frame for the renderer: subject, materials, colours from the palette, lighting, depth>",
     "shot": { "size": "<${SHOT_SIZES.join('|')}>", "camera": "<${CAMERA_MOVES.join('|')}>",
       "subjectMotion": "<what moves inside the frame and how>", "composition": "<where the subject sits, negative space for text>", "lighting": "" },
-    "mood": "", "transition": "<${TRANSITIONS.join('|')}: the cut INTO this shot>", "sfx": "<a sound cue or empty>"
+    "energy": <0.0-1.0: how hard the music drives under this shot>, "mood": "", "transition": "<${TRANSITIONS.join('|')}: the cut INTO this shot>", "sfx": "<a sound cue or empty>"
   } ]
 }`;
 
-function blueprintPrompt(settings: ProjectSettings, caps: Capabilities, brand: BrandContext | null | undefined, feedback: string[]): string {
+export function blueprintPrompt(settings: ProjectSettings, caps: Capabilities, brand: BrandContext | null | undefined, feedback: string[]): string {
   const target = settings.targetDurationSec > 0 ? settings.targetDurationSec : 30;
   const words = Math.round(target * NARRATION_WPS);
   return [
@@ -149,7 +171,7 @@ function blueprintPrompt(settings: ProjectSettings, caps: Capabilities, brand: B
     '   Separate what the brief says from what you assume. Do not invent statistics, prices, specifications,',
     '   testimonials or endorsements; if the idea needs a fact you do not know, phrase around it and list it in avoidClaims.',
     '2. Choose the creative approach the FORMAT calls for — different ideas must not look alike:',
-    '   ad / promo: sensory hero imagery, slow reveals, very little copy, end on the product and one tagline.',
+    '   ad / promo: sensory hero imagery, bold reveals on the beat, very little copy, end on the product and one tagline.',
     '   documentary: establish the world, show the stakes and the evidence, measured narration, a reflective close.',
     '   explainer: a question or problem, then the mechanism shown visually step by step (diagrams, metaphors), one takeaway.',
     '   launch: tension of the problem, the reveal, two or three benefit beats, a clear call to action.',
@@ -164,12 +186,18 @@ function blueprintPrompt(settings: ProjectSettings, caps: Capabilities, brand: B
     '   through the palette, the lighting and recurring motifs.',
     '5. Art-direct it: a palette of 3 to 5 colours that fits the subject and emotion, one typeface, lighting, how things',
     '   move and how the edit breathes. Use the palette inside every imagePrompt.',
+    '6. Set the mode: "explainer" when the film teaches, "promo" when it sells or launches; follow that director\'s rules below.',
+    '7. Pick the design preset whose look fits the idea (its fonts and layout atoms are kept; your palette is mapped onto it),',
+    '   then name the motion personality and the texture every shot will share. Design presets:',
+    presetMenu(),
     '',
     'TEXT DISCIPLINE (one message on screen at a time):',
     '- The narration is shown as captions automatically for shots with textRole "caption". Never repeat narration words in onScreenText.',
     '- "headline": a short, punchy line (max 6 words) shown big INSTEAD of captions for that shot. Use for the hook, a key',
     '  turn or the reveal: at most a third of the shots.',
     '- "cta": the final call to action or tagline (max 6 words). "none": the image speaks alone.',
+    '',
+    craftFor('concept', 'idea_only'),
     '',
     feedback.length ? ['A previous draft was rejected. Fix ALL of these problems:', ...feedback.map((f, i) => `${i + 1}. ${f}`), ''].join('\n') : '',
     'Reply with ONLY a JSON object, no markdown fences, of exactly this shape:',
@@ -188,13 +216,17 @@ export function sanitizeBlueprint(data: any): CreativeConcept {
   const scenes = sanitizeScenes(Array.isArray(data?.scenes) ? data.scenes : []).map((s, i): StoryboardScene => {
     const raw = data.scenes[i] ?? {};
     const textRole = pick(TEXT_ROLES, raw.textRole, s.narration ? 'caption' : 'none');
+    const render = pick(RENDER_KINDS, raw.render, 'scene3d');
     return {
       ...s,
       index: i, // re-index: the storyboard order is the truth, never a model-written index
       durationSec: Math.max(2, Math.min(12, s.durationSec || 4)),
       textRole,
       onScreenText: textRole === 'headline' || textRole === 'cta' ? s.onScreenText : undefined,
-      render: pick(RENDER_KINDS, raw.render, 'scene3d'),
+      render,
+      ...(raw.render === 'stock' ? { stockQuery: str(raw.stockQuery, 80) || queryFrom(String(s.visual ?? '')) } : {}),
+      kit: render === 'scene3d' || render === 'motion2d' ? pick(SHOT_KIT_NAMES, raw.kit, 'base') : undefined,
+      energy: Math.max(0, Math.min(1, Number(raw.energy ?? 0.5) || 0)),
       transition: pick(TRANSITIONS, raw.transition, i === 0 ? 'fade' : 'dissolve'),
       shot: {
         size: pick(SHOT_SIZES, raw.shot?.size, 'medium'),
@@ -207,11 +239,13 @@ export function sanitizeBlueprint(data: any): CreativeConcept {
   });
   const palette = strList(data?.direction?.palette, 5).filter((c) => HEX.test(c));
   return {
+    mode: pick(MODES, data?.mode, 'explainer'),
     concept: str(data?.concept, 1000),
     narrative: str(data?.narrative, 4000),
     toneAndStyle: str(data?.toneAndStyle, 1000),
     musicDirection: str(data?.musicDirection, 1000),
     needsVoiceover: data?.needsVoiceover !== false,
+    ...(data?.score && typeof data.score === 'object' ? { score: data.score } : {}),
     scenes,
     analysis: {
       subject: str(data?.analysis?.subject, 300), message: str(data?.analysis?.message, 500),
@@ -225,6 +259,9 @@ export function sanitizeBlueprint(data: any): CreativeConcept {
       typeface: pick(BLUEPRINT_FONTS, data?.direction?.typeface, 'Segoe UI'),
       lighting: str(data?.direction?.lighting, 300), motionLanguage: str(data?.direction?.motionLanguage, 300),
       editingLanguage: str(data?.direction?.editingLanguage, 300), rationale: str(data?.direction?.rationale, 600),
+      grade: pick(GRADES, data?.direction?.grade, 'auto'),
+      preset: FRAME_PRESETS.includes(String(data?.direction?.preset)) ? String(data.direction.preset) : DEFAULT_PRESET,
+      motionPersonality: str(data?.direction?.motionPersonality, 300), texture: str(data?.direction?.texture, 200),
     },
   };
 }
@@ -248,6 +285,7 @@ export function blueprintProblems(c: CreativeConcept, targetSec: number, caps: C
       out.push(`Shot ${s.index + 1}: onScreenText repeats the narration; make it a distinct headline or use textRole "caption".`);
     if (s.onScreenText && s.onScreenText.split(/\s+/).length > 8) out.push(`Shot ${s.index + 1}: on-screen text is too long (max 6 words).`);
     if (s.render === 'still' && !caps.stills) out.push(`Shot ${s.index + 1}: render "still" is not available here; use scene3d or motion2d.`);
+    if (s.render === 'stock' && !caps.stock) out.push(`Shot ${s.index + 1}: render "stock" is not available here; use scene3d or motion2d.`);
   }
   for (let i = 1; i < n; i++) {
     const a = c.scenes[i - 1]!.shot, b = c.scenes[i]!.shot;

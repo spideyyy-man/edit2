@@ -346,4 +346,78 @@ CREATE INDEX production_events_idx ON production_events(production_id, id DESC);
   `
 ALTER TABLE assets ADD COLUMN role_auto boolean NOT NULL DEFAULT false;
 `,
+  // 6: approval levels. requires_approval still means "this stage is a gate". approval_mode says how a gate is
+  // approved (decide: the person; review: auto-approved then flagged needs_review; trust: auto-approved) and is
+  // NULL for non-gate (technical) stages, which have no mode. Existing gates keep today's behaviour: decide.
+  `
+ALTER TABLE production_stages ADD COLUMN approval_mode text CHECK (approval_mode IN ('decide','review','trust'));
+ALTER TABLE production_stages ADD COLUMN needs_review boolean NOT NULL DEFAULT false;
+UPDATE production_stages SET approval_mode = 'decide' WHERE requires_approval;
+ALTER TABLE productions ADD COLUMN approval_preset text NOT NULL DEFAULT 'approval' CHECK (approval_preset IN ('approval','balanced','autonomous'));
+`,
+  // 7: a production waits (paused) while Claude's usage limit is reached; resume_at is when the limit resets.
+  `
+ALTER TABLE productions DROP CONSTRAINT productions_status_check;
+ALTER TABLE productions ADD CONSTRAINT productions_status_check CHECK (status IN ('active','paused','completed','failed','cancelled'));
+ALTER TABLE productions ADD COLUMN pause_reason text;
+ALTER TABLE productions ADD COLUMN resume_at timestamptz;
+`,
+  // 8: keep finished shots across a usage-limit pause. paused_run marks a stage whose last run ended in that pause
+  // (so its next run is a resume); each shot is stored as soon as it is made, keyed by a hash of what shaped it.
+  `
+ALTER TABLE production_stages ADD COLUMN paused_run boolean NOT NULL DEFAULT false;
+CREATE TABLE production_shot_cache (
+  production_id uuid NOT NULL REFERENCES productions(id) ON DELETE CASCADE,
+  stage_key text NOT NULL,
+  shot_hash text NOT NULL,
+  asset_id uuid NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+  made jsonb NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (production_id, stage_key, shot_hash)
+);
+`,
+  // 9: consecutive low-memory pauses of a production's heavy stage (reset when the stage starts), so the wait is bounded.
+  `
+ALTER TABLE productions ADD COLUMN memory_pauses integer NOT NULL DEFAULT 0;
+`,
+  // 10: clients and their brand profiles (spec 2026-12-10 §3c). liked / disliked are the client's feedback memory.
+  // Deleting a client leaves its productions running with no client.
+  `
+CREATE TABLE clients (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  workspace_id uuid NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  name text NOT NULL,
+  tone text NOT NULL DEFAULT '',
+  colors text[] NOT NULL DEFAULT '{}',
+  fonts text[] NOT NULL DEFAULT '{}',
+  "references" text NOT NULL DEFAULT '',
+  notes text NOT NULL DEFAULT '',
+  liked text[] NOT NULL DEFAULT '{}',
+  disliked text[] NOT NULL DEFAULT '{}',
+  logo_path text,
+  archived_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX clients_ws_idx ON clients(workspace_id, name);
+ALTER TABLE productions ADD COLUMN client_id uuid REFERENCES clients(id) ON DELETE SET NULL;
+CREATE INDEX productions_client_idx ON productions(client_id);
+`,
+  // 11: production templates (spec 2026-12-10 §3c, M3b): a saved setup a new production copies, so editing a
+  // template never reaches a production made from it. scenario NULL = auto-detect from the media.
+  `
+CREATE TABLE production_templates (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  workspace_id uuid NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  name text NOT NULL,
+  scenario text CHECK (scenario IN ('video_plus_audio','audio_only','video_only','idea_only')),
+  approval_preset text NOT NULL CHECK (approval_preset IN ('approval','balanced','autonomous')),
+  client_id uuid REFERENCES clients(id) ON DELETE SET NULL,
+  settings jsonb NOT NULL DEFAULT '{}'::jsonb,
+  created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX production_templates_ws_idx ON production_templates(workspace_id, name);
+`,
 ];

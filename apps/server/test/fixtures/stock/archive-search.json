@@ -1,0 +1,31 @@
+{
+ "responseHeader": {
+  "status": 0,
+  "QTime": 183,
+  "params": {
+   "query": "(((text:ocean OR text:ocean OR text__reviews:ocean)(text:waves OR text:waves OR text__reviews:waves)) OR (text:&quot;ocean waves&quot; OR text:&quot;ocean waves&quot; OR text__reviews:&quot;ocean waves&quot;)) AND mediatype:movies",
+   "qin": "ocean waves AND mediatype:movies",
+   "fields": "identifier,title,creator,licenseurl",
+   "wt": "json",
+   "rows": 5,
+   "start": 0
+  }
+ },
+ "response": {
+  "numFound": 1369,
+  "start": 0,
+  "docs": [
+   {
+    "creator": "Amy Lohrman",
+    "identifier": "ocean-wave",
+    "licenseurl": "http://creativecommons.org/publicdomain/zero/1.0/",
+    "title": "Ocean Wave"
+   },
+   {
+    "identifier": "nc-example",
+    "title": "NC example",
+    "licenseurl": "http://creativecommons.org/licenses/by-nc/3.0/"
+   }
+  ]
+ }
+}

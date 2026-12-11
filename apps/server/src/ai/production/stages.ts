@@ -5,19 +5,31 @@ import { RoughCutRequestSchema, type AssetRole } from '@cutroom/shared';
 import type { AssetRow, Ctx } from '../../http';
 import type { Providers } from '../../providers';
 import { enqueue } from '../../jobs';
+import { rethrowIfLimit } from '../../claude/controller';
 import { loadTimeline } from '../../routes/projects';
 import { projectQc } from '../../qc';
 import { blackEdgeCuts, keepRanges, proposeCuts, type EnergyAt, type TranscriptSeg } from '../../editing';
 import { ffmpeg, loudnessEnvelope, probe, SAFE_INPUT } from '../../media/ffmpeg';
 import { computeSync } from '../../processing';
-import { localImageProvider, renderAmbientBed, resolveImageChoice, selectImageProvider, selectTtsProvider } from '../../providers/media';
-import { stockProviders } from '../../providers/stock';
+import { localImageProvider, piperTtsProvider, renderAmbientBed, resolveImageChoice, selectImageProvider, selectTtsProvider, type TtsProvider } from '../../providers/media';
+import { downloadStock, stockProviders } from '../../providers/stock';
 import { proposeIdeaBlueprint, type Capabilities } from '../blueprint';
 import { renderSceneToVideo, resolveVisualEngine, sceneRenderStatus, SCENE_HW_MS, SCENE_SW_MS, SCENE_AUTHOR_MS, SCENE_RENDER_MAX } from '../../providers/sceneRender';
 import { authorSceneCode, buildSceneHtml } from '../sceneCode';
 import { proposeConcept, reviseScenes } from '../creative';
-import { classifyIntake, isMusicSummary, type AssetSummary, type IntakeResult, type Scenario } from '../intake';
+import { classifyIntake, isMusicSummary, type AssetSummary, type IntakeResult } from '../intake';
 import { ideaVisuals } from './ideaVisuals';
+import { recipeFor } from './recipes';
+import { planCutaways, sourceCutaways, toTimelineSegments } from './broll';
+import { planSfxCues, type CueShot } from './sfxCues';
+import { synthSfx } from '../../media/sfxSynth';
+import { adoptedGrade } from '../../render/grade';
+import { renderPreview } from './preview';
+import { engagementIssues, engagementMisses, measureEngagement, type EngagementReport } from './engagement';
+import { ideaQc } from './ideaQc';
+import { brandFor } from './brand';
+import { ideaShotTimings, timingTotal } from './ideaTiming';
+import { renderScore, sanitizeScore } from '../../media/scoreSynth';
 import { composeProductionTimeline, ingestGenerated, projectFrame, type ComposeScene, type VisualItem } from './compose';
 import { getStages, invalidateStages, logEvent, type ExecCtx, type ProductionRow, type StageDef, type StageExecutor, type StageOutcome, type StageRow } from './engine';
 
@@ -47,15 +59,6 @@ const META: Record<string, Meta> = {
   export: { title: 'Export', kind: 'technical', approval: false },
 };
 
-// Per-scenario ordered stage lists (directive §5).
-const ORDER: Record<Scenario, string[]> = {
-  video_plus_audio: ['analyze', 'transcribe', 'sync', 'roughcut', 'broll', 'graphics', 'captions', 'sound', 'compose', 'qc', 'export'],
-  audio_only: ['analyze', 'transcribe', 'concept', 'storyboard', 'visuals', 'graphics', 'captions', 'sound', 'compose', 'qc', 'export'],
-  video_only: ['analyze', 'transcribe', 'concept', 'roughcut', 'voiceover', 'music', 'broll', 'graphics', 'captions', 'sound', 'compose', 'qc', 'export'],
-  idea_only: ['concept', 'script', 'storyboard', 'voiceover', 'visuals', 'music', 'graphics', 'captions', 'sound', 'compose', 'qc', 'export'],
-  empty: [],
-};
-
 /**
  * Builds the persisted stage plan for a scenario. Applicability (and skip reasons) come from the
  * deterministic intake classifier, so irrelevant stages are never forced on the user. Dependencies
@@ -63,7 +66,7 @@ const ORDER: Record<Scenario, string[]> = {
  */
 export function planProductionStages(intake: IntakeResult): StageDef[] {
   const scenario = intake.scenario;
-  const keys = ORDER[scenario] ?? [];
+  const keys = recipeFor(scenario)?.stages ?? [];
   const plan = new Map(intake.stagePlan.map((s) => [s.key, s]));
   const hasSpeech = intake.stagePlan.find((s) => s.key === 'transcript')?.applies ?? false;
 
@@ -245,7 +248,7 @@ async function runConcept(ec: ExecCtx): Promise<StageOutcome> {
   const { settings } = await projectFrame(ec.ctx, ec.production.project_id);
   if (ec.production.scenario === 'idea_only') {
     const caps = await ideaCapabilities(ec);
-    const res = await proposeIdeaBlueprint(ec.providers.claude, { settings, caps, feedback: await stageFeedback(ec) }, ec.signal);
+    const res = await proposeIdeaBlueprint(ec.providers.claude, { settings, caps, brand: await brandFor(ec.ctx, ec.production), feedback: await stageFeedback(ec) }, ec.signal);
     if (!res.ok || !res.concept) throw new Error(res.reason);
     return { outputs: { ...res.concept, capabilities: caps, problems: res.problems, model: res.model, costUsd: res.costUsd }, reasoning: res.reason };
   }
@@ -260,7 +263,7 @@ async function runConcept(ec: ExecCtx): Promise<StageOutcome> {
     'SELECT t.segments FROM transcripts t JOIN assets a ON a.id=t.asset_id WHERE a.project_id=$1 ORDER BY t.created_at LIMIT 1', [ec.production.project_id]);
   const transcriptExcerpt = tr?.segments?.length ? tr.segments.map((s) => s.text).join(' ').slice(0, 4000) : undefined;
   const res = await proposeConcept(ec.providers.claude, {
-    scenario: ec.production.scenario, settings, assetSummaries: descriptions, transcriptExcerpt, feedback: await stageFeedback(ec),
+    scenario: ec.production.scenario, settings, brand: await brandFor(ec.ctx, ec.production), assetSummaries: descriptions, transcriptExcerpt, feedback: await stageFeedback(ec),
   }, ec.signal);
   if (!res.ok || !res.concept) throw new Error(res.reason);
   return {
@@ -275,7 +278,7 @@ const concept = runConcept;
  * The person's change requests on this stage since it was last approved, oldest first. An approval
  * means the feedback was addressed, so older requests are not re-applied to a later version.
  */
-async function stageFeedback(ec: ExecCtx): Promise<string[]> {
+export async function stageFeedback(ec: ExecCtx): Promise<string[]> {
   const rows = await ec.ctx.db.query<{ decision: string; feedback: string | null }>(
     'SELECT decision, feedback FROM production_approvals WHERE stage_id=$1 ORDER BY created_at, id', [ec.stage.id]);
   const lastApproval = rows.map((r) => r.decision).lastIndexOf('approved');
@@ -288,7 +291,7 @@ async function revisedScenes(ec: ExecCtx, scenes: any[], focus: 'script' | 'stor
   if (!feedback.length) return { scenes, revised: 0 };
   const { settings } = await projectFrame(ec.ctx, ec.production.project_id);
   const c = ec.upstream.concept ?? {};
-  const res = await reviseScenes(ec.providers.claude, { settings, concept: c, scenes, feedback, focus }, ec.signal);
+  const res = await reviseScenes(ec.providers.claude, { settings, brand: await brandFor(ec.ctx, ec.production), concept: c, scenes, feedback, focus, scenario: ec.production.scenario }, ec.signal);
   // Never hand back the same version as if the feedback had been applied.
   if (!res.ok) throw new Error(`Could not apply your feedback: ${res.reason}`);
   return { scenes: res.scenes, revised: feedback.length };
@@ -332,6 +335,7 @@ const storyboard: StageExecutor = async (ec) => {
     ...(s.textRole ? { textRole: s.textRole } : {}),
     ...(s.render ? { render: s.render } : {}),
     ...(s.shot ? { shot: s.shot } : {}),
+    ...(typeof s.energy === 'number' ? { energy: s.energy } : {}),
   }));
   return {
     outputs: { scenes },
@@ -429,6 +433,7 @@ const visuals: StageExecutor = async (ec) => {
             if (!authored.ok || !authored.code) throw new Error(authored.reason);
             html = await buildSceneHtml(authored.code, { width, height });
           } catch (e) {
+            rethrowIfLimit(e);
             await ec.log(`Scene ${i + 1}: scene-code attempt ${attempt} failed (${(e as Error).message})${attempt < 2 ? ' — retrying' : '; using a still instead'}.`, 'warn');
           }
         }
@@ -557,19 +562,42 @@ const roughcut: StageExecutor = async (ec) => {
   };
 };
 
-const voiceover: StageExecutor = async (ec) => {
-  const list = await assets(ec.ctx, ec.production.project_id);
-  const uploaded = list.find((a) => a.role === 'voiceover' && a.status === 'ready');
-  if (uploaded) return { outputs: { assetId: uploaded.id, source: 'uploaded' }, reasoning: `Using uploaded voiceover "${uploaded.name}".` };
-  const tts = selectTtsProvider(ec.ctx.cfg);
-  if (!tts) {
-    return {
-      outputs: { source: 'unavailable' },
-      reasoning: 'No text-to-speech provider configured (set OPENAI_API_KEY, or upload a voiceover). Narration stays a written script — the video will not be voiced.',
-      skip: true, skipReason: 'No TTS provider configured.',
-    };
-  }
-  if (ec.production.scenario === 'idea_only') return voiceIdeaLines(ec, tts);
+/**
+ * Voiceover: an uploaded one wins; otherwise the configured TTS voices the narration. A Kokoro failure
+ * redoes the whole narration with Piper (when configured), so the film never mixes two voices.
+ */
+export function voiceoverExecutor(deps: { select?: typeof selectTtsProvider; piper?: typeof piperTtsProvider } = {}): StageExecutor {
+  return async (ec) => {
+    const list = await assets(ec.ctx, ec.production.project_id);
+    const uploaded = list.find((a) => a.role === 'voiceover' && a.status === 'ready');
+    if (uploaded) return { outputs: { assetId: uploaded.id, source: 'uploaded' }, reasoning: `Using uploaded voiceover "${uploaded.name}".` };
+    const cfg = ec.ctx.cfg;
+    const tts = (deps.select ?? selectTtsProvider)(cfg);
+    if (!tts) {
+      return {
+        outputs: { source: 'unavailable' },
+        reasoning: 'No text-to-speech provider configured (set OPENAI_API_KEY, or upload a voiceover). Narration stays a written script — the video will not be voiced.',
+        skip: true, skipReason: 'No TTS provider configured.',
+      };
+    }
+    const voice = (t: TtsProvider) => (ec.production.scenario === 'idea_only' ? voiceIdeaLines(ec, t) : voiceScript(ec, t));
+    if (!tts.name.startsWith('kokoro:') || !(cfg.piperPath && cfg.piperVoice)) return voice(tts);
+    try {
+      return await voice(tts);
+    } catch (e) {
+      if (ec.signal.aborted) throw e;
+      const why = e instanceof Error ? e.message : String(e);
+      const out = await voice((deps.piper ?? piperTtsProvider)(cfg)).catch((p: unknown) => {
+        throw new Error(`Kokoro failed (${why}); Piper also failed (${p instanceof Error ? p.message : String(p)}).`);
+      });
+      await ec.log(`Kokoro failed (${why}); used Piper.`, 'warn');
+      return out;
+    }
+  };
+}
+
+/** Voices the whole script as one narration file (every scenario but idea_only). */
+async function voiceScript(ec: ExecCtx, tts: TtsProvider): Promise<StageOutcome> {
   const script = String(
     ec.upstream.script?.fullScript
       ?? (Array.isArray(ec.upstream.concept?.scenes) ? ec.upstream.concept.scenes.map((s: any) => s.narration).filter(Boolean).join(' ') : ''),
@@ -590,7 +618,7 @@ const voiceover: StageExecutor = async (ec) => {
   } finally {
     await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
   }
-};
+}
 
 /**
  * Idea-only narration, voiced LINE BY LINE so the edit can cut on the words: each storyboard line is
@@ -636,12 +664,42 @@ async function voiceIdeaLines(ec: ExecCtx, tts: NonNullable<ReturnType<typeof se
   }
 }
 
+/**
+ * Idea-only score: the blueprint's music direction (key, mode, tempo, progression, instruments) played
+ * by the offline synthesiser, with an energy curve that follows the shots' planned intensity on the
+ * edit's real timings, so the music builds into the reveal and settles on the ending.
+ */
+async function scoreIdea(ec: ExecCtx, shots: any[]): Promise<StageOutcome> {
+  const timings = ideaShotTimings(
+    shots.map((x, i) => ({ index: Number.isFinite(x.index) ? x.index : i, durationSec: Number(x.durationSec) || 4, transition: x.transition })),
+    Array.isArray(ec.upstream.voiceover?.lines) ? ec.upstream.voiceover.lines : [],
+  );
+  const total = timingTotal(timings) + 1;
+  const energy = timings.map((t, i) => ({ at: t.start + t.length / 2, level: typeof shots[i]?.energy === 'number' ? shots[i].energy : 0.5 }));
+  const spec = sanitizeScore({ ...(ec.upstream.concept?.score ?? {}), energy: [{ at: 0, level: energy[0]?.level ?? 0.3 }, ...energy] }, total);
+  const dir = path.join(ec.ctx.cfg.tmpDir, `score-${crypto.randomBytes(4).toString('hex')}`);
+  await fsp.mkdir(dir, { recursive: true });
+  try {
+    const out = path.join(dir, 'score.m4a');
+    await ec.log(`Synthesising the score: ${spec.key} ${spec.mode}, ${spec.tempo} BPM, ${spec.progression.join('-')}, ${spec.instruments.join(' + ')}…`);
+    await renderScore(ec.ctx.cfg, spec, total, out, ec.signal);
+    const ing = await ingestGenerated(ec.ctx, ec.production.project_id, out, 'Score (synthesised)', 'music');
+    return {
+      outputs: { assetId: ing.assetId, source: 'local:score-synth', remote: false, spec },
+      reasoning: `Synthesised an original score offline from the music direction: ${spec.key} ${spec.mode} at ${spec.tempo} BPM (${spec.progression.join('-')}), ${spec.instruments.join(', ')}, following the shots' energy. Synthesised, not a licensed recording.`,
+      producedAssets: [{ assetId: ing.assetId, provider: 'local:score-synth', source: 'rule', meta: { spec } }],
+    };
+  } finally { await fsp.rm(dir, { recursive: true, force: true }).catch(() => {}); }
+}
+
 const music: StageExecutor = async (ec) => {
   const list = await assets(ec.ctx, ec.production.project_id);
   const track = list.find((a) => a.kind === 'audio' && isMusicAsset(a));
   if (track) return { outputs: { assetId: track.id, source: 'uploaded' }, reasoning: `Using uploaded music "${track.name}".` };
   // Keyless ambient bed so an otherwise-silent GENERATED video (idea-only) is scored instead of mute.
   // Genuinely-synthesised audio (labelled 'rule', not a licensed track); the loudness QC pass levels it.
+  const shots = (ec.upstream.storyboard?.scenes ?? []) as any[];
+  if (ec.production.scenario === 'idea_only' && shots.some((x) => x?.shot)) return scoreIdea(ec, shots);
   if (ec.production.scenario === 'idea_only') {
     const { settings } = await projectFrame(ec.ctx, ec.production.project_id);
     const seconds = Math.max(8, Math.min(90, Number(settings.targetDurationSec) || 20)) + 2;
@@ -670,8 +728,32 @@ const music: StageExecutor = async (ec) => {
 const broll: StageExecutor = async (ec) => {
   const list = await assets(ec.ctx, ec.production.project_id);
   const candidates = list.filter((a) => a.role === 'broll' && (a.kind === 'video' || a.kind === 'image'));
-  if (!candidates.length) return { outputs: { items: [] }, reasoning: 'No B-roll assets uploaded.', skip: true, skipReason: 'No B-roll assets.' };
-  return { outputs: { items: candidates.map((a) => ({ assetId: a.id, name: a.name })) }, reasoning: `${candidates.length} B-roll asset(s) available for the cut.` };
+  // The person's own B-roll comes first; stock is only searched when they uploaded none.
+  // shortcut: uploaded B-roll is listed, not auto-placed; place it with proposeBroll when that is wanted.
+  if (candidates.length) return { outputs: { items: candidates.map((a) => ({ assetId: a.id, name: a.name })) }, reasoning: `${candidates.length} B-roll asset(s) available for the cut.` };
+  const providers = stockProviders(ec.ctx.cfg).filter((p) => p.kinds.includes('video') || p.kinds.includes('image'));
+  if (!providers.length) return { outputs: { items: [] }, reasoning: 'No B-roll uploaded and no stock source is on.', skip: true, skipReason: 'No B-roll: upload some, or turn on stock (PEXELS_API_KEY or MEDIA_REMOTE_ENABLED=true).' };
+  // Cutaways land on spoken lines, mapped from source time onto the rough cut.
+  const rc = ec.upstream.roughcut;
+  const transcripts = await transcriptsFor(ec.ctx, ec.production.project_id);
+  const segs = transcripts.get(rc?.videoAssetId) ?? [...transcripts.values()][0] ?? [];
+  const cuts = planCutaways(toTimelineSegments(segs, Array.isArray(rc?.keep) ? rc.keep : undefined));
+  if (!cuts.length) return { outputs: { items: [] }, reasoning: 'No spoken lines to cut away on.', skip: true, skipReason: 'No transcript lines to place B-roll on.' };
+  const { width, height, settings } = await projectFrame(ec.ctx, ec.production.project_id);
+  const dir = path.join(ec.ctx.cfg.tmpDir, `broll-${crypto.randomBytes(4).toString('hex')}`);
+  await ec.log(`Searching stock (${providers.map((p) => p.name).join(', ')}) for ${cuts.length} cutaway(s)…`);
+  try {
+    const r = await sourceCutaways({ cfg: ec.ctx.cfg, ctl: ec.providers.claude, providers, frame: { width, height, fps: settings.fps }, dir, signal: ec.signal }, cuts,
+      async (file, name) => (await ingestGenerated(ec.ctx, ec.production.project_id, file, name, 'broll')).assetId);
+    if (!r.items.length) return { outputs: { items: [], misses: r.misses }, reasoning: `No usable B-roll found: ${r.misses[0] ?? 'no results'}.`, skip: true, skipReason: `No usable B-roll found (${(r.misses[0] ?? 'no results').slice(0, 200)}).` };
+    return {
+      outputs: { items: r.items, misses: r.misses },
+      reasoning: `Placed ${r.items.length} stock cutaway(s) from ${[...new Set(r.items.map((i) => i.provider))].join(', ')}${r.misses.length ? `; ${r.misses.length} line(s) had nothing that fit` : ''}.`,
+      producedAssets: r.items.map((i) => ({ assetId: i.assetId, provider: i.provider, source: 'real' as const, meta: { kind: 'broll', title: i.title, author: i.author, sourceUrl: i.sourceUrl, license: i.licence, atSec: i.atSec } })),
+    };
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
 };
 
 const graphics: StageExecutor = async (ec) => {
@@ -691,12 +773,74 @@ const captions: StageExecutor = async (ec) => {
 };
 
 const sound: StageExecutor = async (ec) => {
-  const dir = ec.upstream.concept?.musicDirection ?? '';
-  return { outputs: { musicDirection: dir, ducking: true }, reasoning: 'Sound layout: dialogue over a ducked music bed; limiter on the master at export.' };
+  const base = { musicDirection: ec.upstream.concept?.musicDirection ?? '', ducking: true };
+  const layout = 'Sound layout: dialogue over a ducked music bed; limiter on the master at export.';
+  const scenario = ec.production.scenario;
+  const cfg = ec.ctx.cfg;
+  // Where the cuts are: the storyboard's shots for generated films, the B-roll cutaways over footage.
+  const sb = (ec.upstream.storyboard?.scenes ?? ec.upstream.concept?.scenes ?? []) as any[];
+  let shots: CueShot[];
+  let durationSec: number | undefined;
+  if ((scenario === 'idea_only' || scenario === 'audio_only') && Array.isArray(sb) && sb.length) {
+    const timings = ideaShotTimings(sb.map((s, i) => ({ index: Number.isFinite(s.index) ? s.index : i, durationSec: Number(s.durationSec) || 4, transition: s.transition })),
+      Array.isArray(ec.upstream.voiceover?.lines) ? ec.upstream.voiceover.lines : []);
+    shots = sb.map((s, i) => ({ start: timings[i]?.start ?? 0, length: timings[i]?.length ?? 4, textRole: s.textRole, purpose: s.purpose, transition: s.transition, sfx: s.sfx }));
+  } else {
+    const items = (Array.isArray(ec.upstream.broll?.items) ? ec.upstream.broll.items : []).filter((i: any) => Number.isFinite(i?.atSec));
+    shots = [{ start: 0, length: items[0]?.atSec ?? 0 }, ...items.map((i: any) => ({ start: Number(i.atSec), length: Number(i.durationSec) || 2 }))];
+    const keep = ec.upstream.roughcut?.keep;
+    if (Array.isArray(keep) && keep.length) durationSec = keep.reduce((t: number, k: { start: number; end: number }) => t + (k.end - k.start), 0);
+  }
+  const cues = planSfxCues(shots, { maxPerMin: (recipeFor(scenario)?.engagement.minSfxPerMin ?? 2) * 2, durationSec });
+  if (!cues.length) return { outputs: { ...base, cues: [] }, reasoning: `${layout} No cut points to cue effects on.` };
+
+  const dir = path.join(cfg.tmpDir, `sfx-${crypto.randomBytes(4).toString('hex')}`);
+  await fsp.mkdir(dir, { recursive: true });
+  const synthAsset = new Map<string, string>();
+  const placed: { atSec: number; kind?: string; assetId: string; gainDb: number; durationSec: number; label: string }[] = [];
+  const notes: string[] = [];
+  const produced: NonNullable<StageOutcome['producedAssets']> = [];
+  try {
+    for (const c of cues) {
+      if (c.kind) {
+        if (!synthAsset.has(c.kind)) {
+          const f = path.join(dir, `${c.kind}.wav`);
+          await synthSfx(cfg, c.kind, f);
+          const ing = await ingestGenerated(ec.ctx, ec.production.project_id, f, `SFX — ${c.kind}`, 'sfx');
+          synthAsset.set(c.kind, ing.assetId);
+          produced.push({ assetId: ing.assetId, provider: 'local:sfx-synth', source: 'rule', meta: { kind: 'sfx', effect: c.kind } });
+        }
+        placed.push({ atSec: c.atSec, kind: c.kind, assetId: synthAsset.get(c.kind)!, gainDb: c.gainDb, durationSec: c.durationSec, label: `SFX ${c.kind}` });
+        continue;
+      }
+      // A storyboard cue no synth matches: search licence-clean effects when remote media is allowed.
+      const search = stockProviders(cfg).find((p) => p.kinds.includes('sfx'));
+      if (!search) { notes.push(`"${c.query}" skipped: sound-effect search is off (MEDIA_REMOTE_ENABLED).`); continue; }
+      try {
+        const [hit] = await search.search(c.query!, 'sfx', ec.signal, 3);
+        if (!hit) { notes.push(`"${c.query}": no licence-clean effect found.`); continue; }
+        const file = await downloadStock(cfg, hit.downloadUrl, path.join(dir, `q-${placed.length}`), ec.signal);
+        const ing = await ingestGenerated(ec.ctx, ec.production.project_id, file, `SFX — ${hit.title ?? c.query}`.slice(0, 120), 'sfx');
+        placed.push({ atSec: c.atSec, assetId: ing.assetId, gainDb: c.gainDb, durationSec: Math.min(3, hit.durationSec ?? c.durationSec), label: `SFX ${c.query}` });
+        produced.push({ assetId: ing.assetId, provider: hit.provider, source: 'real', meta: { kind: 'sfx', title: hit.title, author: hit.author, sourceUrl: hit.sourceUrl, license: hit.license } });
+      } catch (e) {
+        if (ec.signal.aborted) throw e;
+        notes.push(`"${c.query}": search failed (${(e as Error).message}).`);
+      }
+    }
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+  return {
+    outputs: { ...base, cues: placed, notes },
+    reasoning: `${layout} ${placed.length} sound effect(s) cued on the cut at -6 dB${notes.length ? `; ${notes.length} cue(s) skipped` : ''}.`,
+    producedAssets: produced,
+  };
 };
 
 const compose: StageExecutor = async (ec) => {
-  const list = await assets(ec.ctx, ec.production.project_id);
+  // Sound effects arrive as cues by asset id; left in the list, a 0.7 s whoosh could be picked as the main audio.
+  const list = (await assets(ec.ctx, ec.production.project_id)).filter((a) => a.role !== 'sfx');
   const scenario = ec.production.scenario;
   const sb = (ec.upstream.storyboard?.scenes ?? ec.upstream.concept?.scenes ?? []) as any[];
   const visualItems = (ec.upstream.visuals?.items ?? []) as VisualItem[];
@@ -713,6 +857,13 @@ const compose: StageExecutor = async (ec) => {
   const music = list.find((a) => a.kind === 'audio' && isMusicAsset(a) && a.status === 'ready') ?? null;
   const transcripts = await transcriptsFor(ec.ctx, ec.production.project_id);
   const captionsFrom = ec.upstream.captions?.from ?? 'none';
+  // The approved art direction's grade becomes the project's, unless the person picked one.
+  const { settings: cur } = await projectFrame(ec.ctx, ec.production.project_id);
+  const grade = adoptedGrade(cur.grade, ec.upstream.concept?.direction?.grade);
+  if (grade) {
+    await ec.ctx.db.query('UPDATE projects SET settings=$2 WHERE id=$1', [ec.production.project_id, JSON.stringify({ ...cur, grade })]);
+    await ec.log(`Colour grade set to ${grade} from the art direction.`);
+  }
 
   // Scenario-specific audio sources.
   let primaryAudio: AssetRow | null = null;
@@ -748,7 +899,9 @@ const compose: StageExecutor = async (ec) => {
 
   const res = await composeProductionTimeline(ec.ctx, ec.production.project_id, ec.production.created_by, {
     scenario, scenes, visuals: visualItems, footage, footageSegments,
-    primaryAudio, audioIsSpeech, sync, voiceover, music,
+    cutaways: (Array.isArray(ec.upstream.broll?.items) ? ec.upstream.broll.items : []).filter((i: any) => Number.isFinite(i?.atSec) && i.assetId),
+    sfxCues: (Array.isArray(ec.upstream.sound?.cues) ? ec.upstream.sound.cues : []).filter((c: any) => Number.isFinite(c?.atSec) && c.assetId),
+    primaryAudio, audioIsSpeech, sync, voiceover, music, brand: await brandFor(ec.ctx, ec.production),
     transcripts, wantCaptions: captionsFrom !== 'none', addCaptionsFromNarration: captionsFrom === 'narration',
     ...(scenario === 'idea_only' ? {
       narrationLines: Array.isArray(ec.upstream.voiceover?.lines) ? ec.upstream.voiceover.lines : undefined,
@@ -825,10 +978,26 @@ const qc: StageExecutor = async (ec) => {
   const base = (await projectQc(ec.ctx, ec.production.project_id, tl.data)).map((i) => ({ severity: i.severity, code: i.stage, message: i.message } as ProdFinding));
   const prod = await productionFindings(ec, tl.data);
   const issues = [...prod, ...base];
+  // Idea-only blueprints are judged on the actual render (preview, frame review, hard rejects, re-makes).
+  const sbq = (ec.upstream.storyboard?.scenes ?? []) as any[];
+  if (ec.production.scenario === 'idea_only' && sbq.some((s) => s?.shot)) return ideaQc(ec, issues.filter((i) => i.code !== 'placeholder_visuals'), waitForJobs);
+  // Every other type is measured on a real preview too; for the person's own footage the misses are notes, never rejects.
+  const recipe = recipeFor(ec.production.scenario);
+  let engagement: EngagementReport | null = null;
+  if (recipe) {
+    try {
+      const preview = await renderPreview(ec, tl, waitForJobs);
+      engagement = await measureEngagement(ec.ctx.cfg, preview.file, tl.data, recipe.engagement.hookSec, ec.signal);
+      issues.push(...engagementIssues(engagementMisses(engagement, recipe.engagement), recipe.engagementBlocks));
+    } catch (e) {
+      if (ec.signal.aborted) throw e;
+      issues.push({ severity: 'warning', code: 'engagement', message: `The engagement check could not run: ${(e as Error).message}` });
+    }
+  }
   const errors = issues.filter((i) => i.severity === 'error');
   const warnings = issues.filter((i) => i.severity === 'warning');
   return {
-    outputs: { revision: tl.revision, issues, errorCount: errors.length, warningCount: warnings.length },
+    outputs: { revision: tl.revision, issues, errorCount: errors.length, warningCount: warnings.length, engagement },
     reasoning: errors.length
       ? `${errors.length} blocking issue(s) to fix before export: ${errors[0]!.message}`
       : warnings.length
@@ -841,6 +1010,8 @@ const exportStage: StageExecutor = async (ec) => {
   const tl = await loadTimeline(ec.ctx, ec.production.project_id);
   const blocking = (await projectQc(ec.ctx, ec.production.project_id, tl.data)).filter((i) => i.severity === 'error');
   if (blocking.length) throw new Error(`Fix ${blocking.length} QC error(s) before export: ${blocking[0]!.message}`);
+  const rejected = ec.upstream.qc?.hardRejects;
+  if (Array.isArray(rejected) && rejected.length) throw new Error(`QC rejected this film for delivery: ${rejected.join(' ')} Revise the production and run QC again.`);
   const exportId = crypto.randomUUID();
   // Export at the project's chosen resolution/fps (the renderer takes the aspect from the project and
   // the resolution from these settings) — honour the user's format instead of forcing 1080p.
@@ -855,7 +1026,7 @@ const exportStage: StageExecutor = async (ec) => {
 };
 
 export const defaultRegistry: Record<string, StageExecutor> = {
-  analyze, transcribe, sync, concept, script, storyboard, visuals, roughcut, voiceover, music, broll, graphics, captions, sound, compose, qc, export: exportStage,
+  analyze, transcribe, sync, concept, script, storyboard, visuals, roughcut, voiceover: voiceoverExecutor(), music, broll, graphics, captions, sound, compose, qc, export: exportStage,
 };
 
 /** Re-derives intake for a project (used when creating a production). */
@@ -913,6 +1084,7 @@ export async function regenerateSceneVisual(
         const ing = await ingestGenerated(ctx, production.project_id, out, `AI visual — scene ${sceneIndex + 1} (regenerated)`, 'broll');
         made = { assetId: ing.assetId, provider: 'claude-render:three', source: 'real', kind: 'video', fallback: false, durationSec: dsec };
       } catch (e) {
+        rethrowIfLimit(e);
         await logEvent(ctx, production.id, 'visuals', 'warn', `Scene ${sceneIndex + 1} re-render failed (${(e as Error).message}); using a still.`);
       }
     }

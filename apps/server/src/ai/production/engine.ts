@@ -1,8 +1,11 @@
 import crypto from 'node:crypto';
-import type { ApprovalDecision, ProductionScenario, StageState } from '@cutroom/shared';
+import type { ApprovalDecision, ApprovalMode, ApprovalPreset, ProductionScenario, StageState } from '@cutroom/shared';
 import type { Ctx } from '../../http';
 import type { Providers } from '../../providers';
 import { enqueue } from '../../jobs';
+import type { UsageLimitError } from '../../claude/controller';
+import { MAX_REMAKES } from './recipes';
+import { rememberNote } from './brand';
 
 /**
  * AI Production workflow engine.
@@ -27,10 +30,18 @@ export interface ProductionRow {
   project_id: string;
   title: string;
   scenario: ProductionScenario;
-  status: 'active' | 'completed' | 'failed' | 'cancelled';
+  status: 'active' | 'paused' | 'completed' | 'failed' | 'cancelled';
+  /** Set while status is 'paused': why, and when the production resumes by itself. */
+  pause_reason: string | null;
+  resume_at: Date | null;
+  /** Consecutive low-memory pauses of the current heavy stage. */
+  memory_pauses: number;
   config: Record<string, any>;
   inputs: Record<string, any>;
   current_stage: string | null;
+  approval_preset: ApprovalPreset;
+  /** The client whose brand profile shapes this film; null when none (or the client was deleted). */
+  client_id: string | null;
   created_by: string | null;
   created_at: Date;
   updated_at: Date;
@@ -45,6 +56,9 @@ export interface StageRow {
   kind: 'technical' | 'creative';
   status: StageState;
   requires_approval: boolean;
+  /** How a gate is approved; null on non-gate stages (see migration 6). */
+  approval_mode: ApprovalMode | null;
+  needs_review: boolean;
   depends_on: string[];
   inputs: Record<string, any> | null;
   outputs: Record<string, any> | null;
@@ -54,6 +68,8 @@ export interface StageRow {
   error: string | null;
   version: number;
   stale: boolean;
+  /** The last run of this stage ended in a usage-limit pause, so its next run is a resume that keeps finished shots. */
+  paused_run: boolean;
   created_at: Date;
   updated_at: Date;
 }
@@ -97,6 +113,16 @@ export type StageRegistry = Record<string, StageExecutor>;
 
 const SATISFIED: StageState[] = ['APPROVED', 'SKIPPED'];
 
+/** Film-level gates: always the person's, whatever the preset. Every other gate is a department with a mode. */
+const FILM_STAGES = ['concept', 'qc'];
+export const isDepartment = (s: Pick<StageRow, 'stage_key' | 'approval_mode'>): boolean => s.approval_mode !== null && !FILM_STAGES.includes(s.stage_key);
+
+function presetMode(preset: ApprovalPreset, stageKey: string): ApprovalMode {
+  if (FILM_STAGES.includes(stageKey) || preset === 'approval') return 'decide';
+  if (preset === 'autonomous') return 'trust';
+  return stageKey === 'storyboard' ? 'decide' : 'review';
+}
+
 export async function logEvent(ctx: Ctx, productionId: string, stageKey: string | null, level: string, message: string) {
   await ctx.db.query('INSERT INTO production_events(production_id, stage_key, level, message) VALUES ($1,$2,$3,$4)', [
     productionId, stageKey, level, message.slice(0, 2000),
@@ -124,6 +150,21 @@ function upstreamOutputs(stages: StageRow[]): Record<string, Record<string, any>
   return out;
 }
 
+/**
+ * An idea_only visuals stage may spend two studio takes on each motion shot, and QC two takes on each shot it
+ * re-makes, so those jobs get that time on top of the default; every other stage keeps the default.
+ */
+function stageTimeoutMs(ctx: Ctx, production: ProductionRow, stageKey: string, stages: StageRow[]): number {
+  const base = ctx.cfg.jobTimeoutMs;
+  if (production.scenario !== 'idea_only') return base;
+  const shot = 2 * ctx.cfg.studioTimeoutMs;
+  if (stageKey === 'qc') return base + MAX_REMAKES * shot;
+  if (stageKey !== 'visuals') return base;
+  const up = upstreamOutputs(stages);
+  const scenes: any[] = up.storyboard?.scenes ?? up.concept?.scenes ?? [];
+  return base + scenes.filter((s) => s?.render === 'motion2d' || s?.render === 'scene3d').length * shot;
+}
+
 function depsSatisfied(stages: StageRow[], stage: StageRow): boolean {
   const byKey = new Map(stages.map((s) => [s.stage_key, s]));
   return stage.depends_on.every((k) => {
@@ -135,20 +176,28 @@ function depsSatisfied(stages: StageRow[], stage: StageRow): boolean {
 /** Creates a production and persists its planned stages. Skipped stages are stored as SKIPPED up front. */
 export async function createProductionRecord(
   ctx: Ctx,
-  args: { projectId: string; title: string; scenario: ProductionScenario; config: object; inputs: object; userId: string | null; stages: StageDef[] },
+  args: {
+    projectId: string; title: string; scenario: ProductionScenario; config: object; inputs: object; userId: string | null; stages: StageDef[];
+    /** Defaults to 'approval' (the person decides every gate). */
+    approvalPreset?: ApprovalPreset;
+    /** A client of the project's workspace (the caller checks). */
+    clientId?: string | null;
+  },
 ): Promise<ProductionRow> {
+  const preset = args.approvalPreset ?? 'approval';
   return ctx.db.tx(async (t) => {
     const [p] = await t.query<ProductionRow>(
-      `INSERT INTO productions(project_id, title, scenario, config, inputs, created_by)
-       VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
-      [args.projectId, args.title, args.scenario, JSON.stringify(args.config), JSON.stringify(args.inputs), args.userId],
+      `INSERT INTO productions(project_id, title, scenario, config, inputs, created_by, approval_preset, client_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+      [args.projectId, args.title, args.scenario, JSON.stringify(args.config), JSON.stringify(args.inputs), args.userId, preset, args.clientId ?? null],
     );
     let seq = 0;
     for (const s of args.stages) {
       await t.query(
-        `INSERT INTO production_stages(production_id, stage_key, seq, title, kind, status, requires_approval, depends_on, reasoning)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-        [p!.id, s.key, seq++, s.title, s.kind, s.applies ? 'NOT_STARTED' : 'SKIPPED', s.requiresApproval, s.dependsOn,
+        `INSERT INTO production_stages(production_id, stage_key, seq, title, kind, status, requires_approval, approval_mode, depends_on, reasoning)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        [p!.id, s.key, seq++, s.title, s.kind, s.applies ? 'NOT_STARTED' : 'SKIPPED', s.requiresApproval,
+          s.requiresApproval ? presetMode(preset, s.key) : null, s.dependsOn,
           s.applies ? '' : (s.skipReason ?? 'Not applicable to this scenario.')],
       );
     }
@@ -165,6 +214,7 @@ export async function createProductionRecord(
  * APPROVED invalidates everything downstream (dependency invalidation).
  */
 export async function enqueueStage(ctx: Ctx, production: ProductionRow, stageKey: string): Promise<{ ok: boolean; reason?: string; jobId?: string }> {
+  if (production.status === 'paused') return { ok: false, reason: production.pause_reason ?? 'The production is paused.' };
   const stages = await getStages(ctx, production.id);
   const stage = stages.find((s) => s.stage_key === stageKey);
   if (!stage) return { ok: false, reason: 'Unknown stage' };
@@ -179,9 +229,10 @@ export async function enqueueStage(ctx: Ctx, production: ProductionRow, stageKey
     payload: { productionId: production.id, stageId: stage.id, version: nextVersion },
     dedupeKey: `prodstage:${stage.id}:v${nextVersion}`,
     maxAttempts: 1,
+    timeoutMs: stageTimeoutMs(ctx, production, stageKey, stages),
   });
   await ctx.db.query(
-    `UPDATE production_stages SET status='PROCESSING', version=$2, job_id=$3, error=NULL, stale=false, updated_at=now() WHERE id=$1`,
+    `UPDATE production_stages SET status='PROCESSING', version=$2, job_id=$3, error=NULL, stale=false, needs_review=false, updated_at=now() WHERE id=$1`,
     [stage.id, nextVersion, job.id],
   );
   await ctx.db.query('UPDATE productions SET current_stage=$2, status=$3, updated_at=now() WHERE id=$1', [
@@ -192,31 +243,36 @@ export async function enqueueStage(ctx: Ctx, production: ProductionRow, stageKey
   return { ok: true, jobId: job.id };
 }
 
+/** Keys of the stages that (transitively) depend on `key`. */
+function dependentKeys(all: StageRow[], key: string): Set<string> {
+  const dependents = new Set<string>();
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const s of all) {
+      if (s.stage_key === key || dependents.has(s.stage_key)) continue;
+      if (s.depends_on.some((k) => k === key || dependents.has(k))) {
+        dependents.add(s.stage_key);
+        grew = true;
+      }
+    }
+  }
+  return dependents;
+}
+
 /**
  * Resets stages that (transitively) depend on `changedKey` and had already progressed, so a changed
  * upstream decision never leaves stale approved work in place. They return to NOT_STARTED with a flag.
  */
 export async function invalidateDownstream(ctx: Ctx, productionId: string, changedKey: string, stages?: StageRow[]): Promise<string[]> {
   const all = stages ?? (await getStages(ctx, productionId));
-  const dependents = new Set<string>();
-  let grew = true;
-  while (grew) {
-    grew = false;
-    for (const s of all) {
-      if (s.stage_key === changedKey) continue;
-      if (dependents.has(s.stage_key)) continue;
-      if (s.depends_on.some((k) => k === changedKey || dependents.has(k))) {
-        dependents.add(s.stage_key);
-        grew = true;
-      }
-    }
-  }
+  const dependents = dependentKeys(all, changedKey);
   const reset: string[] = [];
   for (const s of all) {
     if (!dependents.has(s.stage_key)) continue;
     if (s.status === 'SKIPPED' || s.status === 'NOT_STARTED') continue;
     await ctx.db.query(
-      `UPDATE production_stages SET status='NOT_STARTED', stale=true, outputs=NULL, reasoning='', error=NULL, job_id=NULL, updated_at=now() WHERE id=$1`,
+      `UPDATE production_stages SET status='NOT_STARTED', stale=true, needs_review=false, paused_run=false, outputs=NULL, reasoning='', error=NULL, job_id=NULL, updated_at=now() WHERE id=$1`,
       [s.id],
     );
     reset.push(s.stage_key);
@@ -231,12 +287,15 @@ export async function completeStage(ctx: Ctx, providers: Providers, stageId: str
   if (!stage) return;
   // If the stage was cancelled/invalidated while running, don't clobber it.
   if (stage.status !== 'PROCESSING') return;
-  const status: StageState = outcome.skip ? 'SKIPPED' : stage.requires_approval ? 'AWAITING_APPROVAL' : 'APPROVED';
+  // A gate waits for the person only in 'decide' mode; a gate with no stored mode stays a decide (the safe default).
+  const mode = stage.requires_approval ? stage.approval_mode ?? 'decide' : null;
+  const status: StageState = outcome.skip ? 'SKIPPED' : mode === 'decide' ? 'AWAITING_APPROVAL' : 'APPROVED';
+  const flagged = !outcome.skip && mode === 'review';
   const reasoning = outcome.skip ? (outcome.skipReason ?? outcome.reasoning) : outcome.reasoning;
   await ctx.db.tx(async (t) => {
     await t.query(
-      `UPDATE production_stages SET status=$2, outputs=$3, reasoning=$4, error=NULL, job_id=NULL, updated_at=now() WHERE id=$1`,
-      [stageId, status, JSON.stringify(outcome.outputs ?? {}), reasoning],
+      `UPDATE production_stages SET status=$2, outputs=$3, reasoning=$4, needs_review=$5, paused_run=false, error=NULL, job_id=NULL, updated_at=now() WHERE id=$1`,
+      [stageId, status, JSON.stringify(outcome.outputs ?? {}), reasoning, flagged],
     );
     await t.query('INSERT INTO production_stage_versions(stage_id, version, outputs, reasoning) VALUES ($1,$2,$3,$4)', [
       stageId, stage.version, JSON.stringify(outcome.outputs ?? {}), reasoning,
@@ -247,7 +306,10 @@ export async function completeStage(ctx: Ctx, providers: Providers, stageId: str
       ]);
   });
   await logEvent(ctx, stage.production_id, stage.stage_key, 'info',
-    outcome.skip ? `Stage "${stage.title}" skipped: ${reasoning}` : `Stage "${stage.title}" ${status === 'APPROVED' ? 'completed' : 'awaiting approval'}.`);
+    outcome.skip ? `Stage "${stage.title}" skipped: ${reasoning}`
+      : flagged ? `Stage "${stage.title}" approved, flagged for your review (Show me).`
+      : mode === 'trust' ? `Stage "${stage.title}" approved automatically (Trust).`
+      : `Stage "${stage.title}" ${status === 'APPROVED' ? 'completed' : 'awaiting approval'}.`);
   const prod = await getProduction(ctx, stage.production_id);
   if (prod) await maybeAdvance(ctx, providers, prod);
 }
@@ -255,8 +317,56 @@ export async function completeStage(ctx: Ctx, providers: Providers, stageId: str
 export async function failStage(ctx: Ctx, stageId: string, error: string): Promise<void> {
   const [stage] = await ctx.db.query<StageRow>('SELECT * FROM production_stages WHERE id=$1', [stageId]);
   if (!stage || stage.status !== 'PROCESSING') return;
-  await ctx.db.query(`UPDATE production_stages SET status='FAILED', error=$2, job_id=NULL, updated_at=now() WHERE id=$1`, [stageId, error.slice(0, 2000)]);
+  await ctx.db.query(`UPDATE production_stages SET status='FAILED', paused_run=false, error=$2, job_id=NULL, updated_at=now() WHERE id=$1`, [stageId, error.slice(0, 2000)]);
   await logEvent(ctx, stage.production_id, stage.stage_key, 'error', `Stage "${stage.title}" failed: ${error}`);
+}
+
+/** How long after the reset the resume job runs, so the first call does not land on the very second the limit lifts. */
+const RESUME_GRACE_MS = 2 * 60_000;
+
+/**
+ * A stage hit Claude's usage limit: it goes back to NOT_STARTED (not failed, version kept), the production is
+ * paused, and a job resumes it once the limit resets. Nothing else advances while it is paused.
+ */
+export async function pauseProduction(ctx: Ctx, stageId: string, e: UsageLimitError): Promise<void> {
+  const at = e.resetsAt.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
+  await park(ctx, stageId, `Claude usage limit reached — resumes automatically at ${at}`, e.resetsAt, new Date(e.resetsAt.getTime() + RESUME_GRACE_MS), true);
+}
+
+/**
+ * A heavy stage found too little free RAM before it started: the production waits and retries at `retryAt`.
+ * No paused_run marker (the executor never ran, so there are no shots to keep). Returns false if the stage is gone.
+ */
+export async function pauseForMemory(ctx: Ctx, stageId: string, reason: string, retryAt: Date): Promise<boolean> {
+  return park(ctx, stageId, reason, retryAt, retryAt, false);
+}
+
+async function park(ctx: Ctx, stageId: string, reason: string, resumeAt: Date, jobAt: Date, pausedRun: boolean): Promise<boolean> {
+  const [stage] = await ctx.db.query<StageRow>('SELECT * FROM production_stages WHERE id=$1', [stageId]);
+  if (!stage || stage.status !== 'PROCESSING') return false; // cancelled or invalidated while it ran
+  await ctx.db.query(`UPDATE production_stages SET status='NOT_STARTED', paused_run=$2, job_id=NULL, error=NULL, updated_at=now() WHERE id=$1`, [stageId, pausedRun]);
+  const [p] = await ctx.db.query<ProductionRow>(
+    `UPDATE productions SET status='paused', pause_reason=$2, resume_at=$3, updated_at=now() WHERE id=$1 AND status<>'cancelled' RETURNING *`,
+    [stage.production_id, reason, resumeAt.toISOString()]);
+  if (!p) return false;
+  await enqueue(ctx, 'production_resume', {
+    projectId: p.project_id, payload: { productionId: p.id }, dedupeKey: `prodresume:${p.id}:${jobAt.getTime()}`,
+    maxAttempts: 1, runAfter: jobAt,
+  });
+  await logEvent(ctx, p.id, stage.stage_key, 'warn', `${reason.replace(/\.$/, '')}. Stage "${stage.title}" will run again then.`);
+  return true;
+}
+
+/** Un-pauses a production (when the limit resets, or when the person says so) and carries on. False if it was not paused. */
+export async function resumeProduction(ctx: Ctx, providers: Providers, productionId: string, how: string): Promise<boolean> {
+  const [p] = await ctx.db.query<ProductionRow>(
+    `UPDATE productions SET status='active', pause_reason=NULL, resume_at=NULL, updated_at=now() WHERE id=$1 AND status='paused' RETURNING *`, [productionId]);
+  if (!p) return false;
+  // A resume job still waiting for the reset time is no longer needed (one running now is this one).
+  await ctx.db.query(`UPDATE jobs SET status='cancelled', finished_at=now() WHERE type='production_resume' AND status='queued' AND payload->>'productionId'=$1`, [productionId]);
+  await logEvent(ctx, productionId, null, 'info', `Production resumed (${how}).`);
+  await maybeAdvance(ctx, providers, p);
+  return true;
 }
 
 /**
@@ -266,6 +376,7 @@ export async function failStage(ctx: Ctx, stageId: string, error: string): Promi
  * production is marked completed.
  */
 export async function maybeAdvance(ctx: Ctx, providers: Providers, production: ProductionRow): Promise<void> {
+  if (production.status === 'paused') return;
   const stages = await getStages(ctx, production.id);
   if (stages.some((s) => s.status === 'PROCESSING')) return;
   if (stages.some((s) => s.status === 'AWAITING_APPROVAL')) {
@@ -299,7 +410,7 @@ export async function resetFrom(ctx: Ctx, productionId: string, stageKey: string
   for (const s of stages) {
     if (s.seq < start.seq || s.status === 'SKIPPED' || s.status === 'NOT_STARTED') continue;
     await ctx.db.query(
-      `UPDATE production_stages SET status='NOT_STARTED', stale=true, outputs=NULL, reasoning='', error=NULL, job_id=NULL, updated_at=now() WHERE id=$1`,
+      `UPDATE production_stages SET status='NOT_STARTED', stale=true, needs_review=false, paused_run=false, outputs=NULL, reasoning='', error=NULL, job_id=NULL, updated_at=now() WHERE id=$1`,
       [s.id]);
     reset.push(s.stage_key);
   }
@@ -345,7 +456,7 @@ export async function invalidateStages(ctx: Ctx, productionId: string, keys: str
   for (const s of stages) {
     if (!set.has(s.stage_key) || s.status === 'SKIPPED' || s.status === 'NOT_STARTED') continue;
     await ctx.db.query(
-      `UPDATE production_stages SET status='NOT_STARTED', stale=true, outputs=NULL, reasoning='', error=NULL, job_id=NULL, updated_at=now() WHERE id=$1`,
+      `UPDATE production_stages SET status='NOT_STARTED', stale=true, needs_review=false, paused_run=false, outputs=NULL, reasoning='', error=NULL, job_id=NULL, updated_at=now() WHERE id=$1`,
       [s.id]);
     reset.push(s.stage_key);
   }
@@ -359,6 +470,7 @@ export async function invalidateStages(ctx: Ctx, productionId: string, keys: str
 /** Records a user approval decision and advances or invalidates accordingly. Claude never calls this. */
 export async function decideStage(
   ctx: Ctx, providers: Providers, productionId: string, stageKey: string, decision: ApprovalDecision, feedback: string | undefined, userId: string | null,
+  remember = false,
 ): Promise<{ ok: boolean; reason?: string }> {
   const production = await getProduction(ctx, productionId);
   if (!production) return { ok: false, reason: 'Production not found' };
@@ -373,12 +485,74 @@ export async function decideStage(
   const nextStatus: StageState = decision === 'approved' ? 'APPROVED' : decision === 'rejected' ? 'REJECTED' : 'REVISION_REQUESTED';
   await ctx.db.query('UPDATE production_stages SET status=$2, feedback=$3, updated_at=now() WHERE id=$1', [stage.id, nextStatus, feedback ?? null]);
   await logEvent(ctx, productionId, stageKey, 'info', `User ${decision}${feedback ? `: ${feedback}` : ''} (v${stage.version}).`);
+  if (remember && (decision === 'approved' || decision === 'changes')) await rememberNote(ctx, productionId, decision === 'approved' ? 'liked' : 'disliked', feedback);
 
   if (decision === 'approved') await maybeAdvance(ctx, providers, production);
   // A change request with feedback is an instruction to revise: run the stage again with it.
   // 'rejected' (and 'changes' without feedback) leave the chain paused for the person.
   else if (decision === 'changes' && feedback?.trim()) await enqueueStage(ctx, production, stageKey);
   return { ok: true };
+}
+
+/**
+ * Sets a department's approval mode (never the film-level stages). A stage already waiting for the person is
+ * released at once through the normal approval path when the new mode is review or trust; otherwise the mode
+ * applies the next time the stage completes.
+ */
+export async function setStageMode(
+  ctx: Ctx, providers: Providers, productionId: string, stageKey: string, mode: ApprovalMode, userId: string | null,
+): Promise<{ ok: boolean; reason?: string }> {
+  const stage = await getStage(ctx, productionId, stageKey);
+  if (!stage) return { ok: false, reason: 'Stage not found' };
+  if (!isDepartment(stage)) return { ok: false, reason: `"${stage.title}" has no approval level to change` };
+  await ctx.db.query('UPDATE production_stages SET approval_mode=$2, updated_at=now() WHERE id=$1', [stage.id, mode]);
+  await logEvent(ctx, productionId, stageKey, 'info', `Approval mode for "${stage.title}" changed: ${stage.approval_mode} -> ${mode}.`);
+  if (stage.status === 'AWAITING_APPROVAL' && mode !== 'decide') {
+    const res = await decideStage(ctx, providers, productionId, stageKey, 'approved', undefined, userId);
+    if (res.ok && mode === 'review') {
+      await ctx.db.query('UPDATE production_stages SET needs_review=true WHERE id=$1', [stage.id]);
+      await logEvent(ctx, productionId, stageKey, 'info', `Stage "${stage.title}" approved, flagged for your review (Show me).`);
+    }
+  }
+  return { ok: true };
+}
+
+/**
+ * The person's verdict on a "Show me" stage that was approved for them. "ok" clears the flag. "changes" records the
+ * request (as a user change request, which the stage executor reads through stageFeedback) and re-runs the stage,
+ * which invalidates what depends on it, so it is refused while any dependent stage is running.
+ */
+export async function reviewStage(
+  ctx: Ctx, providers: Providers, productionId: string, stageKey: string, decision: 'ok' | 'changes', feedback: string | undefined, userId: string | null,
+  remember = false,
+): Promise<{ ok: boolean; reason?: string }> {
+  const production = await getProduction(ctx, productionId);
+  if (!production) return { ok: false, reason: 'Production not found' };
+  const stages = await getStages(ctx, productionId);
+  const stage = stages.find((s) => s.stage_key === stageKey);
+  if (!stage) return { ok: false, reason: 'Stage not found' };
+  if (!stage.needs_review) return { ok: false, reason: `"${stage.title}" is not waiting for your review` };
+
+  if (decision === 'ok') {
+    await ctx.db.query('UPDATE production_stages SET needs_review=false, updated_at=now() WHERE id=$1', [stage.id]);
+    await logEvent(ctx, productionId, stageKey, 'info', `User reviewed "${stage.title}": looks good (v${stage.version}).`);
+    if (remember) await rememberNote(ctx, productionId, 'liked', feedback);
+    return { ok: true };
+  }
+  const note = feedback?.trim();
+  if (!note) return { ok: false, reason: 'Say what to change.' };
+  const dependents = dependentKeys(stages, stageKey);
+  const running = stages.find((s) => dependents.has(s.stage_key) && s.status === 'PROCESSING');
+  if (running) return { ok: false, reason: `"${running.title}" is running and depends on "${stage.title}". Wait for it to finish, then ask again.` };
+
+  await ctx.db.query('INSERT INTO production_approvals(stage_id, decision, feedback, stage_version, user_id) VALUES ($1,$2,$3,$4,$5)', [
+    stage.id, 'changes', note, stage.version, userId,
+  ]);
+  await ctx.db.query('UPDATE production_stages SET feedback=$2, updated_at=now() WHERE id=$1', [stage.id, note]);
+  await logEvent(ctx, productionId, stageKey, 'info', `User requested changes after review: ${note} (v${stage.version}).`);
+  if (remember) await rememberNote(ctx, productionId, 'disliked', note);
+  const res = await enqueueStage(ctx, production, stageKey);
+  return res.ok ? { ok: true } : { ok: false, reason: res.reason };
 }
 
 /** Cancels a production: stops the chain and marks it cancelled (in-flight jobs are cancelled by the worker). */

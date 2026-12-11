@@ -1,9 +1,52 @@
+import os from 'node:os';
 import { PermanentError, type Handler } from '../../jobs';
+import { rethrowIfLimit, UsageLimitError } from '../../claude/controller';
 import type { Providers } from '../../providers';
 import {
-  completeStage, failStage, getProduction, getStages, upstreamOutputs, type ExecCtx, type StageRegistry, type StageRow,
+  completeStage, failStage, getProduction, getStages, logEvent, pauseForMemory, pauseProduction, resumeProduction, upstreamOutputs,
+  type ExecCtx, type StageExecutor, type StageOutcome, type StageRegistry, type StageRow,
 } from './engine';
 import { defaultRegistry } from './stages';
+import { projectFrame } from './compose';
+import { recipeFor, type CriticId } from './recipes';
+import { briefBlock } from '../creative';
+import { brandFor } from './brand';
+import { runCritics, summarizeForCritic } from '../critique';
+
+/**
+ * Reviews a finished stage with its recipe's critics before it waits for the person (spec 2026-12-07 §5.5).
+ * A "must" issue is recorded as a reviewer change request (user_id NULL, so the executor reads it through
+ * stageFeedback like any other) and the executor runs once more. The critics never re-review the
+ * revision, and a revision that throws keeps the first output: the person always gets something to judge.
+ */
+async function critiqueAndRevise(ec: ExecCtx, exec: StageExecutor, first: StageOutcome, ids: CriticId[]): Promise<StageOutcome> {
+  const { settings } = await projectFrame(ec.ctx, ec.production.project_id);
+  const summary = summarizeForCritic(ec.stage.stage_key, first.outputs ?? {}, briefBlock(settings, await brandFor(ec.ctx, ec.production)));
+  const critique = await runCritics(ec.providers.claude, ids, { stageKey: ec.stage.stage_key, summary }, ec.signal,
+    (id, why) => void logEvent(ec.ctx, ec.production.id, ec.stage.stage_key, 'warn', `The ${id} critic skipped this stage: ${why}`.slice(0, 500)));
+  let outcome = first;
+  if (critique.verdict === 'revise') {
+    await ec.ctx.db.query('INSERT INTO production_approvals(stage_id, decision, feedback, stage_version, user_id) VALUES ($1,$2,$3,$4,NULL)', [
+      ec.stage.id, 'changes', critique.issues.map((i) => `Reviewer notes (${i.critic}): ${i.note}`).join('\n'), ec.stage.version,
+    ]);
+    await logEvent(ec.ctx, ec.production.id, ec.stage.stage_key, 'info',
+      `Reviewers asked for ${critique.issues.filter((i) => i.severity === 'must').length} fix(es); revising once before approval.`);
+    try {
+      outcome = await exec(ec);
+      critique.revised = true;
+    } catch (e) {
+      rethrowIfLimit(e);
+      await logEvent(ec.ctx, ec.production.id, ec.stage.stage_key, 'warn',
+        `The reviewers' revision failed (${e instanceof Error ? e.message : String(e)}); keeping the first version.`.slice(0, 500));
+    }
+  }
+  return { ...outcome, outputs: { ...(outcome.outputs ?? {}), critique } };
+}
+
+/** Stages that render or encode, so they need free RAM before they start. */
+const HEAVY_STAGES = new Set(['visuals', 'qc', 'compose', 'export']);
+/** Minutes to wait after each consecutive low-memory pause; once spent, the stage fails. */
+const MEMORY_BACKOFF_MIN = [2, 5, 10, 15, 30, 30];
 
 /**
  * Background handler for one production stage. It is restart-safe: if the process died mid-stage, the
@@ -12,7 +55,7 @@ import { defaultRegistry } from './stages';
  *
  * A fake `registry` can be injected in tests to drive the state machine without Claude or ffmpeg.
  */
-export function buildProductionHandler(providers: Providers, registry: StageRegistry = defaultRegistry): Handler {
+export function buildProductionHandler(providers: Providers, registry: StageRegistry = defaultRegistry, freeMemBytes: () => number = os.freemem): Handler {
   return async (jc) => {
     const { productionId, stageId } = jc.job.payload as { productionId: string; stageId: string };
     const production = await getProduction(jc, productionId);
@@ -25,6 +68,23 @@ export function buildProductionHandler(providers: Providers, registry: StageRegi
       await failStage(jc, stageId, `No executor registered for stage "${stage.stage_key}"`);
       return { stage: stage.stage_key, failed: true };
     }
+    if (HEAVY_STAGES.has(stage.stage_key)) {
+      const free = Math.floor(freeMemBytes() / 1024 / 1024);
+      const floor = jc.cfg.stageMinFreeMb;
+      if (free < floor) {
+        const reason = `Waiting for free memory: ${free} MB free, ${stage.stage_key} needs ${floor} MB. Close other apps, or press Resume now.`;
+        if (production.memory_pauses >= MEMORY_BACKOFF_MIN.length) {
+          await failStage(jc, stageId, reason);
+          return { stage: stage.stage_key, failed: true };
+        }
+        await jc.db.query('UPDATE productions SET memory_pauses=memory_pauses+1 WHERE id=$1', [productionId]);
+        await pauseForMemory(jc, stageId, reason, new Date(Date.now() + MEMORY_BACKOFF_MIN[production.memory_pauses]! * 60_000));
+        return { stage: stage.stage_key, paused: true };
+      }
+      if (production.memory_pauses) await jc.db.query('UPDATE productions SET memory_pauses=0 WHERE id=$1', [productionId]);
+    }
+    // Only a resume of a paused run may reuse shots; any other run starts the stage's shot cache afresh.
+    if (!stage.paused_run) await jc.db.query('DELETE FROM production_shot_cache WHERE production_id=$1 AND stage_key=$2', [productionId, stage.stage_key]);
     const stages = await getStages(jc, productionId);
     const ec: ExecCtx = {
       ctx: jc, providers, production, stage, signal: jc.signal,
@@ -33,12 +93,26 @@ export function buildProductionHandler(providers: Providers, registry: StageRegi
       progress: (f) => jc.progress(f),
     };
     try {
-      const outcome = await exec(ec);
+      let outcome = await exec(ec);
+      const critics = stage.requires_approval && !outcome.skip ? recipeFor(production.scenario)?.critics?.[stage.stage_key] ?? [] : [];
+      if (critics.length) outcome = await critiqueAndRevise(ec, exec, outcome, critics);
       await completeStage(jc, providers, stageId, outcome);
       return { stage: stage.stage_key, ok: true };
     } catch (e) {
+      if (e instanceof UsageLimitError) {
+        await pauseProduction(jc, stageId, e);
+        return { stage: stage.stage_key, paused: true };
+      }
       await failStage(jc, stageId, e instanceof Error ? e.message : String(e));
       return { stage: stage.stage_key, failed: true };
     }
+  };
+}
+
+/** Runs once the usage limit has reset: un-pauses the production and lets the chain carry on. */
+export function buildProductionResumeHandler(providers: Providers): Handler {
+  return async (jc) => {
+    const { productionId } = jc.job.payload as { productionId: string };
+    return { resumed: await resumeProduction(jc, providers, productionId, 'usage limit reset') };
   };
 }

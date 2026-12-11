@@ -1,0 +1,100 @@
+{
+ "result_count": 240,
+ "page_count": 120,
+ "page_size": 2,
+ "page": 1,
+ "results": [
+  {
+   "id": "eab8a6e2-0ac8-4615-9e0d-ebde30523783",
+   "title": "Deep Whoosh #1",
+   "indexed_on": "2024-05-21T15:00:07.873258Z",
+   "foreign_landing_url": "https://freesound.org/people/Kinoton/sounds/351256",
+   "url": "https://cdn.freesound.org/previews/351/351256_2247456-hq.mp3",
+   "creator": "Kinoton",
+   "creator_url": "https://freesound.org/people/Kinoton",
+   "license": "cc0",
+   "license_version": "1.0",
+   "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+   "provider": "freesound",
+   "source": "freesound",
+   "category": null,
+   "genres": null,
+   "filesize": 69196,
+   "filetype": "mp3",
+   "alt_files": [
+    {
+     "url": "https://freesound.org/apiv2/sounds/351256/download/",
+     "bit_rate": 0,
+     "filesize": 841236,
+     "filetype": "wav",
+     "sample_rate": 44100
+    }
+   ],
+   "attribution": "\"Deep Whoosh #1\" by Kinoton is marked with CC0 1.0. To view the terms, visit https://creativecommons.org/publicdomain/zero/1.0/.",
+   "mature": false,
+   "audio_set": {
+    "title": "Transitions",
+    "foreign_landing_url": "https://freesound.org/apiv2/packs/19970/",
+    "creator": "Kinoton",
+    "creator_url": "https://freesound.org/people/Kinoton/",
+    "url": null,
+    "filesize": null,
+    "filetype": null
+   },
+   "duration": 3155,
+   "bit_rate": 128000,
+   "sample_rate": null,
+   "thumbnail": null,
+   "detail_url": "https://api.openverse.org/v1/audio/eab8a6e2-0ac8-4615-9e0d-ebde30523783/",
+   "related_url": "https://api.openverse.org/v1/audio/eab8a6e2-0ac8-4615-9e0d-ebde30523783/related/",
+   "waveform": "https://api.openverse.org/v1/audio/eab8a6e2-0ac8-4615-9e0d-ebde30523783/waveform/",
+   "unstable__sensitivity": []
+  },
+  {
+   "id": "f1dc6045-7965-41de-87f8-4731d2583fd2",
+   "title": "Swosh swoosh whoosh air sound, free, high quality",
+   "indexed_on": "2024-05-21T15:00:07.873258Z",
+   "foreign_landing_url": "https://freesound.org/people/qubodup/sounds/60026",
+   "url": "https://cdn.freesound.org/previews/60/60026_71257-hq.mp3",
+   "creator": "qubodup",
+   "creator_url": "https://freesound.org/people/qubodup",
+   "license": "cc0",
+   "license_version": "1.0",
+   "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+   "provider": "freesound",
+   "source": "freesound",
+   "category": null,
+   "genres": null,
+   "filesize": 13358,
+   "filetype": "mp3",
+   "alt_files": [
+    {
+     "url": "https://freesound.org/apiv2/sounds/60026/download/",
+     "bit_rate": 0,
+     "filesize": 85326,
+     "filetype": "flac",
+     "sample_rate": 44100
+    }
+   ],
+   "attribution": "\"Swosh swoosh whoosh air sound, free, high quality\" by qubodup is marked with CC0 1.0. To view the terms, visit https://creativecommons.org/publicdomain/zero/1.0/.",
+   "mature": false,
+   "audio_set": {
+    "title": "Free Whoosh Sound Pack",
+    "foreign_landing_url": "https://freesound.org/apiv2/packs/12143/",
+    "creator": "qubodup",
+    "creator_url": "https://freesound.org/people/qubodup/",
+    "url": null,
+    "filesize": null,
+    "filetype": null
+   },
+   "duration": 490,
+   "bit_rate": 128000,
+   "sample_rate": null,
+   "thumbnail": null,
+   "detail_url": "https://api.openverse.org/v1/audio/f1dc6045-7965-41de-87f8-4731d2583fd2/",
+   "related_url": "https://api.openverse.org/v1/audio/f1dc6045-7965-41de-87f8-4731d2583fd2/related/",
+   "waveform": "https://api.openverse.org/v1/audio/f1dc6045-7965-41de-87f8-4731d2583fd2/waveform/",
+   "unstable__sensitivity": []
+  }
+ ]
+}

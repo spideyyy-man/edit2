@@ -10,6 +10,7 @@ import { classify, probe } from '../../media/ffmpeg';
 import { buildRoughCut, captionClips, timelineWords, type TranscriptSeg } from '../../editing';
 import { loadTimeline, saveTimeline } from '../../routes/projects';
 import { ideaShotTimings, type NarrationLine } from './ideaTiming';
+import { brandOverride } from './brand';
 
 /**
  * Turns a generated media file into a first-class, render-ready asset. The renderer only reads
@@ -88,6 +89,12 @@ export interface ComposeInput {
   narrationLines?: NarrationLine[];
   /** idea_only: the blueprint's art direction for typography. */
   direction?: { typeface: string; palette: string[] };
+  /** The client's brand colours and fonts; they override the style's look for titles and captions. */
+  brand?: { colors?: string[]; fonts?: string[] } | null;
+  /** Footage types: sourced B-roll cutaways, timeline seconds (broll stage). */
+  cutaways?: { assetId: string; atSec: number; durationSec: number }[];
+  /** Sound-effect cues, timeline seconds (sound stage). */
+  sfxCues?: { assetId: string; atSec: number; durationSec: number; gainDb: number; label?: string }[];
 }
 
 export interface ComposeResult {
@@ -119,7 +126,7 @@ export interface Look { title: Partial<TextStyle>; caption: Partial<TextStyle>; 
 /**
  * Type and motion for each style a person can pick, so productions don't all share one look. Fonts
  * are standard Windows fonts checked to render through libass (a missing font silently falls back to
- * Arial; see looks.test.ts). Brand fonts and colours from a client profile override these later.
+ * Arial; see looks.test.ts). A client's brand colours and font override these (see brandedLook).
  */
 export const LOOKS: Record<ProjectSettings['style'], Look> = {
   clean: {
@@ -148,6 +155,11 @@ export const LOOKS: Record<ProjectSettings['style'], Look> = {
     titleAnimation: 'fade', captionAnimation: 'fade',
   },
 };
+
+/** A look with a client's brand over it (brandOverride says which fields). No brand: the look itself. */
+export function brandedLook(look: Look, brand: ComposeInput['brand']): Look {
+  return brand ? { ...look, title: { ...look.title, ...brandOverride(brand, look.title, true) }, caption: { ...look.caption, ...brandOverride(brand, look.caption, false) } } : look;
+}
 
 /** Splits a line into caption phrases of at most `maxWords` words, timed by length across `spanFrames`. */
 export function phrases(text: string, spanFrames: number, maxWords: number): { text: string; start: number; dur: number; words: { text: string; start: number; end: number }[] }[] {
@@ -206,7 +218,7 @@ export async function composeProductionTimeline(
   let narrated = false;
   let clipCount = 0;
 
-  const look = LOOKS[settings.style];
+  const look = brandedLook(LOOKS[settings.style], input.brand);
   let tl: Timeline = { ...base, captionStyle: TextStyleSchema.parse({ ...base.captionStyle, ...look.caption }) };
 
   if (input.scenario === 'video_plus_audio' || input.scenario === 'video_only') {
@@ -255,7 +267,7 @@ export async function composeProductionTimeline(
         }
       }
     }
-  } else if (input.scenario === 'idea_only' && (input.narrationLines?.length || !input.voiceover)) {
+  } else if (input.scenario === 'idea_only' && (input.narrationLines?.length || (!input.voiceover && input.scenes.some((s) => s.textRole)))) {
     // ---- Idea-only: the blueprint's shot list, cut on the measured narration ----
     const timings = ideaShotTimings(input.scenes, input.narrationLines ?? []);
     const n = timings.length;
@@ -302,7 +314,7 @@ export async function composeProductionTimeline(
         const tDur = Math.max(fps, start + dur - nextOverlap - sec(0.2) - tStart);
         const legacy = !role ? titleGraphicPlacement(i, !!input.addCaptionsFromNarration) : null;
         const style = role
-          ? { ...look.title, ...(dir ? { font: dir.typeface, accent: dir.palette[dir.palette.length - 1] } : {}), size: Math.round(height * (role === 'cta' ? 0.075 : 0.09)), x: 0.5, y: role === 'cta' ? 0.55 : 0.5, align: 'center' as const, outline: 0, background: null }
+          ? { ...look.title, ...(dir ? { font: dir.typeface, accent: dir.palette[dir.palette.length - 1], ...brandOverride(input.brand, look.title, true) } : {}), size: Math.round(height * (role === 'cta' ? 0.075 : 0.09)), x: 0.5, y: role === 'cta' ? 0.55 : 0.5, align: 'center' as const, outline: 0, background: null }
           : { ...look.title, ...(legacy!.style ?? {}) };
         tl = addClip(tl, trackId('graphics'), makeClip({
           type: 'text', start: tStart, duration: tDur, text: scene.onScreenText.trim(),
@@ -447,6 +459,24 @@ export async function composeProductionTimeline(
 
   // ---- Shared: uploaded music bed (any scenario) and transcript captions ----
   const total = timelineDuration(tl);
+  // B-roll cutaways over the cut at their planned times; one that would start past the end is dropped.
+  for (const c of input.cutaways ?? []) {
+    const start = sec(c.atSec);
+    const duration = Math.min(sec(c.durationSec), total - start);
+    if (duration < 1) continue;
+    tl = addClip(tl, trackId('broll'), makeClip({ type: 'media', assetId: c.assetId, start, duration, sourceIn: 0, volume: 0, label: 'B-roll', origin: 'ai' }));
+    clipCount++;
+  }
+  // Sound effects on the sfx track at their cue gain; one track, so a cue that would overlap the last is skipped.
+  let sfxEnd = 0;
+  for (const c of [...(input.sfxCues ?? [])].sort((a, b) => a.atSec - b.atSec)) {
+    const start = sec(c.atSec);
+    const duration = Math.min(sec(c.durationSec), total - start);
+    if (duration < 1 || start < sfxEnd) continue;
+    tl = addClip(tl, trackId('sfx'), makeClip({ type: 'media', assetId: c.assetId, start, duration, sourceIn: 0, volume: 10 ** (c.gainDb / 20), label: c.label ?? 'SFX', origin: 'ai' }));
+    sfxEnd = start + duration;
+    clipCount++; audioTracks.add('sfx');
+  }
   if (input.music && total > 0 && !(input.scenario === 'audio_only' && !input.audioIsSpeech)) {
     const mDur = Number(input.music.metadata.duration ?? 0);
     if (mDur > 0) {

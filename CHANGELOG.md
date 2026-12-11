@@ -1,5 +1,72 @@
 # Changelog
 
+## 0.8.0 (unreleased): approval levels, subscription-only reliability, clients
+Design: `docs/superpowers/specs/2026-12-10-edit2-production-ready.md` (M1 to M3a), and
+`docs/superpowers/specs/2026-12-07-edit2-skill-system-design.md` for the skill system.
+- **Skill system**: vendored skills (`scripts/vendor-skills.ts`, `apps/server/skills`) drive idea films.
+  - Each shot is a HyperFrames take made by a confined `claude -p` worker in its own job folder (`claude/studio.ts`).
+    It runs with a RAM floor (`STUDIO_MIN_FREE_MB`), its manifest is checked, and its whole process tree is killed on timeout.
+  - A film design step remixes a frame preset onto the blueprint palette with bundled fonts (`ai/design.ts`).
+  - Critics review each approval gate (`ai/critique.ts`).
+- **Approval levels**: each department runs as *I decide*, *Show me* or *Trust*.
+  - There are three presets: approval-driven, balanced (the website's default) and autonomous.
+  - Creative direction and final QC always wait for the person.
+  - *Show me* stages carry on and are flagged *Needs your review*. *Request changes* re-runs that stage and invalidates only its dependents.
+- **Claude usage limit pauses the production**: the CLI's limit message becomes a typed `UsageLimitError` with the reset time.
+  - EDIT2 stops calling Claude until the reset, and no caller turns the error into a card, a skip or "unavailable".
+  - The stage goes back to not started and the production shows *Paused* with the reason. It resumes 2 minutes after the reset, or at once with *Resume now*.
+  - Other routes answer HTTP 429 with `Retry-After`.
+- **Resume keeps finished shots**: shots are saved as they are made. A resumed visuals or QC stage reuses shots whose inputs are unchanged.
+  Fallback cards are never reused, and a person's re-run or change request always makes fresh shots.
+- **Memory gate**: visuals, QC, compose and export wait for `STAGE_MIN_FREE_MB` (1200) of free RAM.
+  They pause with the reason and retry after 2, 5, 10, 15, 30 and 30 minutes, then fail.
+- **Crash recovery**: a test shows a stage cut off by a restart is re-run once and the production advances.
+- **Clients and brand profiles**: each client has tone, colours, bundled fonts, references, notes, a logo, and remembered *liked*/*rejected* notes.
+  - Every planning and review call to Claude gets the client's brand.
+  - Brand colours become the idea film's palette. Titles take the brand colours and font.
+  - *Remember this for <client>* on approvals and change requests adds the note to the client's lists.
+  - Clients are scoped to their workspace, and a production for a client is created in that client's workspace.
+- **Templates** (M3b): *Save as template* on a production keeps its mode (only if it was picked, not detected), brief fields, style, format, approval preset and client as a named template of its workspace.
+  - *Start from template* on the new-production page fills in the form. *Save this form to the template* edits it, and *Delete template…* removes it.
+  - A production copies the template's values, so editing a template never changes a production already made from it (tested).
+  - Members read templates; editors and the owner save, edit and delete them; another workspace gets 404. A deleted client leaves its templates with no client.
+  - The header button is icon-only below 2xl and absent on phones, where the header has no room left.
+- **Brand fonts render in burned-in text**: libass here cannot read `.woff2`, so a brand font fell back to Arial.
+  Fixed with TTF copies of the bundled fonts (`skills-assets/fonts/ttf`) and an escaped `fontsdir` on the subtitles filter.
+
+## 0.7.0 (unreleased) — Idea-only production engine
+Root causes and the trace are in `docs/IDEA_ONLY_AUDIT.md`. Every change is gated on `idea_only` with
+a blueprint (shot specs present); the other three scenarios keep their code paths.
+- **Blueprint** (`ai/blueprint.ts`): one Opus call acts as creative director, writer, storyboard
+  artist, art director and cinematographer and returns a validated plan — idea analysis (message,
+  audience, format, assumptions, claims to avoid), art direction (palette, typeface, lighting, motion
+  and editing language), script, shot list (size, camera move, subject motion, composition, render
+  kind, text role, transition, energy) and a score spec. It is told what this machine can render, so
+  it never plans photographs the system cannot make. A plan that breaks the contract (placeholder copy,
+  lines too long to speak, repeated framing, narration repeated on screen, wrong total length) is sent
+  back once with the specific problems. Stored as the concept stage output (versioned by the existing
+  stage history and revisions).
+- **Narration cut on the words**: each line is voiced and measured separately; shots are timed on the
+  measured lines (`ideaTiming.ts`) and each shot carries its own dialogue clip.
+- **One message on screen at a time**: each shot carries captions, a headline or the call to action,
+  never stacked; captions are short phrases timed to the spoken span; headlines use the blueprint's typeface.
+- **Shot-directed visuals** (`ideaVisuals.ts`, `shotDirector.ts`): every shot is authored from its spec
+  and palette as a Three.js scene or 2D canvas motion graphic, rendered offline to its real length, and
+  reviewed by Claude from frames of the render; a weak shot (below 6/10, or text in frame) is rewritten
+  once with the notes and the better render kept. Stills and fallback cards get the planned camera move.
+- **Score** (`media/scoreSynth.ts`): an offline additive synth plays the blueprint's key, mode, tempo,
+  progression and instruments, following each shot's energy on the real timings. Labelled synthesised.
+- **QC on the actual render** (`ideaQc.ts`): renders a preview, runs the file checks, has an independent
+  reviewer score the film on eight weighted dimensions (creative 15, story 15, visuals 20, camera 10,
+  motion 10, editing 10, audio 10, technical 10) and every shot; re-makes up to three weak shots once and
+  re-inspects. Hard rejects (placeholder copy, all/most visuals fallback, missing required narration,
+  under half the brief, failed file checks, reviewer says it does not communicate the idea, score
+  under 40) block the export regardless of score.
+- **Production page**: the takeaway, format, art direction (palette swatches, typeface), assumptions
+  and avoided claims; shot specs; per-shot review scores; QC score, dimensions, rejects and re-makes.
+- The fake-Claude e2e no longer ships its placeholder film: it now asserts that QC rejects it.
+- `apps/server/live-idea.mts`: live driver that writes video, blueprint, stage log and a contact sheet.
+
 ## 0.6.0 (unreleased) — Production-company directive, phases 0–8
 - **Phase 8 — audio post: every export is mastered to a delivery loudness target.**
   - *The old loudness pass aimed at the wrong number.* It targeted a raw volumedetect mean (-18 dB),

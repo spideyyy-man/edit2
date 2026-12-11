@@ -51,6 +51,19 @@ export interface ClaudeRunOptions {
   addDirs?: string[];
 }
 
+export interface ClaudeAgentOptions {
+  /** The agent's working folder; its .claude/settings.json and CLAUDE.md load as project settings. */
+  cwd: string;
+  /** The whole tool set, e.g. "Read,Write,Edit,Glob,Bash,Skill". */
+  tools: string;
+  /** Permission rules that let tools run without asking, e.g. "Read(/**),Bash(node helper.mjs:*)". */
+  allowedTools: string;
+  maxTurns: number;
+  model?: string;
+  timeoutMs: number;
+  signal?: AbortSignal;
+}
+
 export interface ClaudeRunResult {
   ok: boolean;
   /** The assistant's final text (`result` field). Empty when the task errored before producing output. */
@@ -81,11 +94,20 @@ interface ClaudeCliJson {
 export class ClaudeController {
   private resolvedPath: string | null = null;
   private lastStatus: ClaudeStatus | null = null;
+  /** Set when the CLI reported the usage limit: every call fails fast until it resets (or clearUsageLimit). */
+  private limit: UsageLimitError | null = null;
 
   constructor(
     private readonly configuredPath: string,
     private readonly defaultModel: string | null,
+    /** Tests inject a fake CLI here. */
+    private readonly spawner: ClaudeSpawner = spawnClaude,
   ) {}
+
+  /** Lifts the latch, e.g. when the person resumes a paused production before the reset time. */
+  clearUsageLimit(): void {
+    this.limit = null;
+  }
 
   /** Last computed status without re-running the controlled task. */
   get cachedStatus(): ClaudeStatus | null {
@@ -126,7 +148,7 @@ export class ClaudeController {
   }
 
   private async probeVersion(exe: string): Promise<string | null> {
-    const r = await spawnClaude(exe, ['--version'], { timeoutMs: 15_000 });
+    const r = await this.spawner(exe, ['--version'], { timeoutMs: 15_000 });
     if (r.code !== 0) return null;
     const m = /([0-9]+\.[0-9]+\.[0-9]+)/.exec(r.stdout);
     return (m ? m[1] : r.stdout.trim().slice(0, 40)) || null;
@@ -172,30 +194,48 @@ export class ClaudeController {
 
   private lastRaw: ClaudeCliJson | null = null;
 
-  /** Run a single headless task and return structured, validated output. Never throws for task errors. */
+  /** Run a single headless task and return structured, validated output. Task errors come back as a result; only the usage limit throws (UsageLimitError). */
   async run(prompt: string, opts: ClaudeRunOptions = {}): Promise<ClaudeRunResult> {
-    const exe = await this.resolvePath();
-    if (!exe) return fail('Claude Code CLI not found on PATH (set CLAUDE_CLI_PATH).');
-
-    const args = ['-p', '--output-format', 'json'];
-    const model = opts.model ?? this.defaultModel;
-    if (model) args.push('--model', model);
+    // Isolate from the operator's own Claude Code setup: their CLAUDE.md, hooks, plugins, skills and MCP
+    // servers otherwise load into every call (~6x the tokens) and can append prose to bare-code replies.
+    const args = ['-p', '--output-format', 'json', '--setting-sources', '', '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence'];
     // Restrict the tool surface. Read-only when vision needs it; otherwise no tools at all.
     args.push('--allowedTools', opts.allowReadFiles ? 'Read' : '');
     if (opts.cwd) args.push('--add-dir', opts.cwd);
     for (const d of opts.addDirs ?? []) args.push('--add-dir', d);
+    return this.exec(args, opts.model ?? this.defaultModel, prompt, {
+      timeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS, signal: opts.signal, cwd: opts.cwd,
+      env: { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' },
+    });
+  }
 
-    const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  /**
+   * Run a confined agent in `cwd` (the studio worker, spec 2026-12-07 §5.6). Unlike run(), it loads that
+   * folder's own project settings, CLAUDE.md and skills, and may use tools: `tools` is the whole tool set,
+   * `allowedTools` the rules that let them run without asking (anything else is denied in -p mode).
+   */
+  async runAgent(prompt: string, o: ClaudeAgentOptions): Promise<ClaudeRunResult> {
+    const args = ['-p', '--output-format', 'json', '--setting-sources', 'project', '--strict-mcp-config', '--no-session-persistence',
+      '--tools', o.tools, '--allowedTools', o.allowedTools, '--max-turns', String(o.maxTurns)];
+    return this.exec(args, o.model ?? this.defaultModel, prompt, {
+      timeoutMs: o.timeoutMs, signal: o.signal, cwd: o.cwd,
+      env: { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', HYPERFRAMES_NO_TELEMETRY: '1' },
+    });
+  }
+
+  private async exec(args: string[], model: string | null, prompt: string, o: Omit<SpawnOpts, 'stdin'>): Promise<ClaudeRunResult> {
+    if (this.limit && Date.now() < this.limit.resetsAt.getTime()) throw this.limit;
+    this.limit = null;
+    const exe = await this.resolvePath();
+    if (!exe) return fail('Claude Code CLI not found on PATH (set CLAUDE_CLI_PATH).');
+    if (model) args = [...args, '--model', model];
     let r;
     try {
-      r = await spawnClaude(exe, args, {
-        timeoutMs, signal: opts.signal, stdin: prompt, cwd: opts.cwd,
-        env: { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' },
-      });
+      r = await this.spawner(exe, args, { ...o, stdin: prompt });
     } catch (e) {
       return fail(`Failed to launch Claude Code: ${(e as Error).message}`);
     }
-    if (r.timedOut) return fail(`Claude Code task timed out after ${Math.round(timeoutMs / 1000)}s.`);
+    if (r.timedOut) return fail(`Claude Code task timed out after ${Math.round(o.timeoutMs / 1000)}s.`);
 
     const json = extractCliJson(r.stdout);
     if (!json) {
@@ -207,8 +247,15 @@ export class ClaudeController {
     const notes: string[] = [];
     for (const d of json.permission_denials ?? []) if (d.tool_name) notes.push(`tool denied: ${d.tool_name}`);
     const model2 = json.modelUsage ? Object.keys(json.modelUsage)[0] ?? null : null;
+    const ok = !json.is_error && json.subtype === 'success';
+    if (!ok && isUsageLimit(json.result)) {
+      const text = (json.result ?? '').trim().slice(0, 300);
+      throw (this.limit = new UsageLimitError(parseUsageLimitReset(text), text));
+    }
     return {
-      ok: !json.is_error && json.subtype === 'success',
+      // On failure `result` holds the CLI's reason (e.g. a usage limit); surface it instead of a generic "no output".
+      ...(ok ? {} : { error: `Claude Code reported an error (${json.subtype ?? 'unknown'}): ${(json.result ?? '').trim().slice(0, 300) || 'no detail'}` }),
+      ok,
       text: (json.result ?? '').trim(),
       isError: !!json.is_error,
       model: model2 ?? model,
@@ -220,13 +267,72 @@ export class ClaudeController {
 
   /**
    * Run a task that must return a JSON object, and parse it. Returns null (not throws) on any failure,
-   * so callers degrade gracefully rather than presenting fabricated output.
+   * so callers degrade gracefully rather than presenting fabricated output. The exception is the usage
+   * limit, which throws UsageLimitError: no later call can succeed, so no caller may degrade past it.
    */
   async runJson<T = unknown>(prompt: string, opts: ClaudeRunOptions = {}): Promise<{ data: T | null; result: ClaudeRunResult }> {
     const result = await this.run(prompt, opts);
     if (!result.ok || !result.text) return { data: null, result };
     const obj = extractJsonObject(result.text);
     return { data: (obj as T) ?? null, result };
+  }
+}
+
+/** True when the CLI refused because the account's usage limit is reached: every call fails until it resets. */
+export function isUsageLimit(reason: string | null | undefined): boolean {
+  return /hit your [\w -]*limit|usage limit reached/i.test(reason ?? '');
+}
+
+/** The CLI refused because the account's usage limit is reached; `resetsAt` is when calls work again. */
+export class UsageLimitError extends Error {
+  constructor(readonly resetsAt: Date, detail = '') {
+    super(`Claude usage limit reached${detail ? `: ${detail}` : ''}`);
+    this.name = 'UsageLimitError';
+  }
+}
+
+/** For a catch block on a path that calls Claude: lets the usage limit through instead of degrading past it. */
+export function rethrowIfLimit(e: unknown): void {
+  if (e instanceof UsageLimitError) throw e;
+}
+
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+/** The wall clock in `timeZone` at `at`, as the same fields in UTC (so a difference from `at` is the zone's offset). */
+function wallClockAsUtc(at: number, timeZone: string | undefined): number {
+  const f = new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' });
+  const p = Object.fromEntries(f.formatToParts(new Date(at)).map((x) => [x.type, Number(x.value)]));
+  return Date.UTC(p.year!, p.month! - 1, p.day!, p.hour, p.minute, p.second);
+}
+
+/**
+ * When the CLI's limit text says calls work again: "resets Dec 10, 4:30pm (Asia/Kolkata)" or "resets 12:40am
+ * (Asia/Kolkata)" (today, or tomorrow once past). Anything unreadable is 30 minutes from now.
+ */
+export function parseUsageLimitReset(text: string, now: Date = new Date()): Date {
+  const fallback = new Date(now.getTime() + 30 * 60_000);
+  const m = /resets\s+(?:([a-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s+)?(\d{1,2})(?::(\d{2}))?\s*([ap])m\b(?:\s*\(([^)]+)\))?/i.exec(text);
+  if (!m) return fallback;
+  const zone = m[6]?.trim() || undefined;
+  try {
+    const hour = Number(m[3]) % 12 + (m[5]!.toLowerCase() === 'p' ? 12 : 0);
+    const minute = Number(m[4] ?? 0);
+    const month = m[1] ? MONTHS.indexOf(m[1].toLowerCase()) : -1;
+    if (m[1] && month < 0) return fallback;
+    // Today's date in the zone, then that date's wall-clock time as an instant: the guess is shifted by the zone's offset.
+    const today = new Date(wallClockAsUtc(now.getTime(), zone));
+    const at = (y: number, mo: number, d: number): number => {
+      const guess = Date.UTC(y, mo, d, hour, minute);
+      let t = guess - (wallClockAsUtc(guess, zone) - guess);
+      t = guess - (wallClockAsUtc(t, zone) - t); // once more: the offset can differ on the other side of a DST change
+      return t;
+    };
+    const y = today.getUTCFullYear(), d = today.getUTCDate();
+    let t = month >= 0 ? at(y, month, Number(m[2])) : at(y, today.getUTCMonth(), d);
+    if (t <= now.getTime()) t = month >= 0 ? at(y + 1, month, Number(m[2])) : at(y, today.getUTCMonth(), d + 1);
+    return Number.isFinite(t) ? new Date(t) : fallback;
+  } catch {
+    return fallback; // an unknown time zone name
   }
 }
 
@@ -263,6 +369,7 @@ export function extractJsonObject(text: string): unknown | null {
 
 // ---- low-level spawn helpers -------------------------------------------------
 
+export type ClaudeSpawner = typeof spawnClaude;
 interface SpawnResult { code: number | null; stdout: string; stderr: string; timedOut: boolean }
 interface SpawnOpts { timeoutMs: number; signal?: AbortSignal; stdin?: string; cwd?: string; env?: Record<string, string> }
 
@@ -273,7 +380,7 @@ function spawnClaude(exe: string, args: string[], opts: SpawnOpts): Promise<Spaw
   return rawSpawn(exe, args, opts);
 }
 
-function rawSpawn(cmd: string, args: string[], opts: SpawnOpts): Promise<SpawnResult> {
+export function rawSpawn(cmd: string, args: string[], opts: SpawnOpts): Promise<SpawnResult> {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, {
       cwd: opts.cwd,
@@ -283,8 +390,14 @@ function rawSpawn(cmd: string, args: string[], opts: SpawnOpts): Promise<SpawnRe
     });
     let stdout = '', stderr = '', timedOut = false, settled = false;
     const MAX = 64 * 1024 * 1024;
-    const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, opts.timeoutMs);
-    const onAbort = () => { child.kill('SIGKILL'); };
+    // On Windows, killing claude.exe alone leaves what its shell started (a render, its Chrome) running.
+    const kill = () => {
+      if (process.platform !== 'win32' || !child.pid) { child.kill('SIGKILL'); return; }
+      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+        .on('error', () => child.kill('SIGKILL'));
+    };
+    const timer = setTimeout(() => { timedOut = true; kill(); }, opts.timeoutMs);
+    const onAbort = () => { kill(); };
     opts.signal?.addEventListener('abort', onAbort, { once: true });
     child.stdout.on('data', (d) => { if (stdout.length < MAX) stdout += d.toString('utf8'); });
     child.stderr.on('data', (d) => { if (stderr.length < MAX) stderr += d.toString('utf8'); });

@@ -37,14 +37,16 @@ export interface EnqueueOpts {
   dedupeKey?: string;
   maxAttempts?: number;
   timeoutMs?: number;
+  /** Earliest time a worker may claim the job (default: now). */
+  runAfter?: Date;
 }
 
 export async function enqueue(ctx: Ctx, type: JobType, o: EnqueueOpts): Promise<JobRow> {
   const rows = await ctx.db.query<JobRow>(
-    `INSERT INTO jobs(project_id, asset_id, type, payload, dedupe_key, max_attempts, timeout_ms)
-     VALUES ($1,$2,$3,$4,$5,$6,$7)
+    `INSERT INTO jobs(project_id, asset_id, type, payload, dedupe_key, max_attempts, timeout_ms, run_after)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,coalesce($8::timestamptz, now()))
      ON CONFLICT (dedupe_key) WHERE status IN ('queued','running') DO NOTHING RETURNING *`,
-    [o.projectId, o.assetId ?? null, type, JSON.stringify(o.payload ?? {}), o.dedupeKey ?? null, o.maxAttempts ?? 2, o.timeoutMs ?? ctx.cfg.jobTimeoutMs],
+    [o.projectId, o.assetId ?? null, type, JSON.stringify(o.payload ?? {}), o.dedupeKey ?? null, o.maxAttempts ?? 2, o.timeoutMs ?? ctx.cfg.jobTimeoutMs, o.runAfter?.toISOString() ?? null],
   );
   if (rows[0]) return rows[0];
   const [existing] = await ctx.db.query<JobRow>(`SELECT * FROM jobs WHERE dedupe_key = $1 AND status IN ('queued','running')`, [o.dedupeKey]);

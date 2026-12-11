@@ -3,6 +3,7 @@ import { blueprintProblems, isPlaceholderCopy, sanitizeBlueprint, textOverlap, t
 import { ideaShotTimings, LEAD_SEC, TAIL_SEC, timingTotal } from '../src/ai/production/ideaTiming';
 import { phrases } from '../src/ai/production/compose';
 import { shotPrompt } from '../src/ai/shotDirector';
+import { sanitizeScenes } from '../src/ai/creative';
 
 const CAPS: Capabilities = { motionScenes: true, stills: null, stock: null, tts: 'piper:test' };
 
@@ -31,6 +32,24 @@ describe('idea-only blueprint', () => {
     expect(c.direction!.typeface).toBe('Georgia');
     expect(c.direction!.palette).toEqual(['#120c0a', '#3b2418', '#d9b26f']);
     expect(c.analysis!.avoidClaims).toContain('longevity hours');
+  });
+
+  it("keeps a motion shot's skill kit, defaults an unknown one to base, and gives stock shots none", () => {
+    const shot = { durationSec: 4, purpose: 'mechanism', textRole: 'caption', shot: {} };
+    const c = sanitizeBlueprint(raw({ extra: [
+      { ...shot, narration: 'The tide table.', render: 'motion2d', kit: 'data', visual: 'a tide chart' },
+      { ...shot, narration: 'It sparkles.', render: 'motion2d', kit: 'sparkles', visual: 'a glowing sea' },
+      { ...shot, narration: 'A real beach.', render: 'stock', kit: 'data', visual: 'a beach at low tide' },
+    ] }));
+    expect(c.scenes.map((s) => s.kit)).toEqual(['base', 'base', 'base', 'data', 'base', undefined]);
+  });
+
+  it("a storyboard revision keeps each shot's kit and drops one it does not know", () => {
+    const revised = sanitizeScenes([
+      { index: 0, durationSec: 4, visual: 'a tide chart', render: 'motion2d', kit: 'data' },
+      { index: 1, durationSec: 4, visual: 'a glowing sea', render: 'motion2d', kit: 'sparkles' },
+    ]);
+    expect(revised.map((s) => s.kit)).toEqual(['data', undefined]);
   });
 
   it('flags plans that cannot be produced well, as instructions for the rewrite', () => {

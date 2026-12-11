@@ -17,6 +17,8 @@ export interface RunOpts {
   maxStdoutBytes?: number;
   /** Text to write to the child's stdin, then close it (e.g. Piper reads text from stdin). */
   input?: string;
+  /** Extra environment variables, added to this process's own. */
+  env?: Record<string, string>;
 }
 
 export interface RunResult {
@@ -30,7 +32,9 @@ export function run(bin: string, args: string[], opts: RunOpts = {}): Promise<Ru
   return new Promise((resolve, reject) => {
     if (opts.signal?.aborted) return reject(new MediaError('Aborted'));
     const hasInput = opts.input != null;
-    const child = spawn(bin, args, { cwd: opts.cwd, windowsHide: true, stdio: [hasInput ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
+    const child = spawn(bin, args, {
+      cwd: opts.cwd, windowsHide: true, stdio: [hasInput ? 'pipe' : 'ignore', 'pipe', 'pipe'], ...(opts.env ? { env: { ...process.env, ...opts.env } } : {}),
+    });
     if (hasInput && child.stdin) {
       child.stdin.on('error', () => { /* ignore EPIPE if the child closes stdin early */ });
       child.stdin.end(opts.input);

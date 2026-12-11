@@ -16,6 +16,8 @@ export const ProjectSettingsSchema = z.object({
   objective: z.string().max(500).default(''),
   category: z.enum(['talking-head', 'tutorial', 'podcast', 'promo', 'vlog', 'interview', 'other']).default('talking-head'),
   style: z.enum(['clean', 'energetic', 'cinematic', 'minimal', 'documentary']).default('clean'),
+  /** Finishing colour grade; 'auto' follows the style (or the idea's art direction). */
+  grade: z.enum(['auto', 'none', 'warm', 'cool', 'punchy', 'filmic', 'mono']).default('auto'),
   aspect: z.enum(['16:9', '9:16', '1:1', '4:5']).default('16:9'),
   resolution: z.enum(['720p', '1080p', '1440p', '2160p']).default('1080p'),
   fps: z.union([z.literal(24), z.literal(25), z.literal(30), z.literal(50), z.literal(60)]).default(30),
@@ -64,7 +66,7 @@ export const UpdateAssetSchema = z.object({
   tags: z.array(z.string().trim().min(1).max(40)).max(30).optional(),
 });
 
-export const JOB_TYPES = ['probe', 'analyze', 'transcribe', 'sync', 'render', 'qc', 'production_stage'] as const;
+export const JOB_TYPES = ['probe', 'analyze', 'transcribe', 'sync', 'render', 'qc', 'production_stage', 'production_resume'] as const;
 export type JobType = (typeof JOB_TYPES)[number];
 export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
 
@@ -73,7 +75,7 @@ export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancell
 export const PRODUCTION_SCENARIOS = ['video_plus_audio', 'audio_only', 'video_only', 'idea_only'] as const;
 export type ProductionScenario = (typeof PRODUCTION_SCENARIOS)[number];
 
-export const PRODUCTION_STATUSES = ['active', 'completed', 'failed', 'cancelled'] as const;
+export const PRODUCTION_STATUSES = ['active', 'paused', 'completed', 'failed', 'cancelled'] as const;
 export type ProductionStatus = (typeof PRODUCTION_STATUSES)[number];
 
 /** The eight persisted stage states. A creative stage pauses at AWAITING_APPROVAL; a technical one auto-approves. */
@@ -89,17 +91,64 @@ export type ApprovalDecision = (typeof APPROVAL_DECISIONS)[number];
 // 'empty' is never user-selectable — it only arises when there is nothing to produce yet.
 export const ProductionScenarioSchema = z.enum(PRODUCTION_SCENARIOS);
 
+/** How a department stage is approved: the person decides, is shown the result afterwards, or trusts EDIT2. */
+export const APPROVAL_MODES = ['decide', 'review', 'trust'] as const;
+export type ApprovalMode = (typeof APPROVAL_MODES)[number];
+export const APPROVAL_PRESETS = ['approval', 'balanced', 'autonomous'] as const;
+export type ApprovalPreset = (typeof APPROVAL_PRESETS)[number];
+export const ApprovalPresetSchema = z.enum(APPROVAL_PRESETS);
+
+export const StageModeSchema = z.object({ mode: z.enum(APPROVAL_MODES) });
+export const StageReviewSchema = z.object({
+  decision: z.enum(['ok', 'changes']),
+  feedback: z.string().max(4000).optional(),
+  /** Add the note to the production's client as a liked / disliked example. */
+  remember: z.boolean().optional(),
+}).refine((b) => b.decision === 'ok' || !!b.feedback?.trim(), { message: 'Feedback is required to request changes', path: ['feedback'] });
+
 export const CreateProductionSchema = z.object({
   name: z.string().trim().min(1).max(120),
   idea: z.string().max(10_000).default(''),
   settings: ProjectSettingsSchema.partial().default({}),
   // Optional explicit mode; omitted ⇒ intake auto-detects from the uploaded media.
   scenario: ProductionScenarioSchema.optional(),
+  // Omitted ⇒ the server default ('approval': the person decides every gate).
+  approvalPreset: ApprovalPresetSchema.optional(),
+  clientId: z.string().uuid().optional(),
 });
 
 export const ApprovalSchema = z.object({
   decision: z.enum(APPROVAL_DECISIONS),
   feedback: z.string().max(4000).optional(),
+  /** Add the note to the production's client as a liked (approved) / disliked (changes) example. */
+  remember: z.boolean().optional(),
+});
+
+/** A client's brand profile. Fonts are checked against the bundled families on the server. */
+export const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
+export const ClientFieldsSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  tone: z.string().trim().max(500),
+  colors: z.array(z.string().regex(HEX_COLOR, 'Use a #rrggbb colour')).max(6),
+  fonts: z.array(z.string().trim().min(1).max(60)).max(4),
+  references: z.string().max(2000),
+  notes: z.string().max(2000),
+  liked: z.array(z.string().trim().min(1).max(500)).max(20),
+  disliked: z.array(z.string().trim().min(1).max(500)).max(20),
+});
+export const CreateClientSchema = ClientFieldsSchema.partial().required({ name: true });
+export const UpdateClientSchema = ClientFieldsSchema.partial();
+
+/** A production template: saved from a production, edited by name or setup. scenario null = auto-detect. */
+const TemplateNameSchema = z.string().trim().min(1).max(80);
+export const SaveTemplateSchema = z.object({ name: TemplateNameSchema });
+export const UpdateTemplateSchema = z.object({
+  name: TemplateNameSchema.optional(),
+  scenario: ProductionScenarioSchema.nullable().optional(),
+  approvalPreset: ApprovalPresetSchema.optional(),
+  clientId: z.string().uuid().nullable().optional(),
+  /** Merged over the saved settings. */
+  settings: ProjectSettingsSchema.partial().optional(),
 });
 
 export const SyncRequestSchema = z.object({
