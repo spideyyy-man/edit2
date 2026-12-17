@@ -44,7 +44,8 @@ API keys, local Whisper, vision model, product name and upload limits can be set
 | `STORAGE_CACHE_DAYS` | no | 3 | S3 mode: local cached copies unused this long are evicted |
 | `SETTINGS_KEY` | prod | key file in DATA_DIR | 32-byte base64 key that encrypts API keys saved on the Settings page (`node -e "console.log(crypto.randomBytes(32).toString('base64'))"`). Keep it out of the DB backups |
 | `OPENAI_API_KEY` | optional | — | enables Whisper transcription |
-| `WHISPER_PYTHON`, `WHISPER_MODEL` | optional | —, base | local faster-whisper instead of OpenAI |
+| `WHISPER_PYTHON`, `WHISPER_MODEL` | optional | —, base | local faster-whisper instead of OpenAI. That interpreter also runs the film crew's audio tools, which need `scipy` and `soxr` (`pip install scipy soxr`) |
+| `SAMPLES_DIR` | no | DATA_DIR/samples | instrument sample banks for the composer (about 1.4 GB, CC0/CC-BY); fill it with `npx tsx apps/server/scripts/fetch-samples.mts all` |
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | optional | —, claude-sonnet-5-5 | enables shot descriptions (or run keyless via the local Claude Code CLI) |
 | `PIPER_PATH`, `PIPER_VOICE` | optional | auto-detect `.piper/` | local, keyless TTS for generated narration (Piper binary + `.onnx` voice); used when no `OPENAI_API_KEY` |
 | `VISUAL_ENGINE` | optional | auto | AI-Production scene visuals: `render` (animated Three.js scenes), `image` (one still/card per scene), or `auto` (render when a Chromium is present, else image) |

@@ -36,7 +36,7 @@ export interface IdeaShotItem extends VisualItem { review: ShotReview | null; en
 export interface MadeShot { item: IdeaShotItem; produced: NonNullable<StageOutcome['producedAssets']>[number]; /** Kept from the paused run, not made again. */ reused?: boolean }
 
 /** A hash of everything that shapes a shot; object keys are sorted so the same inputs always give the same hash. */
-const shotHash = (inputs: unknown) => crypto.createHash('sha256').update(JSON.stringify(inputs, (_k, v) =>
+export const shotHash = (inputs: unknown) => crypto.createHash('sha256').update(JSON.stringify(inputs, (_k, v) =>
   v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v)).digest('hex');
 
 /**

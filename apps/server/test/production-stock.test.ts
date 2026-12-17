@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { loadConfig, type Config } from '../src/config';
-import { testApp, session } from './helpers';
+import { testApp, session, legacyIdeaOnlyStages } from './helpers';
 import type { App } from '../src/app';
 import {
   downloadStock, isAllowedStockUrl, isPrivateHost, providersForKind, safeStockFetch, stockCapabilities,
@@ -12,7 +12,6 @@ import {
 import { signStockRef, stockSignKey, verifyStockRef } from '../src/ai/production/stocktoken';
 import { localImageProvider } from '../src/providers/media';
 import { classifyIntake } from '../src/ai/intake';
-import { planProductionStages } from '../src/ai/production/stages';
 import { createProductionRecord, getStages, resetFrom } from '../src/ai/production/engine';
 
 const cfg = (o: Partial<Config> = {}) => loadConfig({ env: 'test', databaseUrl: '', dataDir: 'memory://', openaiApiKey: '', ...o });
@@ -176,7 +175,7 @@ describe('dependency-aware reset (resetFrom preserves independent + skipped work
     const created = await call('POST', '/api/projects', { name: 'R', settings: {} });
     const pid = created.body.id as string;
     const intake = classifyIntake({ assets: [], idea: 'an explainer' });
-    const prod = await createProductionRecord(A.ctx, { projectId: pid, title: 'R', scenario: 'idea_only', config: { intake }, inputs: {}, userId: null, stages: planProductionStages(intake) });
+    const prod = await createProductionRecord(A.ctx, { projectId: pid, title: 'R', scenario: 'idea_only', config: { intake }, inputs: {}, userId: null, stages: legacyIdeaOnlyStages(intake) });
     for (const k of ['concept', 'script', 'storyboard', 'visuals', 'graphics', 'captions', 'sound', 'compose', 'qc']) await A.ctx.db.query(`UPDATE production_stages SET status='APPROVED' WHERE production_id=$1 AND stage_key=$2`, [prod.id, k]);
 
     // Preview the plan, then execute.
@@ -198,7 +197,7 @@ describe('dependency-aware reset (resetFrom preserves independent + skipped work
     const created = await call('POST', '/api/projects', { name: 'R2', settings: {} });
     const pid = created.body.id as string;
     const intake = classifyIntake({ assets: [], idea: 'x' });
-    const prod = await createProductionRecord(A.ctx, { projectId: pid, title: 'R2', scenario: 'idea_only', config: { intake }, inputs: {}, userId: null, stages: planProductionStages(intake) });
+    const prod = await createProductionRecord(A.ctx, { projectId: pid, title: 'R2', scenario: 'idea_only', config: { intake }, inputs: {}, userId: null, stages: legacyIdeaOnlyStages(intake) });
     for (const k of ['concept', 'script', 'storyboard', 'compose']) await A.ctx.db.query(`UPDATE production_stages SET status='APPROVED' WHERE production_id=$1 AND stage_key=$2`, [prod.id, k]);
     await A.ctx.db.query(`UPDATE production_stages SET status='SKIPPED' WHERE production_id=$1 AND stage_key='music'`, [prod.id]);
     const reset = await resetFrom(A.ctx, prod.id, 'storyboard');

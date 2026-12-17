@@ -1,0 +1,17 @@
+<template>
+  <style>
+    #root { position: absolute; inset: 0; background: #071826; overflow: hidden; }
+    #scene-1-title { position: absolute; left: 20px; top: 40px; width: 280px; margin: 0; font-family: Inter, sans-serif; font-weight: 700; font-size: 26px; color: #cfe8f5; }
+    #scene-1-sea { position: absolute; left: 0; bottom: 40px; width: 320px; height: 40px; background: #12354f; }
+  </style>
+  <div id="root" data-composition-id="scene-1" data-width="320" data-height="180">
+    <div id="scene-1-sea" class="clip" data-start="0" data-duration="4"></div>
+    <h1 id="scene-1-title" class="clip" data-start="0" data-duration="4">The bulge swells</h1>
+    <script>
+      const tl = gsap.timeline({ paused: true });
+      tl.fromTo("#scene-1-sea", { y: 30 }, { y: -10, duration: 3.9, ease: "power1.inOut" }, 0);
+      tl.fromTo("#scene-1-title", { opacity: 0, x: -20 }, { opacity: 1, x: 0, duration: 0.8, ease: "power2.out" }, 0.2);
+      window.__timelines["scene-1"] = tl;
+    </script>
+  </div>
+</template>

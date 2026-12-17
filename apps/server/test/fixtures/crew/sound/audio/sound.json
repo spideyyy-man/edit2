@@ -1,0 +1,11 @@
+{
+  "rows": [
+    { "id": "room", "layer": "ambience", "t": 0, "dur": 8, "source": "synth", "synth": "rumble", "gainDb": -18, "pan": 0, "file": "audio/sfx/room.wav" },
+    { "id": "tap", "layer": "foley", "t": 1.8, "dur": 0.3, "source": "synth", "synth": "click", "gainDb": -6, "pan": -0.3, "file": "audio/sfx/tap.wav" },
+    { "id": "swell", "layer": "foley", "t": 3.3, "dur": 1.1, "source": "synth", "synth": "thump", "gainDb": -8, "pan": 0.2, "link": "L", "file": "audio/sfx/swell.wav" },
+    { "id": "next", "layer": "foley", "t": 3.7, "dur": 0.6, "source": "synth", "synth": "whoosh", "gainDb": -9, "pan": 0.4, "link": "J", "file": "audio/sfx/next.wav" },
+    { "id": "hush1", "layer": "silence", "t": 3.2, "dur": 0.8, "source": "none", "gainDb": 0, "pan": 0 },
+    { "id": "hush2", "layer": "silence", "t": 6.5, "dur": 1, "source": "none", "gainDb": 0, "pan": 0 },
+    { "id": "bell", "layer": "foley", "t": 7.5, "dur": 0.5, "source": "synth", "synth": "ding", "gainDb": -10, "pan": 0, "file": "audio/sfx/bell.wav" }
+  ]
+}

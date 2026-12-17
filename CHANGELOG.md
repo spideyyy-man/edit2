@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.9.0 (unreleased): the film crew
+Design: `docs/superpowers/specs/2026-12-12-edit2-film-crew-design.md`, plan: `docs/superpowers/plans/2026-12-12-edit2-film-crew.md`.
+- **A film crew builds each idea film.** Specialist Claude Code workers (`ai/crew`, roles in `studio/roles`) each own one stage and one set of files in a single HyperFrames film project per production.
+  - Director (concept), rhythm and score, design, one worker per scene (visuals), editor, sound, and a final check that sends findings back to their owners for one fix round.
+  - Every role's output is checked before it is accepted. Hard delivery rules stay as the idea QC has them.
+- **New idea-only recipe**, 11 stages: `concept`, `script`, `storyboard`, `voiceover`, `rhythm`, `design`, `visuals`, `edit`, `sound`, `qc`, `export`.
+  - `rhythm` (Rhythm and score), `design` (Look and style frames) and `edit` (Edit) are new approval stages.
+  - `music`, `graphics`, `captions` and `compose` leave the idea-only recipe. Its visual engines are `studio` and `card`.
+- **Instrument samples for the score** are optional. Without them the score is synthesised and the stage says so.
+  - Fetch them with `npx tsx apps/server/scripts/fetch-samples.mts all`, or name packs: `freepats karoryfer salamander vcsl vsco2ce`. They are about 1.4 GB in all.
+  - They go to `SAMPLES_DIR` (default `DATA_DIR/samples`). The script needs about 2.2 times a pack's size free on that disk, resumes a partial download and checks each pack's sha256.
+- **Existing productions are unchanged.** A new idea-only production is created with `config.engine = 'crew'`. Productions made earlier keep their stored stages and today's executors, and the other three scenarios are untouched.
+  The old idea-only code stays until it is removed on purpose.
+- **Crew films need Claude Code installed and signed in, and there is no fallback.** Without it the first stage fails with "Local Claude Code is not available." and no placeholder film is made.
+  A crew film spends real Claude usage, and a usage limit pauses the production as in 0.8.0.
+
 ## 0.8.0 (unreleased): approval levels, subscription-only reliability, clients
 Design: `docs/superpowers/specs/2026-12-10-edit2-production-ready.md` (M1 to M3a), and
 `docs/superpowers/specs/2026-12-07-edit2-skill-system-design.md` for the skill system.

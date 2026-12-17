@@ -1,0 +1,11 @@
+{
+  "files": ["index.html", "captions/captions.json", "cues.json"],
+  "summary": "Two-scene edit: a wipe at 4 s, two caption groups and one title.",
+  "seams": [{ "after": 0, "kind": "wipe", "at": 4 }],
+  "text": [
+    { "text": "Twice a day,", "box": [20, 152, 280, 18] },
+    { "text": "the sea breathes in.", "box": [20, 152, 280, 18] },
+    { "text": "Two tides", "box": [20, 100, 280, 28] }
+  ],
+  "requests": []
+}

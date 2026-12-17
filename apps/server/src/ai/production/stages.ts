@@ -27,11 +27,21 @@ import { adoptedGrade } from '../../render/grade';
 import { renderPreview } from './preview';
 import { engagementIssues, engagementMisses, measureEngagement, type EngagementReport } from './engagement';
 import { ideaQc } from './ideaQc';
+import { crewConcept } from '../crew/director';
+import { crewRhythm } from '../crew/rhythm';
+import { crewDesign } from '../crew/design';
+import { crewVisuals } from '../crew/visuals';
+import { crewEdit } from '../crew/edit';
+import { crewSound } from '../crew/sound';
+import { crewQc } from '../crew/qc';
 import { brandFor } from './brand';
 import { ideaShotTimings, timingTotal } from './ideaTiming';
+import { filmDir } from '../crew/film';
+import { alignVoiced, finishVoice, isCrew, resetVoiceDir, syncBlueprint } from '../crew/voice';
+import type { WordsFile } from '../crew/timeline';
 import { renderScore, sanitizeScore } from '../../media/scoreSynth';
 import { composeProductionTimeline, ingestGenerated, projectFrame, type ComposeScene, type VisualItem } from './compose';
-import { getStages, invalidateStages, logEvent, type ExecCtx, type ProductionRow, type StageDef, type StageExecutor, type StageOutcome, type StageRow } from './engine';
+import { getStages, invalidateStages, logEvent, upstreamOutputs, type ExecCtx, type ProductionRow, type StageDef, type StageExecutor, type StageOutcome, type StageRow } from './engine';
 
 // ---------------------------------------------------------------------------
 // Stage catalog — one definition per stage key (title, kind, whether a human must approve).
@@ -51,6 +61,9 @@ const META: Record<string, Meta> = {
   voiceover: { title: 'Voiceover', kind: 'creative', approval: true },
   music: { title: 'Music', kind: 'creative', approval: true },
   broll: { title: 'B-roll', kind: 'creative', approval: true },
+  rhythm: { title: 'Rhythm and score', kind: 'creative', approval: true },
+  design: { title: 'Look and style frames', kind: 'creative', approval: true },
+  edit: { title: 'Edit', kind: 'creative', approval: true },
   graphics: { title: 'Motion graphics', kind: 'creative', approval: true },
   captions: { title: 'Captions', kind: 'creative', approval: true },
   sound: { title: 'Sound design', kind: 'technical', approval: false },
@@ -570,9 +583,15 @@ export function voiceoverExecutor(deps: { select?: typeof selectTtsProvider; pip
   return async (ec) => {
     const list = await assets(ec.ctx, ec.production.project_id);
     const uploaded = list.find((a) => a.role === 'voiceover' && a.status === 'ready');
-    if (uploaded) return { outputs: { assetId: uploaded.id, source: 'uploaded' }, reasoning: `Using uploaded voiceover "${uploaded.name}".` };
     const cfg = ec.ctx.cfg;
     const tts = (deps.select ?? selectTtsProvider)(cfg);
+    // A crew film is cut on its voiced lines' words (timing/words.json), so it voices the storyboard itself or stops here, saying why.
+    if (isCrew(ec.production)) {
+      if (uploaded) throw new Error(`A crew film voices its storyboard line by line so the cuts land on the words, so it cannot use the uploaded voiceover "${uploaded.name}". Remove it from the project, then run this stage again.`);
+      if (!tts) throw new Error('A crew film needs a voice, and no text-to-speech is set up (Piper, Kokoro or OPENAI_API_KEY).');
+      if (!cfg.whisperPython) throw new Error('A crew film needs word timings from local Whisper (set WHISPER_PYTHON), and none is installed.');
+    }
+    if (uploaded) return { outputs: { assetId: uploaded.id, source: 'uploaded' }, reasoning: `Using uploaded voiceover "${uploaded.name}".` };
     if (!tts) {
       return {
         outputs: { source: 'unavailable' },
@@ -628,7 +647,12 @@ async function voiceScript(ec: ExecCtx, tts: TtsProvider): Promise<StageOutcome>
 async function voiceIdeaLines(ec: ExecCtx, tts: NonNullable<ReturnType<typeof selectTtsProvider>>): Promise<StageOutcome> {
   const scenes = (ec.upstream.storyboard?.scenes ?? ec.upstream.script?.scenes ?? ec.upstream.concept?.scenes ?? []) as any[];
   const todo = scenes.map((s, i) => ({ scene: Number.isFinite(s.index) ? Number(s.index) : i, text: String(s.narration ?? '').trim() })).filter((l) => l.text);
+  const crew = isCrew(ec.production);
+  const film = filmDir(ec.ctx.cfg, ec.production.id);
+  if (crew && !todo.length) throw new Error('A crew film is cut on its narration, and no storyboard scene has any. Request changes on the storyboard to give at least one scene a line.');
   if (!todo.length) return { outputs: { source: 'none' }, reasoning: 'No narration text to voice.', skip: true, skipReason: 'No narration text.' };
+  // The picture follows brief/blueprint.json, so it takes the storyboard's revisions before the voice speaks them.
+  if (crew && await syncBlueprint(film, scenes)) await ec.log('The film brief now follows the revised storyboard.');
   const dir = path.join(ec.ctx.cfg.tmpDir, `tts-${crypto.randomBytes(4).toString('hex')}`);
   await fsp.mkdir(dir, { recursive: true });
   try {
@@ -636,26 +660,39 @@ async function voiceIdeaLines(ec: ExecCtx, tts: NonNullable<ReturnType<typeof se
     const files: string[] = [];
     const lines: { scene: number; offset: number; duration: number; text: string }[] = [];
     let offset = 0;
+    // A crew film keeps each line in its film folder, with the words' times (voice owns audio/voice/** and timing/**).
+    const voiceDir = crew ? await resetVoiceDir(film) : dir;
+    const words: WordsFile = { lines: [] };
     for (const [k, l] of todo.entries()) {
       await ec.progress(k / todo.length);
-      const f = path.join(dir, `line-${k}.wav`);
+      const f = path.join(voiceDir, `line-${k}.wav`);
       const mp3 = path.join(dir, `line-${k}.mp3`);
-      await tts.synthesize({ text: l.text, voice: ec.ctx.cfg.ttsVoice }, mp3, ec.ctx.cfg, ec.signal);
-      // Decode to PCM so the joined file's line offsets are sample-exact (no mp3 priming gaps).
-      await ffmpeg(ec.ctx.cfg, [...SAFE_INPUT, '-i', mp3, '-ac', '1', '-ar', '48000', '-c:a', 'pcm_s16le', f], { signal: ec.signal, timeoutMs: 60_000 });
-      const duration = Number((await probe(ec.ctx.cfg, f)).format?.duration ?? 0);
-      if (!(duration > 0)) throw new Error(`Narration line ${k + 1} came back empty from ${tts.name}.`);
+      const speak = async () => {
+        await tts.synthesize({ text: l.text, voice: ec.ctx.cfg.ttsVoice }, mp3, ec.ctx.cfg, ec.signal);
+        // Decode to PCM so the joined file's line offsets are sample-exact (no mp3 priming gaps).
+        await ffmpeg(ec.ctx.cfg, [...SAFE_INPUT, '-i', mp3, '-ac', '1', '-ar', '48000', '-c:a', 'pcm_s16le', f], { signal: ec.signal, timeoutMs: 60_000 });
+        const sec = Number((await probe(ec.ctx.cfg, f)).format?.duration ?? 0);
+        if (!(sec > 0)) throw new Error(`Narration line ${k + 1} came back empty from ${tts.name}.`);
+        return sec;
+      };
+      let duration = await speak();
+      if (crew) {
+        const a = await alignVoiced({ cfg: ec.ctx.cfg, wav: f, text: l.text, language: '', line: k, duration, signal: ec.signal, revoice: speak, log: ec.log });
+        duration = a.duration;
+        words.lines.push({ line: k, scene: l.scene, durationSec: duration, text: l.text, words: a.words });
+      }
       files.push(f);
       lines.push({ scene: l.scene, offset, duration, text: l.text });
       offset += duration;
     }
+    const voiceFiles = crew ? await finishVoice(film, words) : [];
     const out = path.join(dir, 'narration.m4a');
     const inputs = files.flatMap((f) => ['-i', f]);
     await ffmpeg(ec.ctx.cfg, [...SAFE_INPUT, ...inputs, '-filter_complex', `${files.map((_, i) => `[${i}:a]`).join('')}concat=n=${files.length}:v=0:a=1[a]`,
       '-map', '[a]', '-c:a', 'aac', '-b:a', '192k', out], { signal: ec.signal, timeoutMs: 120_000 });
     const ing = await ingestGenerated(ec.ctx, ec.production.project_id, out, 'AI narration', 'voiceover');
     return {
-      outputs: { assetId: ing.assetId, source: tts.name, remote: tts.remote, lines },
+      outputs: { assetId: ing.assetId, source: tts.name, remote: tts.remote, lines, ...(crew ? { wordsFile: 'timing/words.json', files: voiceFiles } : {}) },
       reasoning: `Voiced ${lines.length} line(s) with ${tts.name} (${tts.remote ? 'remote' : 'local'}), ${offset.toFixed(1)}s of speech; each shot will cut on its own line.`,
       producedAssets: [{ assetId: ing.assetId, provider: tts.name, source: 'real', meta: { lines: lines.length } }],
     };
@@ -978,6 +1015,8 @@ const qc: StageExecutor = async (ec) => {
   const base = (await projectQc(ec.ctx, ec.production.project_id, tl.data)).map((i) => ({ severity: i.severity, code: i.stage, message: i.message } as ProdFinding));
   const prod = await productionFindings(ec, tl.data);
   const issues = [...prod, ...base];
+  // A film the crew made: its final check, with today's checks as the base issues (the placeholder note is for the old visuals).
+  if (isCrew(ec.production)) return crewQc(ec, { ...ec.providers.crewDeps, waitForJobs, baseIssues: issues.filter((i) => i.code !== 'placeholder_visuals') });
   // Idea-only blueprints are judged on the actual render (preview, frame review, hard rejects, re-makes).
   const sbq = (ec.upstream.storyboard?.scenes ?? []) as any[];
   if (ec.production.scenario === 'idea_only' && sbq.some((s) => s?.shot)) return ideaQc(ec, issues.filter((i) => i.code !== 'placeholder_visuals'), waitForJobs);
@@ -1025,8 +1064,14 @@ const exportStage: StageExecutor = async (ec) => {
   return { outputs: { exportId, jobId: job.id, revision: tl.revision }, reasoning: `Render queued (export ${exportId.slice(0, 8)}) at ${ps.resolution} ${ps.aspect}. The MP4 appears in the project exports when it finishes.` };
 };
 
+/** A crew production's stage runs the crew executor; any other production keeps today's. */
+const crewOr = (crew: (ec: ExecCtx, deps?: Providers['crewDeps']) => Promise<StageOutcome>, today: StageExecutor): StageExecutor =>
+  (ec) => (isCrew(ec.production) ? crew(ec, ec.providers.crewDeps) : today(ec));
+
 export const defaultRegistry: Record<string, StageExecutor> = {
-  analyze, transcribe, sync, concept, script, storyboard, visuals, roughcut, voiceover: voiceoverExecutor(), music, broll, graphics, captions, sound, compose, qc, export: exportStage,
+  analyze, transcribe, sync, concept: crewOr(crewConcept, concept), script, storyboard, visuals: crewOr(crewVisuals, visuals), roughcut, voiceover: voiceoverExecutor(), music, broll, graphics, captions,
+  rhythm: (ec) => crewRhythm(ec, ec.providers.crewDeps), design: (ec) => crewDesign(ec, ec.providers.crewDeps), edit: (ec) => crewEdit(ec, ec.providers.crewDeps),
+  sound: crewOr(crewSound, sound), compose, qc, export: exportStage,
 };
 
 /** Re-derives intake for a project (used when creating a production). */
@@ -1037,17 +1082,70 @@ export async function intakeForProject(
   return classifyIntake({ assets: summaries(list), idea, forceScenario: forceScenario === 'empty' ? undefined : forceScenario });
 }
 
+/** Productions with a scene being re-made in this process: the re-make rewrites the film folder, so only one runs at a time. */
+const remaking = new Set<string>();
+/** Whether a person's scene re-make is rewriting this production's film; the stage routes refuse to run, decide or review meanwhile. */
+export const sceneBeingRemade = (productionId: string): boolean => remaking.has(productionId);
+
+/** A crew production re-makes the one scene through the crew's visuals stage, with the person's note as that scene's critique. */
+async function regenerateCrewScene(
+  ctx: Ctx, production: ProductionRow, visualsStage: StageRow, stages: StageRow[], sceneIndex: number, providers: Providers | undefined, note?: string,
+): Promise<{ ok: boolean; reason: string; assetId?: string; provider?: string; fallback?: boolean }> {
+  if (visualsStage.status !== 'AWAITING_APPROVAL' && visualsStage.status !== 'APPROVED') return { ok: false, reason: 'Scenes can be re-made once the visuals are ready for your review.' };
+  const running = stages.find((s) => ['edit', 'sound', 'qc', 'export'].includes(s.stage_key) && s.status === 'PROCESSING');
+  if (running) return { ok: false, reason: `The ${running.stage_key} stage is running on these scenes; wait for it to finish.` };
+  if (remaking.has(production.id)) return { ok: false, reason: 'A scene is already being re-made for this production.' };
+  remaking.add(production.id);
+  try {
+    const ec: ExecCtx = {
+      // paused_run false: a person's re-make always makes a fresh take, never the cached one of a paused run
+      ctx, providers: providers as Providers, production, stage: { ...visualsStage, paused_run: false },
+      signal: AbortSignal.timeout(20 * 60_000), // one scene is two takes of the designer plus a render; a stuck run must not hold the request forever
+      upstream: upstreamOutputs(stages),
+      log: (m, l = 'info') => logEvent(ctx, production.id, 'visuals', l, m),
+      progress: async () => {},
+    };
+    let out: Awaited<ReturnType<typeof crewVisuals>>;
+    try {
+      out = await crewVisuals(ec, { ...providers?.crewDeps, onlyScenes: [sceneIndex], ...(note ? { notes: { [sceneIndex]: note } } : {}) });
+    } catch (e) {
+      rethrowIfLimit(e);
+      return { ok: false, reason: (e as Error).message }; // the page shows the real reason
+    }
+    const made = (out.outputs.items as any[] | undefined)?.find((it) => Number(it.sceneIndex) === sceneIndex);
+    if (!made) return { ok: false, reason: `Scene ${sceneIndex + 1} was not re-made.` };
+    // The stage routes wait for this re-make, but the worker does not: a visuals run that finished meanwhile wins.
+    const [now] = await ctx.db.query<StageRow>('SELECT * FROM production_stages WHERE id=$1', [visualsStage.id]);
+    if (!now || now.version !== visualsStage.version || now.status !== visualsStage.status) return { ok: false, reason: 'The visuals changed while this scene was being re-made, so the new take was not kept. Try again.' };
+    const items: any[] = Array.isArray(now.outputs?.items) ? [...now.outputs.items] : [];
+    const idx = items.findIndex((it) => Number(it.sceneIndex) === sceneIndex);
+    const prev = idx >= 0 ? items[idx] : null;
+    const alternates = [...(prev?.alternates ?? []), prev?.assetId].filter(Boolean).slice(-5);
+    const newItem = { ...made, alternates };
+    if (idx >= 0) items[idx] = newItem; else items.push(newItem);
+    await ctx.db.query('UPDATE production_stages SET outputs=$2, updated_at=now() WHERE id=$1', [visualsStage.id, JSON.stringify({ ...(now.outputs ?? {}), items })]);
+    await ctx.db.query('INSERT INTO production_assets(production_id, stage_key, asset_id, provider, source, meta) VALUES ($1,$2,$3,$4,$5,$6)', [
+      production.id, 'visuals', made.assetId, made.provider, made.fallback ? 'rule' : 'real', JSON.stringify({ sceneIndex, fallback: made.fallback, regenerated: true, ...(note ? { note } : {}) })]);
+    await logEvent(ctx, production.id, 'visuals', 'info', `Regenerated scene ${sceneIndex + 1} visual with ${made.provider}${made.fallback ? ' (local fallback)' : ''}${note ? ', with the note' : ''}.`);
+    if (visualsStage.status === 'APPROVED') await invalidateStages(ctx, production.id, ['edit', 'sound', 'qc', 'export'], `Scene ${sceneIndex + 1} visual regenerated`);
+    return { ok: true, reason: `Regenerated scene ${sceneIndex + 1} with ${made.provider}.`, assetId: made.assetId, provider: made.provider, fallback: !!made.fallback };
+  } finally {
+    remaking.delete(production.id);
+  }
+}
+
 /**
  * Regenerates one scene's visual with the configured image provider (a fresh candidate), keeping the
  * previous asset as an alternate. Scene-scoped: only invalidates downstream stages when visuals was
  * already approved (so an approved composition is rebuilt with the new image).
  */
 export async function regenerateSceneVisual(
-  ctx: Ctx, production: ProductionRow, sceneIndex: number, providers?: Providers,
+  ctx: Ctx, production: ProductionRow, sceneIndex: number, providers?: Providers, note?: string,
 ): Promise<{ ok: boolean; reason: string; assetId?: string; provider?: string; fallback?: boolean }> {
   const stages = await getStages(ctx, production.id);
   const visualsStage = stages.find((s) => s.stage_key === 'visuals');
   if (!visualsStage || visualsStage.status === 'SKIPPED') return { ok: false, reason: 'This production has no visual-generation stage.' };
+  if (isCrew(production)) return regenerateCrewScene(ctx, production, visualsStage, stages, sceneIndex, providers, note);
   const storyboard = (stages.find((s) => s.stage_key === 'storyboard')?.outputs?.scenes
     ?? stages.find((s) => s.stage_key === 'concept')?.outputs?.scenes ?? []) as any[];
   const scene = storyboard.find((s) => Number(s?.index) === sceneIndex) ?? storyboard[sceneIndex];

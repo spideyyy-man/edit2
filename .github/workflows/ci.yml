@@ -1,0 +1,71 @@
+# Typecheck and the whole vitest suite (real ffmpeg, HyperFrames and faster-whisper renders) on GitHub's
+# runners instead of the 16 GB laptop. Three shards run side by side; a memory kill loses one shard only.
+name: CI
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  HYPERFRAMES_NO_TELEMETRY: '1'
+  HYPERFRAMES_NO_UPDATE_CHECK: '1'
+jobs:
+  typecheck:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: .github/workflows/ci.yml
+      - name: System packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fontconfig fonts-liberation fonts-dejavu-core
+          ffmpeg -hide_banner -version | head -1
+      - run: npm ci --no-audit --no-fund
+      # .venv-whisper in the repo root is auto-detected (config.ts); it also runs the crew's audio tools.
+      - name: Whisper venv and the crew's audio tools
+        run: |
+          python -m venv .venv-whisper
+          .venv-whisper/bin/pip install --disable-pip-version-check -q faster-whisper numpy soundfile scipy soxr
+          .venv-whisper/bin/python -c "import faster_whisper, numpy, soundfile, scipy, soxr"
+      - name: Browsers (Playwright's Chromium for scene renders, HyperFrames' own Chrome)
+        run: |
+          npx playwright install --with-deps chromium
+          node node_modules/hyperframes/bin/hyperframes.mjs browser ensure
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: whisper-base-v1
+      - name: Tests, shard ${{ matrix.shard }} of 3
+        run: npx vitest run --shard=${{ matrix.shard }}/3

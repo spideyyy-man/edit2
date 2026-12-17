@@ -5,11 +5,11 @@ import { RECIPES, recipeFor, CRAFT_PACK_IDS } from '../src/ai/production/recipes
 // the visual engines it may use and the engagement bar QC holds it to.
 
 describe('recipes', () => {
-  it('recipes reproduce the current stage order for all four types', () => {
+  it('recipes give each type its stage order (idea_only is the film crew recipe)', () => {
     expect(recipeFor('video_plus_audio')!.stages).toEqual(['analyze', 'transcribe', 'sync', 'roughcut', 'broll', 'graphics', 'captions', 'sound', 'compose', 'qc', 'export']);
     expect(recipeFor('audio_only')!.stages).toEqual(['analyze', 'transcribe', 'concept', 'storyboard', 'visuals', 'graphics', 'captions', 'sound', 'compose', 'qc', 'export']);
     expect(recipeFor('video_only')!.stages).toEqual(['analyze', 'transcribe', 'concept', 'roughcut', 'voiceover', 'music', 'broll', 'graphics', 'captions', 'sound', 'compose', 'qc', 'export']);
-    expect(recipeFor('idea_only')!.stages).toEqual(['concept', 'script', 'storyboard', 'voiceover', 'visuals', 'music', 'graphics', 'captions', 'sound', 'compose', 'qc', 'export']);
+    expect(recipeFor('idea_only')!.stages).toEqual(['concept', 'script', 'storyboard', 'voiceover', 'rhythm', 'design', 'visuals', 'edit', 'sound', 'qc', 'export']);
     expect(recipeFor('empty')).toBeNull();
   });
 

@@ -1,0 +1,6 @@
+{
+  "events": [
+    { "t": 0, "inst": "violins", "pitch": "D4", "dur": 3.5, "vel": 0.5, "pan": -0.2 },
+    { "t": 4, "inst": "violins", "pitch": "A4", "dur": 3.5, "vel": 0.6, "pan": 0.2 }
+  ]
+}

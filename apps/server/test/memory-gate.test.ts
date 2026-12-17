@@ -24,10 +24,10 @@ const stage = (key: string, dependsOn: string[] = []): StageDef => ({ key, title
 const MB = 1024 * 1024;
 let freeMb = 5000;
 
-async function newProduction(plan: StageDef[]) {
+async function newProduction(plan: StageDef[], config: Record<string, unknown> = {}) {
   const r = await call('POST', '/api/projects', { name: 'Memory', settings: { brief: 'why the ocean has two tides' } });
   expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return createProductionRecord(A.ctx, { projectId: r.body.id, title: 'T', scenario: 'idea_only', config: {}, inputs: {}, userId: null, stages: plan });
+  return createProductionRecord(A.ctx, { projectId: r.body.id, title: 'T', scenario: 'idea_only', config, inputs: {}, userId: null, stages: plan });
 }
 
 function workerFor(reg: StageRegistry) {
@@ -83,6 +83,23 @@ describe('the memory gate', () => {
     await maybeAdvance(A.ctx, A.providers, prod);
     await settle(workerFor(reg));
     expect((await getProduction(A.ctx, prod.id))).toMatchObject({ status: 'completed', memory_pauses: 0 });
+  }, 60_000);
+
+  it('gates sound only in a crew production: a crew sound waits for memory, any other recipe\'s sound runs', async () => {
+    freeMb = 300;
+    let ran = 0;
+    const reg: StageRegistry = { sound: async () => { ran++; return { outputs: {}, reasoning: '' }; } };
+    const crew = await newProduction([stage('sound')], { engine: 'crew' });
+    await maybeAdvance(A.ctx, A.providers, crew);
+    await settle(workerFor(reg));
+    expect(ran).toBe(0);
+    expect(await getProduction(A.ctx, crew.id)).toMatchObject({ status: 'paused', memory_pauses: 1 });
+
+    const plain = await newProduction([stage('sound')]);
+    await maybeAdvance(A.ctx, A.providers, plain);
+    await settle(workerFor(reg));
+    expect(ran).toBe(1);
+    expect(await getProduction(A.ctx, plain.id)).toMatchObject({ status: 'completed', memory_pauses: 0 });
   }, 60_000);
 
   it('fails the stage on the 7th consecutive low-memory attempt', async () => {

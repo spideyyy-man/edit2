@@ -15,7 +15,7 @@ import type { ClaudeController } from './controller';
  * The flags are the set the Task 0 spike proved; the worker's manifest is checked, never trusted.
  */
 
-const STUDIO_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../studio');
+export const STUDIO_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../studio');
 const require = createRequire(import.meta.url);
 
 /** HyperFrames' dist/cli.js, not the package bin: the bin's warm-check leaves a Chrome-backed process running after `check`. */
@@ -24,7 +24,7 @@ export const hyperframesCli = () => path.join(path.dirname(require.resolve('hype
 export const STUDIO_TOOLS = 'Read,Write,Edit,Glob,Bash,Skill';
 /** Edit(…) rules also govern the Write tool; a Write(…) path rule would match nothing. */
 export const STUDIO_ALLOWED = 'Read(/**),Edit(/**),Glob,Skill,Bash(node helper.mjs:*)';
-const SETTINGS = {
+export const SETTINGS = {
   permissions: {
     blockReadsOutsideWorkingDirectories: true,
     // The helper is the one script the worker may run, so it must not be able to rewrite it (or its own rules).
@@ -42,7 +42,7 @@ export interface StudioJob {
 export interface StudioResult { ok: boolean; shot: StudioShot | null; reason?: string; jobDir: string; costUsd: number | null }
 type Probe = (f: string) => Promise<{ duration: number; width: number; height: number }>;
 
-const within = (dir: string, p: string) => {
+export const withinDir = (dir: string, p: string) => {
   const rel = path.relative(dir, p);
   return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 };
@@ -61,10 +61,10 @@ export async function validateManifest(jobDir: string, raw: unknown, probe: Prob
   if (typeof m.file !== 'string' || !m.file.trim()) return no('The manifest names no file.');
   const root = fs.realpathSync(jobDir);
   const abs = path.resolve(root, m.file);
-  if (!within(root, abs)) return no(`${m.file} is outside the job folder.`);
+  if (!withinDir(root, abs)) return no(`${m.file} is outside the job folder.`);
   if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return no(`${m.file} does not exist.`);
   const file = fs.realpathSync(abs);
-  if (!within(root, file)) return no(`${m.file} is outside the job folder.`);
+  if (!withinDir(root, file)) return no(`${m.file} is outside the job folder.`);
   const problems: string[] = [];
   const durationSec = Number(m.durationSec);
   if (!(durationSec > 0)) problems.push('The manifest gives no durationSec.');
@@ -94,7 +94,7 @@ export function assembleJob(cfg: Config, job: StudioJob): string {
   fs.copyFileSync(require.resolve('gsap/dist/gsap.min.js'), path.join(dir, 'assets', 'gsap.min.js'));
   for (const a of job.assets) {
     const to = path.resolve(dir, a.as);
-    if (!within(dir, to)) throw new Error(`Studio asset path "${a.as}" leaves the job folder`);
+    if (!withinDir(dir, to)) throw new Error(`Studio asset path "${a.as}" leaves the job folder`);
     fs.mkdirSync(path.dirname(to), { recursive: true });
     fs.copyFileSync(a.src, to);
   }
@@ -105,16 +105,21 @@ export function assembleJob(cfg: Config, job: StudioJob): string {
     ffprobe: cfg.ffprobe,
     allowAdd: (job.brief as { allowAdd?: unknown }).allowAdd === true,
   };
+  fs.writeFileSync(path.join(dir, 'helper.mjs'), bakedHelper(setup));
+  return dir;
+}
+
+/** studio/helper.mjs with its `@setup` object replaced by `setup`. */
+export function bakedHelper(setup: object): string {
   const helper = fs.readFileSync(path.join(STUDIO_DIR, 'helper.mjs'), 'utf8');
   const baked = helper.replace(/\/\* @setup \*\/ \{[^}\n]*\}/, () => `/* @setup */ ${JSON.stringify(setup)}`);
   if (baked === helper) throw new Error('studio/helper.mjs has no @setup line to fill in');
-  fs.writeFileSync(path.join(dir, 'helper.mjs'), baked);
-  return dir;
+  return baked;
 }
 
 let queue: Promise<unknown> = Promise.resolve();
 /** One studio run at a time: each holds a headless Chrome and the spike saw 2–5 GB peaks. */
-function oneAtATime<T>(fn: () => Promise<T>): Promise<T> {
+export function oneAtATime<T>(fn: () => Promise<T>): Promise<T> {
   const next = queue.then(fn, fn);
   queue = next.catch(() => undefined);
   return next;

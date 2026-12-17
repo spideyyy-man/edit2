@@ -18,6 +18,7 @@ const ALLOWED_LICENCES = ['MIT', 'Apache-2.0', 'CC-BY-4.0'];
 
 function walk(dir: string, base = dir): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => {
+    if (d.isDirectory() && d.name === '__pycache__') return []; // same skip as vendor-skills.ts
     const p = path.join(dir, d.name);
     return d.isDirectory() ? walk(p, base) : [path.relative(base, p).split(path.sep).join('/')];
   });
@@ -64,6 +65,14 @@ describe('skill library', () => {
         });
       }
     expect(hits).toEqual([]);
+  });
+
+  it('vendors lemo-opuscar audio tools and style references, not demos or pluck', () => {
+    const lemo = lock().skills.find((s) => s.name === 'lemo-opuscar')!;
+    const files = Object.keys(lemo.files);
+    for (const f of ['DIRECTOR.md', 'TECHNIQUE.md', 'core/audio/sampler.py', 'core/audio/sfx.py', 'core/audio/INSTRUMENTS.md']) expect(files).toContain(f);
+    expect(files.some((f) => /^styles\/[^/]+\/STYLE\.md$/.test(f))).toBe(true);
+    expect(files.some((f) => /demo\/|pluck\.py/.test(f))).toBe(false);
   });
 
   it('every skill has a licence from the allowed list', () => {

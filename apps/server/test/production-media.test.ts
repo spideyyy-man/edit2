@@ -1,13 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { loadConfig, type Config } from '../src/config';
-import { testApp, session } from './helpers';
+import { testApp, session, legacyIdeaOnlyStages } from './helpers';
 import type { App } from '../src/app';
 import type { Providers } from '../src/providers';
 import {
   localImageProvider, mediaCapabilities, openAiImageProvider, resolveImageChoice, selectImageProvider, selectTtsProvider,
 } from '../src/providers/media';
 import { classifyIntake } from '../src/ai/intake';
-import { buildImagePrompt, planProductionStages, regenerateSceneVisual } from '../src/ai/production/stages';
+import { buildImagePrompt, regenerateSceneVisual } from '../src/ai/production/stages';
 import { createProductionRecord, getStages } from '../src/ai/production/engine';
 import { ingestGenerated } from '../src/ai/production/compose';
 
@@ -78,7 +78,7 @@ describe('per-scene visual regeneration', () => {
 
     const intake = classifyIntake({ assets: [], idea: 'an explainer' });
     const prod = await createProductionRecord(A.ctx, {
-      projectId: pid, title: 'Regen', scenario: 'idea_only', config: { intake }, inputs: {}, userId: null, stages: planProductionStages(intake),
+      projectId: pid, title: 'Regen', scenario: 'idea_only', config: { intake }, inputs: {}, userId: null, stages: legacyIdeaOnlyStages(intake),
     });
 
     // Seed approved concept/storyboard/visuals and an approved compose so we can observe invalidation.
