@@ -297,7 +297,12 @@
       "licence": "MIT",
       "include": [
         "DIRECTOR.md",
-        "LICENSE"
+        "TECHNIQUE.md",
+        "LICENSE",
+        "core/audio/sampler.py",
+        "core/audio/sfx.py",
+        "core/audio/INSTRUMENTS.md",
+        "styles/*/STYLE.md"
       ]
     },
     {

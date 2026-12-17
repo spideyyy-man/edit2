@@ -1,0 +1,21 @@
+{
+  "analysis": { "subject": "ocean tides", "message": "The moon pulls the sea twice a day.", "audience": "curious adults", "objective": "explain tides in a calm, memorable way", "emotion": "calm -> wonder", "format": "explainer", "platform": "short-form vertical", "assumptions": ["no brand supplied"], "avoidClaims": ["exact tide heights for a named port"] },
+  "mode": "explainer",
+  "concept": "The moon lifts the sea in a slow bulge, and the sea lets go.",
+  "narrative": "A calm bay, then the bulge, then silence while it rises.",
+  "toneAndStyle": "deep blue, quiet, unhurried",
+  "direction": { "palette": ["#071826", "#12354f", "#cfe8f5", "#f2c14e"], "typeface": "Segoe UI", "lighting": "cool moonlight from above", "motionLanguage": "slow eased drifts", "editingLanguage": "one dissolve, long holds", "rationale": "Restraint lets the idea read as inevitable.", "grade": "cool", "preset": "blue-professional", "motionPersonality": "calm and exact: ease-in-out 0.8 s drifts", "texture": "fine film grain" },
+  "needsVoiceover": true,
+  "musicDirection": "low cello drone, no percussion; silence under the swell",
+  "score": { "tempo": 60, "key": "D", "mode": "minor", "progression": ["i", "VI", "III", "VII"], "instruments": ["pad", "strings"] },
+  "scenes": [
+    { "index": 0, "durationSec": 4, "purpose": "hook", "narration": "Twice a day, the sea breathes in.", "textRole": "caption", "render": "scene3d", "kit": "base",
+      "visual": "A dusk bay, the waterline creeping up the sand.", "imagePrompt": "A dusk bay, deep blue water, moonlit rim, soft mist.",
+      "shot": { "size": "wide", "camera": "push-in", "subjectMotion": "the waterline creeps forward", "composition": "horizon low, sky open", "lighting": "cool moonlight" },
+      "energy": 0.3, "mood": "calm", "transition": "fade", "sfx": "low surf" },
+    { "index": 1, "durationSec": 4, "purpose": "reveal", "narration": "", "textRole": "none", "render": "scene3d", "kit": "base",
+      "visual": "A water sphere bulges toward an unseen moon.", "imagePrompt": "A glossy water sphere in black space, a slow bulge on one side.",
+      "shot": { "size": "close-up", "camera": "orbit", "subjectMotion": "the bulge swells and settles", "composition": "sphere centred, empty space left", "lighting": "single cold key" },
+      "energy": 0.6, "mood": "wonder", "transition": "dissolve", "sfx": "" }
+  ]
+}

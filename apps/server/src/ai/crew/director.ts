@@ -1,0 +1,89 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { ProjectSettings } from '@cutroom/shared';
+import { blueprintProblems, sanitizeBlueprint, SHAPE, type Capabilities } from '../blueprint';
+import { briefBlock, type CreativeConcept } from '../creative';
+import { presetMenu } from '../design';
+import { brandFor } from '../production/brand';
+import type { ExecCtx, StageOutcome } from '../production/engine';
+import { projectFrame } from '../production/compose';
+import { ideaCapabilities, stageFeedback } from '../production/stages';
+import { filmDir, type FileRef } from './film';
+import { ROLES } from './roles';
+import { runRole, type RoleCheck, type RunnerDeps } from './runner';
+
+/**
+ * The director stage (film-crew spec §6): the director role writes `brief/treatment.md` and `brief/blueprint.json`,
+ * replacing today's one-shot blueprint call for a crew production. The outputs keep the concept stage's shape, so
+ * `script`, `storyboard` and the UI work unchanged; the treatment, the benchmark and the files are added.
+ */
+
+export interface Benchmark { work: string; learn: string; avoid: string }
+
+const BLUEPRINT = 'brief/blueprint.json';
+const TREATMENT = 'brief/treatment.md';
+
+/** What the treatment's `## Benchmark` lines (`Work:`, `Learn:`, `Avoid:`) say; a missing one is empty. */
+function benchmarkOf(treatment: string): Benchmark {
+  const line = (key: string) => new RegExp(`^[ \\t]*[-*]?[ \\t]*${key}[ \\t]*:[ \\t]*(.+)$`, 'im').exec(treatment)?.[1]?.trim() ?? '';
+  return { work: line('Work'), learn: line('Learn'), avoid: line('Avoid') };
+}
+
+/** The director's two files in `dir` (a job folder or the film), with what is wrong with them. Never throws: a bad file is a problem. */
+function readDirection(dir: string, target: number, caps: Capabilities): { concept: CreativeConcept | null; treatment: string; benchmark: Benchmark; problems: string[] } {
+  const problems: string[] = [];
+  const read = (rel: string) => { try { return fs.readFileSync(path.join(dir, rel), 'utf8'); } catch { return ''; } };
+  let concept: CreativeConcept | null = null;
+  try {
+    const data = JSON.parse(read(BLUEPRINT));
+    if (!Array.isArray(data?.scenes) || !data.scenes.length) problems.push(`${BLUEPRINT} has no scenes: write the whole blueprint in the shape brief.json gives.`);
+    else {
+      concept = sanitizeBlueprint(data);
+      // A film under 10 s may have two shots; blueprintProblems asks for three, and still does for every longer film.
+      const shortFilm = target < 10 && concept.scenes.length >= 2;
+      problems.push(...blueprintProblems(concept, target, caps).filter((p) => !(shortFilm && p.startsWith('Only '))));
+      // The crew cuts on the voiced words (timing/words.json), so a film with no narration cannot be timed; a silent scene is fine.
+      if (!concept.scenes.some((s) => String(s.narration ?? '').trim())) problems.push('No scene has narration: a crew film is cut on its voiced lines, so give at least one scene a narration line.');
+    }
+  } catch {
+    problems.push(`${BLUEPRINT} is missing or is not valid JSON.`);
+  }
+  const treatment = read(TREATMENT).trim();
+  const benchmark = benchmarkOf(treatment);
+  if (!treatment) problems.push(`${TREATMENT} is missing or empty.`);
+  else {
+    const missing = (['work', 'learn', 'avoid'] as const).filter((k) => !benchmark[k]);
+    if (missing.length) problems.push(`The treatment must name a benchmark film in a "## Benchmark" section with the lines "Work: …", "Learn: …" and "Avoid: …"; missing: ${missing.map((k) => `${k[0]!.toUpperCase()}${k.slice(1)}:`).join(' ')}`);
+  }
+  return { concept, treatment, benchmark, problems };
+}
+
+const targetOf = (s: ProjectSettings) => (s.targetDurationSec > 0 ? s.targetDurationSec : 30);
+
+/** Runs the director and returns the concept stage's outputs. A failed director (after its one retake) fails the stage; a usage limit propagates. */
+export async function crewConcept(ec: ExecCtx, deps: RunnerDeps = {}): Promise<StageOutcome> {
+  const { settings, width, height } = await projectFrame(ec.ctx, ec.production.project_id);
+  const caps = await ideaCapabilities(ec);
+  const brand = await brandFor(ec.ctx, ec.production);
+  const target = targetOf(settings);
+  const brief = {
+    settings: { aspect: settings.aspect, resolution: settings.resolution, fps: settings.fps, language: settings.language },
+    targetDurationSec: target, durationRangeSec: [Math.round(target * 0.7), Math.round(target * 1.3)],
+    brief: briefBlock(settings, brand), capabilities: caps, brand, feedback: await stageFeedback(ec),
+    presets: presetMenu(), shape: SHAPE,
+  };
+  const check: RoleCheck = async (jobDir) => {
+    const { problems } = readDirection(jobDir, target, caps);
+    return { ok: !problems.length, problems };
+  };
+  const res = await runRole(ec, { role: 'director', brief, inputs: [], width, height }, check, deps);
+  if (!res.ok) throw new Error(res.reason ?? 'The director failed.');
+  // The check passed on the job folder's copy; the outputs come from the film folder the files were copied into.
+  const { concept, treatment, benchmark } = readDirection(filmDir(ec.ctx.cfg, ec.production.id), target, caps);
+  if (!concept) throw new Error(`The director's ${BLUEPRINT} is not in the film folder.`);
+  const files: FileRef[] = res.files;
+  return {
+    outputs: { ...concept, capabilities: caps, problems: [], model: ROLES.director.model, costUsd: res.costUsd, treatment, benchmark, files },
+    reasoning: `Director: ${res.manifest?.summary ?? 'blueprint written'} (${res.takes} take${res.takes === 1 ? '' : 's'}).`,
+  };
+}

@@ -44,7 +44,7 @@ export const OVERLAY_DIR = path.join(SERVER, 'skills-overlay');
 const LOCK = path.join(LIB_DIR, 'skills.lock.json');
 
 /** Only text the worker or the pack writer reads, plus preset fonts; everything else stays upstream. */
-const KEEP_EXT = new Set(['.md', '.mjs', '.js', '.cjs', '.json', '.css', '.html', '.txt', '.yaml', '.yml', '.csv', '.woff2']);
+const KEEP_EXT = new Set(['.md', '.mjs', '.js', '.cjs', '.json', '.css', '.html', '.txt', '.yaml', '.yml', '.csv', '.py', '.woff2']);
 const KEEP_BARE = /^(LICENSE|LICENCE|NOTICE|COPYING)(\..+)?$/i;
 
 export const HEYGEN_PATTERNS: RegExp[] = [/heygen/i, /HEYGEN_API_KEY/, /heygen\.com\//i, /hyperframes\s+(cloud|auth|events)\b/];

@@ -121,7 +121,7 @@ function capabilityBlock(c: Capabilities): string {
   return lines.filter(Boolean).join('\n');
 }
 
-const SHAPE = `{
+export const SHAPE = `{
   "analysis": { "subject": "", "message": "<the one thing the viewer should take away>", "audience": "", "objective": "",
     "emotion": "<the feeling arc, e.g. curiosity -> awe -> desire>", "format": "<ad|documentary|explainer|launch|brand film|promo|other>",
     "platform": "", "assumptions": ["<what you assumed>"], "avoidClaims": ["<claims not to make without a source>"] },

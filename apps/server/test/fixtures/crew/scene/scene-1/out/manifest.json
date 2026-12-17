@@ -1,0 +1,1 @@
+{ "files": ["compositions/scene-1.html", "previews/scene-1.mp4"], "summary": "Scene 1: The bulge swells.", "events": [{ "t": 4, "what": "the sphere fades in", "material": "water" }, { "t": 6, "what": "the bulge swells", "material": "water" }], "text": [{ "text": "The bulge swells", "box": [20, 40, 280, 40] }], "requests": [] }

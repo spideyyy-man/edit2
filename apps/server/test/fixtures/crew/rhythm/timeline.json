@@ -1,0 +1,20 @@
+{
+  "fps": 30, "durationSec": 8, "bpm": 60,
+  "lines": [{ "scene": 0, "start": 0.5, "end": 2.9, "text": "Twice a day, the sea breathes in." }],
+  "words": [
+    { "id": "l0w0", "text": "Twice", "start": 0.5, "end": 0.8, "line": 0 },
+    { "id": "l0w1", "text": "a", "start": 0.8, "end": 0.9, "line": 0 },
+    { "id": "l0w2", "text": "day", "start": 0.9, "end": 1.2, "line": 0 },
+    { "id": "l0w3", "text": "the", "start": 1.4, "end": 1.5, "line": 0 },
+    { "id": "l0w4", "text": "sea", "start": 1.5, "end": 1.8, "line": 0 },
+    { "id": "l0w5", "text": "breathes", "start": 1.8, "end": 2.3, "line": 0 },
+    { "id": "l0w6", "text": "in", "start": 2.3, "end": 2.9, "line": 0 }
+  ],
+  "sections": [{ "id": "tide", "scene": 0, "t": 0, "beats": 8 }],
+  "hits": [
+    { "id": "h1", "t": 1.8, "kind": "word", "scene": 0, "word": "l0w5" },
+    { "id": "h2", "t": 4, "kind": "cut", "scene": 1 },
+    { "id": "h3", "t": 6, "kind": "reveal", "scene": 1 }
+  ],
+  "silences": [{ "t": 3.2, "dur": 0.8 }, { "t": 6.5, "dur": 1 }]
+}

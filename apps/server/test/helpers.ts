@@ -4,6 +4,9 @@ import path from 'node:path';
 import { expect } from 'vitest';
 import { loadConfig, type Config } from '../src/config';
 import { buildApp, type App } from '../src/app';
+import { planProductionStages } from '../src/ai/production/stages';
+import type { StageDef } from '../src/ai/production/engine';
+import type { IntakeResult } from '../src/ai/intake';
 
 export const H = { 'x-requested-with': 'cutroom' };
 
@@ -28,6 +31,22 @@ export async function session(A: App, email: string) {
     return { status: res.statusCode, body: res.headers['content-type']?.toString().includes('json') ? res.json() : res.body, raw: res };
   };
   return { cookie, call, id: (r.json() as { id: string }).id };
+}
+
+/**
+ * The stage plan an idea_only production had before the film crew (12 stages, no `engine` in its config), for tests of
+ * today's idea path. Titles, kinds and approvals come from the real planner: the crew plan supplies the stages both
+ * recipes share, a video_only plan supplies music, graphics, captions and compose.
+ */
+export function legacyIdeaOnlyStages(intake: IntakeResult): StageDef[] {
+  const pool = new Map([...planProductionStages(intake), ...planProductionStages({ ...intake, scenario: 'video_only' })].map((d) => [d.key, d]));
+  const keys = ['concept', 'script', 'storyboard', 'voiceover', 'visuals', 'music', 'graphics', 'captions', 'sound', 'compose', 'qc', 'export'];
+  let prev: string | null = null;
+  return keys.map((key) => {
+    const d = { ...pool.get(key)!, dependsOn: prev ? [prev] : [] };
+    if (d.applies) prev = key;
+    return d;
+  });
 }
 
 export function multipart(files: { path: string; name?: string }[], fields: Record<string, string> = {}) {

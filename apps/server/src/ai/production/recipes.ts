@@ -48,7 +48,8 @@ const FOOTAGE_BAR: EngagementBar = { maxStaticSec: 3, minCutsPer10s: 0.8, hookSe
 export const RECIPES: Record<Exclude<Scenario, 'empty'>, Recipe> = {
   idea_only: {
     scenario: 'idea_only',
-    stages: ['concept', 'script', 'storyboard', 'voiceover', 'visuals', 'music', 'graphics', 'captions', 'sound', 'compose', 'qc', 'export'],
+    // The film crew's recipe (engine 'crew'); a production planned before it keeps its stored stages.
+    stages: ['concept', 'script', 'storyboard', 'voiceover', 'rhythm', 'design', 'visuals', 'edit', 'sound', 'qc', 'export'],
     craft: {
       // Both directors go to the concept, which picks the film's mode; later stages keep only that one (craftFor's mode).
       concept: ['director-explainer', 'director-promo', 'story-and-hook', 'pacing-and-edit', 'motion', 'colour-and-texture', 'design-system'],
@@ -60,7 +61,7 @@ export const RECIPES: Record<Exclude<Scenario, 'empty'>, Recipe> = {
       sound: ['sound'],
     },
     critics: { concept: ['story'], storyboard: ['editor'] },
-    engines: ['studio', 'stock', 'three', 'still', 'card'],
+    engines: ['studio', 'card'],
     engagement: GENERATED_BAR,
     engagementBlocks: true,
   },

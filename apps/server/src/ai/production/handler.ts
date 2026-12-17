@@ -6,6 +6,7 @@ import {
   completeStage, failStage, getProduction, getStages, logEvent, pauseForMemory, pauseProduction, resumeProduction, upstreamOutputs,
   type ExecCtx, type StageExecutor, type StageOutcome, type StageRegistry, type StageRow,
 } from './engine';
+import { isCrew } from '../crew/voice';
 import { defaultRegistry } from './stages';
 import { projectFrame } from './compose';
 import { recipeFor, type CriticId } from './recipes';
@@ -44,7 +45,8 @@ async function critiqueAndRevise(ec: ExecCtx, exec: StageExecutor, first: StageO
 }
 
 /** Stages that render or encode, so they need free RAM before they start. */
-const HEAVY_STAGES = new Set(['visuals', 'qc', 'compose', 'export']);
+const HEAVY_STAGES = new Set(['visuals', 'qc', 'compose', 'export', 'rhythm', 'design', 'edit']);
+/** `sound` renders and mixes only in a crew production; every other recipe keeps its stage ungated. */
 /** Minutes to wait after each consecutive low-memory pause; once spent, the stage fails. */
 const MEMORY_BACKOFF_MIN = [2, 5, 10, 15, 30, 30];
 
@@ -68,7 +70,7 @@ export function buildProductionHandler(providers: Providers, registry: StageRegi
       await failStage(jc, stageId, `No executor registered for stage "${stage.stage_key}"`);
       return { stage: stage.stage_key, failed: true };
     }
-    if (HEAVY_STAGES.has(stage.stage_key)) {
+    if (HEAVY_STAGES.has(stage.stage_key) || (stage.stage_key === 'sound' && isCrew(production))) {
       const free = Math.floor(freeMemBytes() / 1024 / 1024);
       const floor = jc.cfg.stageMinFreeMb;
       if (free < floor) {

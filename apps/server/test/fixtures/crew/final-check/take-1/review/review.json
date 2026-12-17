@@ -1,0 +1,8 @@
+{
+  "summary": "The first scene holds, but scene 1 is cropped at the edge and the wipe at 4 s lands a beat early.",
+  "measures": {},
+  "findings": [
+    { "owner": "scene", "scene": 1, "target": "scene 1", "note": "The moon is cut off at the right edge from 5 s; pull the camera back so it sits inside the frame.", "severity": "fix" },
+    { "owner": "editor", "target": "seam 0", "note": "The wipe at 4 s starts before the line ends; move it 0.3 s later.", "severity": "fix" }
+  ]
+}

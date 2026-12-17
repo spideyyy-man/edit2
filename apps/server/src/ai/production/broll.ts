@@ -20,6 +20,8 @@ export interface BrollItem { assetId: string; atSec: number; durationSec: number
 export interface BrollDeps {
   cfg: Config; ctl: ClaudeController | null; providers: StockProvider[];
   frame: { width: number; height: number; fps: number }; dir: string; signal: AbortSignal;
+  /** The model that picks among candidates; the controller's default when absent. */
+  model?: string;
 }
 export interface FoundClip { file: string; candidate: StockCandidate }
 
@@ -67,7 +69,7 @@ export function toTimelineSegments(segs: { start: number; end: number; text: str
  * Which candidate shows the line: Claude reads the downloaded thumbnails (thumb-<i>.jpg in `dir`) and
  * replies {"pick": n | null}. Without Claude (or if it fails), the first title sharing a word with the line.
  */
-export async function pickCandidate(ctl: ClaudeController | null, line: string, cands: StockCandidate[], dir: string, signal?: AbortSignal): Promise<number | null> {
+export async function pickCandidate(ctl: ClaudeController | null, line: string, cands: StockCandidate[], dir: string, signal?: AbortSignal, model?: string): Promise<number | null> {
   if (!cands.length) return null;
   if (ctl) {
     const thumb = (i: number) => path.join(dir, `thumb-${i}.jpg`);
@@ -80,7 +82,7 @@ export async function pickCandidate(ctl: ClaudeController | null, line: string, 
       'Pick the one that literally shows what the line is about. If none does, pick null; a wrong cutaway is worse than none.',
       'Reply with ONLY JSON: {"pick": <index> | null}',
     ].join('\n');
-    const r = await ctl.run(prompt, { allowReadFiles: true, cwd: dir, timeoutMs: 120_000, signal }).catch((e) => { rethrowIfLimit(e); return null; });
+    const r = await ctl.run(prompt, { allowReadFiles: true, cwd: dir, timeoutMs: 120_000, signal, model }).catch((e) => { rethrowIfLimit(e); return null; });
     const j = r?.ok ? (extractJsonObject(r.text) as { pick?: unknown } | null) : null;
     if (j && 'pick' in j) return Number.isInteger(j.pick) && (j.pick as number) >= 0 && (j.pick as number) < cands.length ? (j.pick as number) : null;
   }
@@ -99,9 +101,13 @@ export async function fitClip(cfg: Config, file: string, kind: 'image' | 'video'
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', out], { timeoutMs: 180_000, signal });
 }
 
-/** Searches video then images, picks against the line, downloads and fits the pick into `out`. */
-export async function findClip(d: BrollDeps, query: string, line: string, durationSec: number, out: string): Promise<{ clip: FoundClip | null; reason: string }> {
-  const misses: string[] = [];
+/**
+ * Searches video then images, picks against the line and downloads the pick into `dir`. `o.use` runs on the download
+ * inside the same try, so a file it rejects falls through to the next kind; `o.misses` collects why nothing was found.
+ */
+export async function findMedia(d: BrollDeps, query: string, line: string, dir: string,
+  o: { misses?: string[]; use?: (file: string, kind: 'image' | 'video') => Promise<void> } = {}): Promise<{ file: string; candidate: StockCandidate; kind: 'image' | 'video' } | null> {
+  const misses = o.misses ?? [];
   for (const kind of ['video', 'image'] as const) {
     const cands: StockCandidate[] = [];
     for (const p of d.providers.filter((x) => x.kinds.includes(kind))) {
@@ -113,7 +119,7 @@ export async function findClip(d: BrollDeps, query: string, line: string, durati
       }
     }
     if (!cands.length) continue;
-    const sub = path.join(d.dir, `pick-${crypto.randomBytes(4).toString('hex')}`);
+    const sub = path.join(dir, `pick-${crypto.randomBytes(4).toString('hex')}`);
     await fsp.mkdir(sub, { recursive: true });
     await Promise.all(cands.map(async (c, i) => {
       if (!c.thumbUrl) return;
@@ -122,19 +128,26 @@ export async function findClip(d: BrollDeps, query: string, line: string, durati
         await fsp.writeFile(path.join(sub, `thumb-${i}.jpg`), Buffer.from(await res.arrayBuffer()));
       } catch { /* a missing thumbnail only weakens the pick; the prompt says which are missing */ }
     }));
-    const n = await pickCandidate(d.ctl, line, cands, sub, d.signal);
+    const n = await pickCandidate(d.ctl, line, cands, sub, d.signal, d.model);
     if (n == null) { misses.push(`no candidate matched "${line.slice(0, 60)}" among ${cands.length} ${kind} result(s)`); continue; }
     const c = cands[n]!;
     try {
       const file = await downloadStock(d.cfg, c.downloadUrl, sub, d.signal);
-      await fitClip(d.cfg, file, kind, { ...d.frame, durationSec }, out, d.signal);
-      return { clip: { file: out, candidate: c }, reason: '' };
+      await o.use?.(file, kind);
+      return { file, candidate: c, kind };
     } catch (e) {
       if (d.signal.aborted) throw e;
       misses.push(`${c.provider} clip could not be used: ${(e as Error).message}`);
     }
   }
-  return { clip: null, reason: misses.join('; ') || 'no stock source returned a result' };
+  return null;
+}
+
+/** Finds a clip (see findMedia) and fits it to the frame at `durationSec` into `out`. */
+export async function findClip(d: BrollDeps, query: string, line: string, durationSec: number, out: string): Promise<{ clip: FoundClip | null; reason: string }> {
+  const misses: string[] = [];
+  const found = await findMedia(d, query, line, d.dir, { misses, use: (file, kind) => fitClip(d.cfg, file, kind, { ...d.frame, durationSec }, out, d.signal) });
+  return found ? { clip: { file: out, candidate: found.candidate }, reason: '' } : { clip: null, reason: misses.join('; ') || 'no stock source returned a result' };
 }
 
 /** Finds and ingests a clip for every cutaway; the ones with nothing usable are reported, not faked. */

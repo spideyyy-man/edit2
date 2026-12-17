@@ -117,10 +117,10 @@ const SATISFIED: StageState[] = ['APPROVED', 'SKIPPED'];
 const FILM_STAGES = ['concept', 'qc'];
 export const isDepartment = (s: Pick<StageRow, 'stage_key' | 'approval_mode'>): boolean => s.approval_mode !== null && !FILM_STAGES.includes(s.stage_key);
 
-function presetMode(preset: ApprovalPreset, stageKey: string): ApprovalMode {
+export function presetMode(preset: ApprovalPreset, stageKey: string): ApprovalMode {
   if (FILM_STAGES.includes(stageKey) || preset === 'approval') return 'decide';
   if (preset === 'autonomous') return 'trust';
-  return stageKey === 'storyboard' ? 'decide' : 'review';
+  return stageKey === 'storyboard' || stageKey === 'design' ? 'decide' : 'review';
 }
 
 export async function logEvent(ctx: Ctx, productionId: string, stageKey: string | null, level: string, message: string) {
@@ -158,10 +158,18 @@ function stageTimeoutMs(ctx: Ctx, production: ProductionRow, stageKey: string, s
   const base = ctx.cfg.jobTimeoutMs;
   if (production.scenario !== 'idea_only') return base;
   const shot = 2 * ctx.cfg.studioTimeoutMs;
-  if (stageKey === 'qc') return base + MAX_REMAKES * shot;
-  if (stageKey !== 'visuals') return base;
   const up = upstreamOutputs(stages);
   const scenes: any[] = up.storyboard?.scenes ?? up.concept?.scenes ?? [];
+  if (production.config?.engine === 'crew') {
+    // Every crew role may spend two takes. Visuals makes every scene; edit makes its requested scenes between two editor
+    // runs; qc runs the final check twice around its re-makes, the editor and the sound.
+    if (stageKey === 'visuals') return base + scenes.length * shot;
+    if (stageKey === 'edit') return base + (scenes.length + 2) * shot;
+    if (stageKey === 'qc') return base + (MAX_REMAKES + 4) * shot;
+    return base;
+  }
+  if (stageKey === 'qc') return base + MAX_REMAKES * shot;
+  if (stageKey !== 'visuals') return base;
   return base + scenes.filter((s) => s?.render === 'motion2d' || s?.render === 'scene3d').length * shot;
 }
 

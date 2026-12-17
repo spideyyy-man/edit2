@@ -418,6 +418,9 @@ export function ProductionWorkspace() {
   const [remember, setRemember] = useState(false);
   // The save-as-template dialog's name; null while it is closed.
   const [tplName, setTplName] = useState<string | null>(null);
+  // A crew film's scene regenerate asks for an optional note first: the scene's index, and the note; null while closed.
+  const [regen, setRegen] = useState<number | null>(null);
+  const [regenNote, setRegenNote] = useState('');
   const clients = useClients();
 
   const q = useQuery({
@@ -565,7 +568,10 @@ export function ProductionWorkspace() {
                 {current.stale && <p className="text-warn text-[12px] mt-2">An upstream decision changed — re-run this stage to bring it up to date.</p>}
 
                 <StageOutputs stage={current} busy={act.isPending}
-                  onRegenerate={(i) => act.mutate(() => api.post(`/api/productions/${pid}/scenes/${i}/regenerate`))} />
+                  onRegenerate={(i) => {
+                    if (prod.config?.engine === 'crew') { setRegenNote(''); setRegen(i); } // the crew re-makes only this scene, with the note
+                    else act.mutate(() => api.post(`/api/productions/${pid}/scenes/${i}/regenerate`));
+                  }} />
 
                 {/* Controls */}
                 <div className="flex flex-wrap items-center gap-2 mt-4">
@@ -613,6 +619,17 @@ export function ProductionWorkspace() {
           <Button variant="primary" busy={saveTpl.isPending} disabled={!tplName?.trim()} onClick={() => saveTpl.mutate(tplName!.trim())}>Save template</Button></>}>
         <Field label="Template name" hint="Keeps the mode, brief, style, format, approval level and client. New productions copy it, so changing the template later never changes them.">
           <Input value={tplName ?? ''} onChange={(e) => setTplName(e.target.value)} maxLength={80} autoFocus />
+        </Field>
+      </Dialog>
+      <Dialog open={regen !== null} onClose={() => setRegen(null)} title={`Regenerate scene ${(regen ?? 0) + 1}`}
+        footer={<><Button onClick={() => setRegen(null)}>Cancel</Button>
+          <Button variant="primary" onClick={() => {
+            const note = regenNote.trim();
+            act.mutate(() => api.post(`/api/productions/${pid}/scenes/${regen}/regenerate`, note ? { note } : {}));
+            setRegen(null);
+          }}>Regenerate</Button></>}>
+        <Field label="What should change? (optional)" hint={`${regenNote.length}/500 · Only this scene is re-made, with your note. The other scenes stay as they are.`}>
+          <Textarea value={regenNote} onChange={(e) => setRegenNote(e.target.value)} rows={4} maxLength={500} autoFocus placeholder="e.g. A slower reveal, and less text on screen." />
         </Field>
       </Dialog>
       <Dialog open={!!ask} onClose={() => setAsk(null)} title={ask ? `${ask.positive ? (ask.review ? 'Looks good' : 'Approve') : 'Request changes'} — ${ask.stage.title}` : ''}
@@ -739,6 +756,34 @@ function StageOutputsBody({ stage, busy, onRegenerate }:
   }
   if (stage.stage_key === 'storyboard' && Array.isArray(o.scenes)) {
     return <div className="mt-3"><SceneList scenes={o.scenes} /></div>;
+  }
+  if (stage.stage_key === 'design' && Array.isArray(o.styleFrames) && o.styleFrames.length) {
+    return (
+      <div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-2">
+        {o.styleFrames.map((f: { assetId: string }, i: number) => (
+          <figure key={f.assetId} className="border border-line rounded-[var(--radius-sm)] overflow-hidden bg-canvas">
+            <img src={fileUrl(f.assetId, 'original')} alt={`Style frame ${i + 1} of ${o.styleFrames.length}`} className="w-full aspect-video object-cover" loading="lazy" />
+            <figcaption className="px-2 py-1 text-[11px] text-faint">Style frame {i + 1}</figcaption>
+          </figure>
+        ))}
+      </div>
+    );
+  }
+  if (stage.stage_key === 'rhythm' && o.scoreSource) {
+    return (
+      <div className="mt-3 flex flex-col gap-1 text-[13px]">
+        <p className="text-dim">{o.bpm ? `${o.bpm} BPM · ` : ''}{o.scoreSource === 'synth' ? 'synthesised score' : 'score from instrument samples'}</p>
+        {o.scoreSource === 'synth' && (
+          <p className="text-warn text-[12px]">
+            {o.reason}{' '}
+            <span className="block mt-1">To use real instruments, fetch the samples: <code className="break-all">npx tsx apps/server/scripts/fetch-samples.mts all</code></span>
+          </p>
+        )}
+      </div>
+    );
+  }
+  if (stage.stage_key === 'edit' && o.filmAssetId) {
+    return <video controls preload="metadata" aria-label="The edited film" src={fileUrl(o.filmAssetId, 'original')} className="mt-3 w-full aspect-video bg-black rounded-[var(--radius-sm)]" />;
   }
   if (stage.stage_key === 'visuals') {
     const items = (Array.isArray(o.items) ? o.items : []) as { sceneIndex: number; assetId: string; kind?: string; provider?: string; fallback?: boolean; review?: { score: number; notes: string } | null; attempts?: number }[];

@@ -1,0 +1,16 @@
+{
+  "lines": [
+    {
+      "line": 0, "scene": 0, "durationSec": 2.4, "text": "Twice a day, the sea breathes in.",
+      "words": [
+        { "id": "l0w0", "text": "Twice", "start": 0.0, "end": 0.3 },
+        { "id": "l0w1", "text": "a", "start": 0.3, "end": 0.4 },
+        { "id": "l0w2", "text": "day", "start": 0.4, "end": 0.7 },
+        { "id": "l0w3", "text": "the", "start": 0.9, "end": 1.0 },
+        { "id": "l0w4", "text": "sea", "start": 1.0, "end": 1.3 },
+        { "id": "l0w5", "text": "breathes", "start": 1.3, "end": 1.8 },
+        { "id": "l0w6", "text": "in", "start": 1.8, "end": 2.4 }
+      ]
+    }
+  ]
+}

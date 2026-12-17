@@ -1,0 +1,1 @@
+{ "files": ["compositions/scene-0.html", "previews/scene-0.mp4"], "summary": "Scene 0: Twice a day.", "events": [{ "t": 1.8, "what": "the waterline lifts on breathes", "material": "water" }], "text": [{ "text": "Twice a day", "box": [20, 40, 280, 40] }], "requests": [] }

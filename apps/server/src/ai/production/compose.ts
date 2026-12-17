@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
+import path from 'node:path';
 import {
   addClip, emptyTimeline, frameSize, makeClip, ProjectSettingsSchema, secondsToFrames, TextStyleSchema, timelineDuration, TimelineSchema,
   type ProductionScenario, type ProjectSettings, type TextStyle, type Timeline, type Track,
@@ -12,13 +13,22 @@ import { loadTimeline, saveTimeline } from '../../routes/projects';
 import { ideaShotTimings, type NarrationLine } from './ideaTiming';
 import { brandOverride } from './brand';
 
+/** A copy of `file` in the temp folder, which storage may move. */
+export async function copyToTmp(ctx: Ctx, file: string): Promise<string> {
+  await fsp.mkdir(ctx.cfg.tmpDir, { recursive: true });
+  const copy = path.join(ctx.cfg.tmpDir, `ingest-${crypto.randomUUID()}${path.extname(file)}`);
+  await fsp.copyFile(file, copy);
+  return copy;
+}
+
 /**
  * Turns a generated media file into a first-class, render-ready asset. The renderer only reads
  * assets with status='ready', so generated media is inserted ready. Dedupes by content hash like
- * uploads do. Returns the asset id (existing one on dupe).
+ * uploads do. Returns the asset id (existing one on dupe). Storage takes the file by moving it; `keep` ingests a
+ * copy instead, for a file that lives in a film folder and must stay there.
  */
 export async function ingestGenerated(
-  ctx: Ctx, projectId: string, tmpPath: string, displayName: string, role: string,
+  ctx: Ctx, projectId: string, tmpPath: string, displayName: string, role: string, keep = false,
 ): Promise<{ assetId: string; duplicate: boolean }> {
   const buf = await fsp.readFile(tmpPath);
   const sha = crypto.createHash('sha256').update(buf).digest('hex');
@@ -27,7 +37,7 @@ export async function ingestGenerated(
   const meta = classify(await probe(ctx.cfg, tmpPath));
   const id = crypto.randomUUID();
   const key = assetKey(projectId, id, `original.${meta.ext}`);
-  await ctx.storage.putFile(key, tmpPath);
+  await ctx.storage.putFile(key, keep ? await copyToTmp(ctx, tmpPath) : tmpPath);
   await ctx.db.query(
     `INSERT INTO assets(id, project_id, kind, role, name, original_name, storage_key, size, sha256, mime, status, metadata)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'ready',$11)`,
@@ -512,4 +522,39 @@ export async function composeProductionTimeline(
     revision: saved.revision, durationFrames: timelineDuration(tl), clipCount,
     hasAudio: audioTracks.size > 0, narrated, audioTracks: [...audioTracks], warnings,
   };
+}
+
+/**
+ * The film crew's editable timeline: the editor's picture and the mixer's three stems, nothing else. The picture
+ * carries the captions, so there is no caption track. Each stem is one clip at its gain (dB); the music's ducking is
+ * already in its stem, so its track does not duck again. Written as a new revision like `composeProductionTimeline`.
+ */
+export async function composeCrewTimeline(
+  ctx: Ctx, projectId: string, userId: string | null,
+  o: { pictureAssetId: string; stems: { voice: string; music: string; sfx: string }; gains: { voice: number; music: number; sfx: number } },
+): Promise<{ timelineVersion: number }> {
+  const { settings, width, height } = await projectFrame(ctx, projectId);
+  const ids = [o.pictureAssetId, o.stems.voice, o.stems.music, o.stems.sfx];
+  const rows = await ctx.db.query<{ id: string; metadata: { duration?: number } | null }>('SELECT id, metadata FROM assets WHERE project_id=$1 AND id = ANY($2::uuid[])', [projectId, ids]);
+  const frames = (id: string) => {
+    const seconds = Number(rows.find((r) => r.id === id)?.metadata?.duration ?? 0);
+    if (!(seconds > 0)) throw new Error(`Asset ${id} has no duration, so it cannot be placed on the timeline.`);
+    return secondsToFrames(seconds, settings.fps);
+  };
+  const base = emptyTimeline(settings.fps, width, height);
+  const audio: [Track['kind'], string, string, number][] = [['dialogue', 'Voice', o.stems.voice, o.gains.voice], ['music', 'Music', o.stems.music, o.gains.music], ['sfx', 'Effects', o.stems.sfx, o.gains.sfx]];
+  let tl: Timeline = {
+    ...base,
+    tracks: base.tracks.filter((t) => t.kind !== 'caption').map((t) => {
+      const a = audio.find(([kind]) => kind === t.kind);
+      return a ? { ...t, name: a[1], duck: false, volume: 1 } : t;
+    }),
+  };
+  const track = (kind: Track['kind']) => tl.tracks.find((t) => t.kind === kind)!.id;
+  tl = addClip(tl, track('video'), makeClip({ type: 'media', assetId: o.pictureAssetId, start: 0, duration: frames(o.pictureAssetId), sourceIn: 0, volume: 0, label: 'Film', origin: 'ai' }));
+  for (const [kind, name, assetId, gainDb] of audio)
+    tl = addClip(tl, track(kind), makeClip({ type: 'media', assetId, start: 0, duration: frames(assetId), sourceIn: 0, volume: 10 ** (gainDb / 20), label: name, origin: 'ai' }));
+  const current = await loadTimeline(ctx, projectId);
+  const saved = await saveTimeline(ctx, projectId, TimelineSchema.parse(tl), { baseRevision: current.revision, snapshotLabel: 'Before the film crew mix', userId: userId ?? undefined });
+  return { timelineVersion: saved.revision };
 }

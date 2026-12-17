@@ -10,7 +10,7 @@ import {
   cancelProduction, consumingStages, createProductionRecord, decideStage, enqueueStage, firstApplicableStage, getProduction,
   getStages, invalidateStages, isDepartment, maybeAdvance, resetFrom, resumeProduction, reviewStage, setStageMode, type ProductionRow, type StageRow,
 } from '../ai/production/engine';
-import { intakeForProject, planProductionStages, regenerateSceneVisual } from '../ai/production/stages';
+import { intakeForProject, planProductionStages, regenerateSceneVisual, sceneBeingRemade } from '../ai/production/stages';
 import { aspectForFootage } from '../ai/intake';
 import { ingestGenerated } from '../ai/production/compose';
 import { signStockRef, stockSignKey, verifyStockRef } from '../ai/production/stocktoken';
@@ -156,6 +156,7 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
   app.post('/api/productions/:pid/stages/:key/run', async (req) => {
     const params = req.params as Params;
     const production = await requireProduction(ctx, req, params.pid, 'write');
+    if (sceneBeingRemade(production.id)) throw new HttpError(409, 'A scene is being re-made for this production; wait for it to finish.', 'conflict');
     const res = await enqueueStage(ctx, production, String(params.key));
     if (!res.ok) throw new HttpError(409, res.reason ?? 'Cannot run this stage', 'conflict');
     return productionView(ctx, providers, (await getProduction(ctx, production.id))!);
@@ -165,6 +166,7 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
   app.post('/api/productions/:pid/stages/:key/decision', async (req) => {
     const params = req.params as Params;
     const production = await requireProduction(ctx, req, params.pid, 'write');
+    if (sceneBeingRemade(production.id)) throw new HttpError(409, 'A scene is being re-made for this production; wait for it to finish.', 'conflict');
     const body = parse(ApprovalSchema, req.body);
     const res = await decideStage(ctx, providers, production.id, String(params.key), body.decision, body.feedback, req.user!.id, body.remember);
     if (!res.ok) throw new HttpError(409, res.reason ?? 'Cannot record decision', 'conflict');
@@ -187,6 +189,7 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
   app.post('/api/productions/:pid/stages/:key/review', async (req) => {
     const params = req.params as Params;
     const production = await requireProduction(ctx, req, params.pid, 'write');
+    if (sceneBeingRemade(production.id)) throw new HttpError(409, 'A scene is being re-made for this production; wait for it to finish.', 'conflict');
     const body = parse(StageReviewSchema, req.body);
     const res = await reviewStage(ctx, providers, production.id, String(params.key), body.decision, body.feedback, req.user!.id, body.remember);
     if (!res.ok) throw new HttpError(409, res.reason ?? 'Cannot review this stage', 'conflict');
@@ -200,12 +203,13 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
     return productionView(ctx, providers, (await getProduction(ctx, production.id))!);
   });
 
-  // Regenerate a single scene's visual (a fresh candidate; previous kept as an alternate).
+  // Regenerate a single scene's visual (a fresh candidate; previous kept as an alternate). A crew production takes an optional note for that scene.
   app.post('/api/productions/:pid/scenes/:index/regenerate', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) => {
     const params = req.params as Params & { index: string };
     const production = await requireProduction(ctx, req, params.pid, 'write');
     const index = z.coerce.number().int().min(0).max(200).parse(params.index);
-    const res = await regenerateSceneVisual(ctx, production, index, providers);
+    const { note } = parse(z.object({ note: z.string().trim().min(1).max(500).optional() }), req.body ?? {});
+    const res = await regenerateSceneVisual(ctx, production, index, providers, note);
     if (!res.ok) throw new HttpError(409, res.reason, 'conflict');
     return productionView(ctx, providers, (await getProduction(ctx, production.id))!);
   });
@@ -377,7 +381,7 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
     const [proj] = await ctx.db.query<{ name: string }>('SELECT name FROM projects WHERE id=$1', [projectId]);
     const production = await createProductionRecord(ctx, {
       projectId, title: proj?.name ?? 'Production', scenario: intake.scenario,
-      config: { intake, options: {} }, inputs: { idea }, userId, stages, approvalPreset, clientId,
+      config: { intake, options: {}, ...(intake.scenario === 'idea_only' ? { engine: 'crew' } : {}) }, inputs: { idea }, userId, stages, approvalPreset, clientId,
     });
     await maybeAdvance(ctx, providers, production);
     return (await getProduction(ctx, production.id)) ?? production;

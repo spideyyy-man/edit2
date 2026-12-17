@@ -7,6 +7,7 @@ import { ffmpeg, run, SAFE_INPUT } from './media/ffmpeg';
 import { PermanentError } from './jobs';
 import { ClaudeController, makeClaudeController, type ClaudeStatus } from './claude/controller';
 import { selectTtsProvider } from './providers/media';
+import type { RunnerDeps } from './ai/crew/runner';
 
 // Provider-independent contracts. Each adapter reports availability; nothing here fabricates output.
 
@@ -187,6 +188,8 @@ export interface Providers {
   vision: VisionProvider | null;
   /** Local Claude Code controller (reasoning engine for AI Production). Null when disabled/absent. */
   claude: ClaudeController | null;
+  /** Test seam for the film crew's runner (fake worker, fixtures). Unset in production, so the crew runs on local Claude Code. */
+  crewDeps?: RunnerDeps;
   status: ProviderStatus;
 }
 

@@ -9,9 +9,11 @@ apps/web/dist/
 # Local runtimes / models (large, machine-specific; reinstall per DEPLOYMENT.md)
 .piper/
 .venv-whisper/
+__pycache__/
 # Generated media, logs and caches
 e2e-artifacts/
 logs/
 *.mp4
+!apps/server/test/fixtures/**/*.mp4
 *.mov
 *.wav

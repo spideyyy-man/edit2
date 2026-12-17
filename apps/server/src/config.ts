@@ -75,6 +75,8 @@ export interface Config {
   dataDir: string;
   storageDir: string;
   tmpDir: string;
+  /** Instrument sample banks for the film crew's composer (fetched by scripts/fetch-samples.mts). */
+  samplesDir: string;
   maxUploadBytes: number;
   maxFilesPerUpload: number;
   maxAssetsPerProject: number;
@@ -168,6 +170,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     dataDir,
     storageDir: path.join(dataDir, 'storage'),
     tmpDir: path.join(dataDir, 'tmp'),
+    samplesDir: path.resolve(process.env.SAMPLES_DIR ?? path.join(dataDir, 'samples')),
     maxUploadBytes: num('MAX_UPLOAD_MB', 4096) * 1024 * 1024,
     maxFilesPerUpload: num('MAX_FILES_PER_UPLOAD', 20),
     maxAssetsPerProject: num('MAX_ASSETS_PER_PROJECT', 500),
@@ -223,7 +226,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
   if (cfg.storage === 's3' && !cfg.s3.bucket) throw new Error('STORAGE=s3 requires S3_BUCKET');
   if (cfg.env === 'production' && !cfg.databaseUrl) throw new Error('DATABASE_URL is required in production');
   assertIsolated(root, {
-    dataDir: cfg.dataDir, storageDir: cfg.storageDir, tmpDir: cfg.tmpDir, webDist: cfg.webDist,
+    dataDir: cfg.dataDir, storageDir: cfg.storageDir, tmpDir: cfg.tmpDir, samplesDir: cfg.samplesDir, webDist: cfg.webDist,
     whisperPython: cfg.whisperPython, piperPath: cfg.piperPath, piperVoice: cfg.piperVoice, kokoroPython: cfg.kokoroPython,
     chromePath: cfg.chromePath, claudeCliPath: cfg.claudeCliPath,
   });
