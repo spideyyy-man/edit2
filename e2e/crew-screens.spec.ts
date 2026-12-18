@@ -27,7 +27,7 @@ function stage(seq: number, stage_key: string, title: string, status: string, ou
   return {
     id: `00000000-0000-4000-8000-0000000000${String(seq).padStart(2, '0')}`, stage_key, seq, title, kind, status,
     requires_approval: kind === 'creative', depends_on: [], outputs, reasoning: '', feedback: null, error: null, version: 1, stale: false,
-    approval_mode: 'decide', needs_review: status === 'AWAITING_APPROVAL', mode_locked: false,
+    approval_mode: 'decide', needs_review: false, mode_locked: false, // a 'decide' gate waits AWAITING_APPROVAL; needs_review is for 'review'
   };
 }
 
@@ -81,6 +81,11 @@ test('crew approval screens: style frames, rhythm, scene note, edit at 1440x900 
   for (const [w, h, size] of [[1440, 900, 'desktop'], [390, 844, 'phone']] as const) {
     await page.setViewportSize({ width: w, height: h });
     await page.goto(`/ai/${PID}`);
+    // The top bar's items stay inside it (at 390 px the review count and Cancel used to spill onto Team and Settings).
+    const header = page.locator('header').first();
+    const cancel = (await header.getByRole('button', { name: 'Cancel', exact: true }).boundingBox())!;
+    const team = (await header.getByRole('link', { name: 'Team', exact: true }).boundingBox())!;
+    expect(cancel.x + cancel.width, 'Cancel overlaps Team').toBeLessThanOrEqual(team.x + 0.5);
 
     await open('Rhythm');
     await expect(page.getByText('96 BPM · synthesised score')).toBeVisible();
