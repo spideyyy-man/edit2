@@ -1,15 +1,26 @@
 import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { AssetRow } from './http';
 import { enqueue, PermanentError, type Handler, type JobContext } from './jobs';
 import {
   adaptiveNoiseFloorDb, classify, detectQuality, detectScenes, detectSilence, decodePcm, ffmpeg, loudnessEnvelope,
-  measureLoudness, measureLoudnessR128, probe, SAFE_INPUT, waveformPeaks,
+  measureLoudness, measureLoudnessR128, probe, run, SAFE_INPUT, waveformPeaks,
 } from './media/ffmpeg';
 import { align, onsetEnvelope } from './media/correlate';
 import { classifyEnvelope } from './media/audioclass';
 import type { Providers } from './providers';
+
+const FACES_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/faces.py');
+
+/** Where the speaker's face sits: the median centre of the largest face, when one shows in at least a third of the frames. */
+export function faceCenter(dets: ([number, number, number, number] | null)[]): { x: number; y: number } | null {
+  const found = dets.filter((d): d is [number, number, number, number] => !!d);
+  if (!found.length || found.length < dets.length / 3) return null;
+  const median = (v: number[]) => { const s = [...v].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]!; };
+  return { x: median(found.map((d) => d[0])), y: median(found.map((d) => d[1])) };
+}
 
 async function loadAsset(jc: JobContext, id = jc.job.asset_id): Promise<AssetRow> {
   const [a] = await jc.db.query<AssetRow>('SELECT * FROM assets WHERE id=$1 AND deleted_at IS NULL', [id]);
@@ -143,6 +154,32 @@ export const analyzeHandler = (providers: Providers): Handler => async (jc) => {
     summary.loudness = loudness;
   }
   await jc.progress(0.8);
+  // Faces, so a vertical or square cut can keep the speaker in frame. Optional: needs OpenCV in the Python venv.
+  if (m.hasVideo && a.kind === 'video') {
+    if (!jc.cfg.whisperPython) await saveResult(jc, a.id, 'faces', 'none', 'none', 'unavailable', { reason: 'No Python venv (WHISPER_PYTHON) for OpenCV.' });
+    else {
+      try {
+        const dets = await withTmp(jc, async (dir) => {
+          const n = Math.min(12, Math.max(3, Math.round(m.duration / 3)));
+          const frames: string[] = [];
+          for (let i = 0; i < n; i++) {
+            const f = path.join(dir, `face${i}.jpg`);
+            await ffmpeg(jc.cfg, ['-ss', ((m.duration * (i + 0.5)) / n).toFixed(2), ...SAFE_INPUT, '-i', file, '-frames:v', '1', '-vf', 'scale=640:-2', f], { signal: jc.signal, timeoutMs: 60_000 });
+            frames.push(f);
+          }
+          const r = await run(jc.cfg.whisperPython, ['-I', FACES_SCRIPT, ...frames], { signal: jc.signal, timeoutMs: 120_000 });
+          if (r.code !== 0) throw new Error(r.stderr.trim().split('\n').pop() || `faces.py exited ${r.code}`);
+          return JSON.parse(r.stdout) as ([number, number, number, number] | null)[];
+        });
+        const center = faceCenter(dets);
+        await saveResult(jc, a.id, 'faces', 'OpenCV Haar frontal face, largest per frame', 'opencv', 'real', { frames: dets.length, found: dets.filter(Boolean).length, center, dets });
+        summary.face = center;
+      } catch (e) {
+        await jc.log(`Face check skipped: ${(e as Error).message}`, 'warn'); // framing then stays centred
+        await saveResult(jc, a.id, 'faces', 'OpenCV Haar frontal face', 'opencv', 'unavailable', {}, (e as Error).message);
+      }
+    }
+  }
   if (m.hasVideo && a.kind === 'video') {
     if (!providers.vision) {
       await saveResult(jc, a.id, 'vision', 'none', 'none', 'unavailable', { reason: providers.status.vision.reason });

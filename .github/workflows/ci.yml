@@ -57,8 +57,8 @@ jobs:
       - name: Whisper venv and the crew's audio tools
         run: |
           python -m venv .venv-whisper
-          .venv-whisper/bin/pip install --disable-pip-version-check -q faster-whisper numpy soundfile scipy soxr
-          .venv-whisper/bin/python -c "import faster_whisper, numpy, soundfile, scipy, soxr"
+          .venv-whisper/bin/pip install --disable-pip-version-check -q faster-whisper numpy soundfile scipy soxr opencv-python-headless==4.12.0.88
+          .venv-whisper/bin/python -c "import faster_whisper, numpy, soundfile, scipy, soxr, cv2"
       # .piper in the repo root is auto-detected (config.ts): the same Piper and voice the laptop voices tests with.
       - name: Piper TTS and its voice, pinned
         run: |

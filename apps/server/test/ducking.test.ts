@@ -86,3 +86,25 @@ describe('sound design: music ducking', () => {
     expect(duckDlg).toBeLessThan(flatDlg - 3);
   }, 120_000);
 });
+
+describe('sound design: voice cleanup', () => {
+  it('a cleaned-up voice clip loses its rumble and keeps the voice band, in a real ffmpeg render', () => {
+    ff('-f', 'lavfi', '-i', `aevalsrc=exprs='0.3*sin(2*PI*25*t)+0.2*sin(2*PI*1000*t)':s=48000:d=3`, 'rumble.wav');
+    const voice = new Map<string, RenderAsset>([['v', { id: 'v', path: 'rumble.wav', kind: 'audio', hasVideo: false, hasAudio: true, duration: 3 }]]);
+    const mix = (denoise: boolean, out: string) => {
+      const tl = TimelineSchema.parse({ fps: FPS, width: 320, height: 180, tracks: [
+        { id: 'a1', kind: 'dialogue', name: 'Dialogue', clips: [makeClip({ type: 'media', assetId: 'v', start: 0, duration: F(3), denoise })] },
+      ] });
+      const plan = buildRenderPlan(tl, voice, { width: 320, height: 180, fps: FPS, preset: 'ultrafast', crf: 30, audioKbps: 192, burnCaptions: false, assPath: 'subs.ass', output: out });
+      execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...plan.inputs, '-filter_complex', plan.filter, ...plan.outputArgs], { cwd: dir });
+    };
+    const band = (file: string, f: number) => {
+      const r = spawnSync('ffmpeg', ['-hide_banner', '-nostats', '-ss', '1', '-t', '1.5', '-i', file, '-af', `bandpass=f=${f}:width_type=h:width=${f / 2},volumedetect`, '-f', 'null', '-'], { cwd: dir, encoding: 'utf8' });
+      return Number(/mean_volume:\s*(-?[\d.]+) dB/.exec(r.stderr)![1]);
+    };
+    mix(false, 'raw.mp4');
+    mix(true, 'clean.mp4');
+    expect(band('clean.mp4', 25)).toBeLessThan(band('raw.mp4', 25) - 10);
+    expect(band('clean.mp4', 1000)).toBeGreaterThan(band('raw.mp4', 1000) - 15);
+  }, 120_000);
+});

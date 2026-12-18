@@ -181,7 +181,7 @@ export function registerEditingRoutes(app: FastifyInstance, ctx: Ctx, providers:
     await ctx.db.tx(async (t) => {
       for (const c of cuts)
         await t.query(`INSERT INTO suggestions(project_id, kind, batch, status, payload, reason, method) VALUES ($1,'cut',$2,'accepted',$3,$4,$5)`, [
-          p.id, batch, JSON.stringify({ ...c, videoAssetId: video.id }), c.reason, c.kind === 'filler' ? 'transcript filler word' : method]);
+          p.id, batch, JSON.stringify({ ...c, videoAssetId: video.id }), c.reason, c.kind === 'filler' ? 'transcript filler word' : c.kind === 'retake' ? 'transcript retake' : method]);
     });
     // True removed time = source minus what's actually kept, so overlapping silence/filler cuts (and
     // sub-threshold fragments dropped by keepRanges) are counted once — not the naive sum of cut spans.

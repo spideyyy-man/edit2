@@ -3,7 +3,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import {
   addClip, emptyTimeline, frameSize, makeClip, ProjectSettingsSchema, secondsToFrames, TextStyleSchema, timelineDuration, TimelineSchema,
-  type ProductionScenario, type ProjectSettings, type TextStyle, type Timeline, type Track,
+  type Clip, type ProductionScenario, type ProjectSettings, type TextStyle, type Timeline, type Track,
 } from '@cutroom/shared';
 import type { AssetRow, Ctx } from '../../http';
 import { assetKey } from '../../storage';
@@ -79,6 +79,8 @@ export interface ComposeInput {
   footage: AssetRow[];
   /** Rough-cut keep ranges (seconds, source time) for the primary footage. */
   footageSegments?: { assetId: string; start: number; end: number }[];
+  /** Where each footage clip's speaker's face sits (fractions of the picture), from the face analysis. */
+  faces?: Record<string, { x: number; y: number }>;
   /** audio_only: the primary uploaded audio asset to preserve. */
   primaryAudio?: AssetRow | null;
   /** audio_only: true for narration/podcast/mixed, false for music-only. */
@@ -168,6 +170,44 @@ export const LOOKS: Record<ProjectSettings['style'], Look> = {
 };
 
 /** A look with a client's brand over it (brandOverride says which fields). No brand: the look itself. */
+/** CSS object-position (0..1) that centres `face` (fractions of the source) in a frame-sized crop of the source scaled to cover the frame × `zoom`. */
+export function coverFocus(src: { w: number; h: number }, frame: { w: number; h: number }, zoom: number, face: { x: number; y: number }) {
+  const s = Math.max(frame.w / src.w, frame.h / src.h) * zoom;
+  const along = (f: number, img: number, win: number) => (img - win < 1 ? 0.5 : Math.max(0, Math.min(1, (f * img - win / 2) / (img - win))));
+  return { x: along(face.x, src.w * s, frame.w), y: along(face.y, src.h * s, frame.h) };
+}
+
+const PUNCH_IN = 1.15;
+
+/**
+ * Framing for footage on the video track. A clip shaped unlike the frame (a landscape talking head in a vertical film)
+ * fills it, cropped around the speaker's face; with no face found it keeps the blurred-fill look. At each jump cut inside
+ * a clip that fills the frame the framing alternates wide and tight (a punch-in on the face), so the cut reads as a
+ * camera change. A segment under 0.8 s, or one after such a segment, keeps the framing it follows.
+ */
+export function frameFootage(tl: Timeline, clips: Map<string, AssetRow>, faces: Record<string, { x: number; y: number }>): Timeline {
+  const short = 0.8 * tl.fps;
+  return { ...tl, tracks: tl.tracks.map((t) => {
+    if (t.kind !== 'video') return t;
+    let prev: Clip | undefined, tight = false;
+    return { ...t, clips: t.clips.map((c) => {
+      const a = c.assetId ? clips.get(c.assetId) : undefined;
+      if (!a) return c;
+      const turned = Math.abs(Number(a.metadata.rotation ?? 0)) % 180 === 90;
+      const w = Number((turned ? a.metadata.height : a.metadata.width) ?? 0), h = Number((turned ? a.metadata.width : a.metadata.height) ?? 0);
+      const face = faces[a.id];
+      const reshaped = Math.abs(w / h - tl.width / tl.height) > 0.15 * (tl.width / tl.height);
+      const fills = w > 0 && h > 0 && (!reshaped || !!face);
+      if (prev?.assetId !== c.assetId) tight = false;
+      else if (fills && c.sourceIn !== prev.sourceIn + prev.duration && c.duration >= short && prev.duration >= short) tight = !tight;
+      prev = c;
+      if (!fills || (!reshaped && !tight)) return c;
+      const zoom = tight ? PUNCH_IN : 1;
+      return { ...c, focus: coverFocus({ w, h }, { w: tl.width, h: tl.height }, zoom, face ?? { x: 0.5, y: 0.4 }), transform: { ...c.transform, scale: zoom } };
+    }) };
+  }) };
+}
+
 export function brandedLook(look: Look, brand: ComposeInput['brand']): Look {
   return brand ? { ...look, title: { ...look.title, ...brandOverride(brand, look.title, true) }, caption: { ...look.caption, ...brandOverride(brand, look.caption, false) } } : look;
 }
@@ -249,6 +289,7 @@ export async function composeProductionTimeline(
         audioAssetId: input.sync.audioAsset.id, offsetSec: input.sync.offsetSec,
         audioDuration: Number(input.sync.audioAsset.metadata.duration ?? 0),
       });
+      tl = { ...tl, tracks: tl.tracks.map((t) => (t.kind === 'dialogue' ? { ...t, clips: t.clips.map((c) => ({ ...c, denoise: true })) } : t)) };
       audioTracks.add('dialogue');
       narrated = true;
       clipCount += tl.tracks.flatMap((t) => t.clips).length;
@@ -262,7 +303,7 @@ export async function composeProductionTimeline(
         if (dur <= 0) continue;
         tl = addClip(tl, trackId('video'), makeClip({
           type: 'media', assetId: v.id, start: cursor, duration: dur, sourceIn: sec(r.start),
-          volume: 1, fadeIn: i ? fade : 0, label: v.name, origin: 'ai',
+          volume: 1, fadeIn: i ? fade : 0, label: v.name, origin: 'ai', denoise: !!v.metadata.hasAudio,
         }));
         clipCount++;
         cursor += dur;
@@ -274,12 +315,13 @@ export async function composeProductionTimeline(
         if (vDur > 0) {
           tl = addClip(tl, trackId('dialogue'), makeClip({
             type: 'media', assetId: input.voiceover.id, start: 0, duration: Math.min(timelineDuration(tl) || sec(vDur), sec(vDur)),
-            sourceIn: 0, volume: 1, label: input.voiceover.name, origin: 'ai',
+            sourceIn: 0, volume: 1, label: input.voiceover.name, origin: 'ai', denoise: true,
           }));
           clipCount++; audioTracks.add('dialogue'); narrated = true;
         }
       }
     }
+    tl = frameFootage(tl, clips, input.faces ?? {});
   } else if (input.scenario === 'idea_only' && (input.narrationLines?.length || (!input.voiceover && input.scenes.some((s) => s.textRole)))) {
     // ---- Idea-only: the blueprint's shot list, cut on the measured narration ----
     const timings = ideaShotTimings(input.scenes, input.narrationLines ?? []);
@@ -435,14 +477,14 @@ export async function composeProductionTimeline(
       const track: Track['kind'] = input.audioIsSpeech ? 'dialogue' : 'music';
       tl = addClip(tl, trackId(track), makeClip({
         type: 'media', assetId: input.primaryAudio.id, start: 0, duration: Math.max(1, totalFrames),
-        sourceIn: 0, volume: track === 'music' ? 0.9 : 1, label: input.primaryAudio.name, origin: 'ai',
+        sourceIn: 0, volume: track === 'music' ? 0.9 : 1, label: input.primaryAudio.name, origin: 'ai', denoise: track === 'dialogue',
       }));
       clipCount++; audioTracks.add(track);
       if (input.audioIsSpeech) narrated = true;
     } else if (input.scenario === 'idea_only' && input.voiceover) { // uploaded voiceover, no line timings
       tl = addClip(tl, trackId('dialogue'), makeClip({
         type: 'media', assetId: input.voiceover.id, start: 0, duration: Math.max(1, Math.min(totalFrames, sec(primaryDur))),
-        sourceIn: 0, volume: 1, label: input.voiceover.name, origin: 'ai',
+        sourceIn: 0, volume: 1, label: input.voiceover.name, origin: 'ai', denoise: true,
       }));
       clipCount++; audioTracks.add('dialogue'); narrated = true;
     }
