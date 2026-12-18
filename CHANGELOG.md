@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.10.0 (unreleased): a studio that delivers
+- **Footage is edited like a pro's cut.** Retakes keep only the last take; a greeting before the first real line is cut so the film opens on the hook; recorded speech gets rumble, noise and sibilance cleanup with gentle levelling; a landscape speaker in a vertical or square film is cropped around their face (OpenCV, in the Whisper venv) and jump cuts alternate wide and a 1.15× punch-in. Footage films with no uploaded music get an original score kept under the voice (up to 5 minutes).
+- **3D models in idea films.** Scene workers can build a model with Sculta 0.4.7 (a separate GPL program, pinned and checksum-checked; `SCULTA_PATH`) and animate it with an offline three.js.
+- **Delivery profiles.** An export can target Reels/TikTok/Shorts (9:16), YouTube (16:9), a square or a portrait feed. The edit is retargeted to that shape, footage reframed on the speaker, and the file checked against the platform's length.
+- **Client review and delivery.** A review link (14 days, revocable, no account needed) shows the client the latest finished export; they approve or ask for changes under their name, and that answer lands in the production's history. *Mark delivered* records what went out, when and to whom.
+- **Revision history.** Each stage lists its earlier versions with their approvals; any one can be opened next to the current work and restored. Later stages built on the replaced version are redone.
+- **Security hardening** after a pre-release review: see `SECURITY.md`. A studio worker can no longer get the helper to load a file it wrote; workers no longer inherit the server's secrets.
+- **Rough edges**: the productions list shows a failed stage; the production header no longer overlaps between 768 and 1536 px; dialogs are named for screen readers; phone toasts no longer cover the buttons just pressed.
+
+**Upgrading**
+- The first account on a new instance needs the one-time code in `DATA_DIR/setup-code.txt` (`START_EDIT2.bat` passes it). Existing instances already have accounts and are not affected.
+- New accounts are by invitation by default (`REGISTRATION=invite`). Set `REGISTRATION=open` to keep open sign-up.
+- `X-Forwarded-For` is trusted only for `TRUST_PROXY_HOPS` proxies (1 in production). Set `0` when nothing proxies the server.
+- Uploads must leave `MIN_FREE_DISK_MB` (2048) free and one person may have `MAX_OPEN_UPLOADS` (8) uploads in progress.
+- Claude Code workers no longer receive `ANTHROPIC_API_KEY` (or any server secret): they run on the signed-in subscription.
+- `/api/health` now reports only whether Claude Code is available, and `/api/providers` needs a signed-in user.
+
 ## 0.9.0 (unreleased): the film crew
 Design: `docs/superpowers/specs/2026-12-12-edit2-film-crew-design.md`, plan: `docs/superpowers/plans/2026-12-12-edit2-film-crew.md`.
 - **A film crew builds each idea film.** Specialist Claude Code workers (`ai/crew`, roles in `studio/roles`) each own one stage and one set of files in a single HyperFrames film project per production.
