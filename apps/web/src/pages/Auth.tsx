@@ -5,7 +5,9 @@ import { Button, ErrorNote, Field, Input } from '../ui';
 
 export function AuthPage() {
   const qc = useQueryClient();
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  // The launcher opens the first run with ?setup=<code>: the first account administers EDIT2 and needs it.
+  const [setupCode] = useState(() => new URLSearchParams(window.location.search).get('setup'));
+  const [mode, setMode] = useState<'login' | 'register'>(setupCode ? 'register' : 'login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -15,7 +17,8 @@ export function AuthPage() {
     setBusy(true);
     setError(null);
     try {
-      await api.post(`/api/auth/${mode}`, { email, password });
+      await api.post(`/api/auth/${mode}`, { email, password, ...(mode === 'register' && setupCode ? { setupCode } : {}) });
+      if (setupCode) window.history.replaceState(null, '', window.location.pathname);
       await qc.invalidateQueries({ queryKey: ['me'] });
     } catch (err) {
       setError(err);
@@ -40,7 +43,7 @@ export function AuthPage() {
         <form onSubmit={submit} className="w-full max-w-sm flex flex-col gap-4">
           <div>
             <div className="text-accent font-semibold tracking-wide text-[12px] uppercase">Cutroom</div>
-            <h2 className="text-xl font-semibold mt-1">{mode === 'login' ? 'Sign in' : 'Create your account'}</h2>
+            <h2 className="text-xl font-semibold mt-1">{mode === 'login' ? 'Sign in' : setupCode ? 'Create the administrator account' : 'Create your account'}</h2>
           </div>
           <Field label="Email"><Input type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
           <Field label="Password" hint={mode === 'register' ? 'At least 10 characters.' : undefined}>

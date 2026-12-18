@@ -297,6 +297,6 @@ describe('the helper\'s render workers', () => {
       return args[args.indexOf('--workers') + 1];
     };
     expect(workers({ verbs: ['render'] })).toBe('1');
-    expect(workers({})).toBe('2');
+    expect(workers({ verbs: ['render'], workers: 2 })).toBe('2');
   });
 });

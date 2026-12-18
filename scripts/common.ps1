@@ -16,6 +16,14 @@ $Script:ApiHost  = if ($env:HOST) { $env:HOST } else { '127.0.0.1' }
 $Script:BaseUrl  = "http://$ApiHost`:$ApiPort"
 $Script:HealthUrl = "$BaseUrl/api/health"
 
+# Before the first account exists, the server writes a one-time setup code; the browser opens with it so the
+# person at this machine creates the administrator account.
+function Get-OpenUrl {
+  $setup = Join-Path $DataDir 'setup-code.txt'
+  if (Test-Path $setup) { return "$BaseUrl/?setup=$((Get-Content $setup -Raw).Trim())" }
+  return $BaseUrl
+}
+
 function Write-Head($t) { Write-Host ""; Write-Host "== $t ==" -ForegroundColor Cyan }
 function Write-Ok($t)   { Write-Host "  [ OK ] $t" -ForegroundColor Green }
 function Write-Warn2($t){ Write-Host "  [WARN] $t" -ForegroundColor Yellow }

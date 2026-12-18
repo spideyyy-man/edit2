@@ -58,8 +58,7 @@ export function assembleRoleJob(cfg: Config, film: string, job: RoleJob): string
     fs.mkdirSync(path.join(dir, '.claude', 'skills'), { recursive: true });
     for (const s of jobSkills(job)) fs.cpSync(path.join(SKILLS_DIR, s), path.join(dir, '.claude', 'skills', s), { recursive: true });
     // An input is a read-only copy: the worker may not edit it, unless it is the role's own file. Copy-back would drop an edit anyway.
-    // checks.mjs is imported by helper.mjs, so it is as protected as helper.mjs itself.
-    const deny = [...SETTINGS.permissions.deny, 'Edit(/checks.mjs)'];
+    const deny = [...SETTINGS.permissions.deny];
     for (const input of job.inputs) {
       const rel = safeRel(film, input);
       const from = path.join(film, rel);

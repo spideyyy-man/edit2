@@ -380,12 +380,23 @@ function spawnClaude(exe: string, args: string[], opts: SpawnOpts): Promise<Spaw
   return rawSpawn(exe, args, opts);
 }
 
+/**
+ * The server's own secrets, kept from every child it starts: an agent worker's shell (and the HyperFrames and Chrome it
+ * runs) only needs its tools and the Claude CLI's sign-in. ANTHROPIC_API_KEY goes too, so the CLI runs on the subscription.
+ */
+const SERVER_SECRETS = ['DATABASE_URL', 'SETTINGS_KEY', 'OPENAI_API_KEY', 'PEXELS_API_KEY', 'ANTHROPIC_API_KEY', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY'];
+export function childEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...extra };
+  for (const k of SERVER_SECRETS) delete env[k];
+  return env;
+}
+
 export function rawSpawn(cmd: string, args: string[], opts: SpawnOpts): Promise<SpawnResult> {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, {
       cwd: opts.cwd,
       windowsHide: true,
-      env: { ...process.env, ...(opts.env ?? {}) },
+      env: childEnv(opts.env),
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     let stdout = '', stderr = '', timedOut = false, settled = false;

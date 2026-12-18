@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { promisify } from 'node:util';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -26,6 +28,28 @@ export async function verifyPassword(pw: string, stored: string): Promise<boolea
 const tokenHash = (t: string) => crypto.createHash('sha256').update(t).digest('hex');
 // Equalises login timing for unknown emails.
 const DUMMY_HASH = hashPassword('timing-equaliser-password');
+/** Failed sign-ins to one account within LOCKOUT_MIN minutes before it refuses more, whatever address they come from. */
+const LOCKOUT_FAILS = 10, LOCKOUT_MIN = 15;
+
+/** Where the one-time code for the first (administrator) account lives while the instance has no accounts. */
+export const setupCodeFile = (dataDir: string) => path.join(dataDir, 'setup-code.txt');
+
+/**
+ * Before anyone has an account, whoever registers first becomes the administrator, so that first registration needs a
+ * one-time code the server writes to its data folder (the launcher opens the browser with it). Returns the code, or
+ * null once an account exists or the instance does not ask for one.
+ */
+export async function ensureSetupCode(ctx: Ctx): Promise<string | null> {
+  if (!ctx.cfg.firstAdminCode) return null;
+  const file = setupCodeFile(ctx.cfg.dataDir);
+  const [any] = await ctx.db.query('SELECT 1 FROM users LIMIT 1');
+  if (any) { fs.rmSync(file, { force: true }); return null; }
+  if (!fs.existsSync(file)) {
+    fs.mkdirSync(ctx.cfg.dataDir, { recursive: true });
+    fs.writeFileSync(file, crypto.randomBytes(18).toString('base64url'), { mode: 0o600 });
+  }
+  return fs.readFileSync(file, 'utf8').trim();
+}
 
 export function registerAuth(app: FastifyInstance, ctx: Ctx) {
   const cookieOpts = { httpOnly: true, sameSite: 'lax' as const, secure: ctx.cfg.cookieSecure, path: '/' };
@@ -62,6 +86,16 @@ export function registerAuth(app: FastifyInstance, ctx: Ctx) {
 
   app.post('/api/auth/register', authLimit, async (req, reply) => {
     const { email, password } = parse(CredentialsSchema, req.body);
+    const given = (req.body as { setupCode?: unknown }).setupCode;
+    const code = await ensureSetupCode(ctx);
+    if (code !== null) {
+      const ok = typeof given === 'string' && given.length === code.length && crypto.timingSafeEqual(Buffer.from(given), Buffer.from(code));
+      if (!ok) throw new HttpError(403, `The first account administers EDIT2, so it needs the setup code. Start EDIT2 with START_EDIT2.bat, or open this page with ?setup=<code> using the code in ${path.basename(setupCodeFile(ctx.cfg.dataDir))} in the server's data folder.`, 'setup_code');
+    } else if (ctx.cfg.registration === 'invite') {
+      const [invited] = await ctx.db.query(
+        'SELECT 1 FROM workspace_invites WHERE email=$1 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > now() LIMIT 1', [email]);
+      if (!invited) throw new HttpError(403, 'Accounts on this EDIT2 are by invitation. Ask a workspace owner to invite this email address.', 'invite_only');
+    }
     const hash = await hashPassword(password);
     const user = await ctx.db.tx(async (t) => {
       const [exists] = await t.query('SELECT 1 FROM users WHERE email = $1', [email]);
@@ -74,6 +108,7 @@ export function registerAuth(app: FastifyInstance, ctx: Ctx) {
       return u!;
     });
     await audit(ctx, user.id, null, 'auth.register');
+    if (code !== null) fs.rmSync(setupCodeFile(ctx.cfg.dataDir), { force: true }); // used once
     reply.setCookie(COOKIE, await startSession(user.id, req.headers['user-agent']), { ...cookieOpts, maxAge: ctx.cfg.sessionDays * 86400 });
     return { id: user.id, email };
   });
@@ -83,6 +118,11 @@ export function registerAuth(app: FastifyInstance, ctx: Ctx) {
     const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
     const password = typeof body?.password === 'string' ? body.password : '';
     const [u] = await ctx.db.query<{ id: string; password_hash: string }>('SELECT id, password_hash FROM users WHERE email = $1', [email]);
+    if (u) {
+      const [{ n }] = await ctx.db.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM audit_log WHERE user_id=$1 AND action='auth.login_failed' AND at > now() - ($2 || ' minutes')::interval`, [u.id, String(LOCKOUT_MIN)]) as [{ n: number }];
+      if (n >= LOCKOUT_FAILS) throw new HttpError(429, `Too many failed sign-ins to this account. Try again in ${LOCKOUT_MIN} minutes.`, 'locked');
+    }
     const ok = await verifyPassword(password, u?.password_hash ?? (await DUMMY_HASH));
     if (!u || !ok) {
       await audit(ctx, u?.id ?? null, null, 'auth.login_failed');

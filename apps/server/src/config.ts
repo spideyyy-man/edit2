@@ -89,9 +89,19 @@ export interface Config {
   samplesDir: string;
   maxUploadBytes: number;
   maxFilesPerUpload: number;
+  /** Uploads one person may have in progress at once. */
+  maxOpenUploads: number;
+  /** Free space an upload must leave on the storage drive, so uploads can never fill it. */
+  minFreeDiskBytes: number;
   maxAssetsPerProject: number;
   cookieSecure: boolean;
   sessionDays: number;
+  /** Who may create an account once the first one exists: 'invite' (someone with a pending invite) or 'open'. */
+  registration: 'invite' | 'open';
+  /** The first account (the administrator) needs the one-time code in dataDir/setup-code.txt. */
+  firstAdminCode: boolean;
+  /** Reverse proxies in front of the server whose X-Forwarded-For to trust (0: none, the client's address is used). */
+  trustProxyHops: number;
   /** Run the job worker inside the API process. */
   inlineWorker: boolean;
   workerConcurrency: number;
@@ -185,9 +195,14 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     samplesDir: path.resolve(process.env.SAMPLES_DIR ?? path.join(dataDir, 'samples')),
     maxUploadBytes: num('MAX_UPLOAD_MB', 4096) * 1024 * 1024,
     maxFilesPerUpload: num('MAX_FILES_PER_UPLOAD', 20),
+    maxOpenUploads: num('MAX_OPEN_UPLOADS', 8),
+    minFreeDiskBytes: num('MIN_FREE_DISK_MB', env === 'test' ? 0 : 2048) * 1024 * 1024,
     maxAssetsPerProject: num('MAX_ASSETS_PER_PROJECT', 500),
     cookieSecure: process.env.COOKIE_SECURE ? process.env.COOKIE_SECURE === 'true' : env === 'production',
     sessionDays: num('SESSION_DAYS', 14),
+    registration: (process.env.REGISTRATION ?? (env === 'test' ? 'open' : 'invite')) === 'open' ? 'open' : 'invite',
+    firstAdminCode: env !== 'test',
+    trustProxyHops: num('TRUST_PROXY_HOPS', env === 'production' ? 1 : 0),
     inlineWorker: (process.env.INLINE_WORKER ?? 'true') === 'true',
     workerConcurrency: num('WORKER_CONCURRENCY', 2),
     ffmpeg: process.env.FFMPEG_PATH ?? 'ffmpeg',

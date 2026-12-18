@@ -8,7 +8,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { ASSET_ROLES, type AssetRole } from '@cutroom/shared';
 import { HttpError, parse, requireProject, requireUser, uuidParam, type Ctx } from '../http';
-import { cleanName, ingestFile } from './assets';
+import { cleanName, ensureDiskRoom, ingestFile, uploadError } from './assets';
 
 // Resumable uploads: create a session, PUT chunks at the server-confirmed offset, then complete.
 // After a network failure or page reload the client asks GET /api/uploads/:id for `received` and continues.
@@ -43,9 +43,14 @@ export function registerUploadRoutes(app: FastifyInstance, ctx: Ctx) {
     const p = await requireProject(ctx, req, (req.params as { id: string }).id, 'write');
     const b = parse(z.object({ name: z.string().min(1).max(500), size: z.number().int().positive(), role: z.enum(ASSET_ROLES).optional() }), req.body);
     if (b.size > ctx.cfg.maxUploadBytes) throw new HttpError(413, `File exceeds ${Math.round(ctx.cfg.maxUploadBytes / 1048576)} MB limit`, 'too_large');
-    const [{ n } = { n: 0 }] = await ctx.db.query<{ n: number }>('SELECT count(*)::int AS n FROM assets WHERE project_id=$1 AND deleted_at IS NULL', [p.id]);
+    const [{ open } = { open: 0 }] = await ctx.db.query<{ open: number }>(`SELECT count(*)::int AS open FROM uploads WHERE user_id=$1 AND status='open'`, [req.user!.id]);
+    if (open >= ctx.cfg.maxOpenUploads) throw new HttpError(429, `You have ${open} uploads in progress. Let one finish, or cancel it, first.`, 'limit');
+    // Uploads still in progress count towards the project's limit, or many open ones could pass it together.
+    const [{ n } = { n: 0 }] = await ctx.db.query<{ n: number }>(
+      `SELECT (SELECT count(*) FROM assets WHERE project_id=$1 AND deleted_at IS NULL) + (SELECT count(*) FROM uploads WHERE project_id=$1 AND status='open') AS n`, [p.id])
+      .then((r) => r.map((x) => ({ n: Number(x.n) })));
     if (n >= ctx.cfg.maxAssetsPerProject) throw new HttpError(409, 'Project asset limit reached', 'limit');
-    await fsp.mkdir(ctx.cfg.tmpDir, { recursive: true });
+    await ensureDiskRoom(ctx, b.size);
     const [u] = await ctx.db.query<UploadRow>('INSERT INTO uploads(project_id, user_id, name, size, role) VALUES ($1,$2,$3,$4,$5) RETURNING *', [
       p.id, req.user!.id, cleanName(b.name), b.size, b.role ?? null]);
     await fsp.writeFile(partPath(ctx, u!.id), '', { flag: 'wx' });
@@ -122,7 +127,7 @@ export function registerUploadRoutes(app: FastifyInstance, ctx: Ctx) {
       return reply.status(assetId ? 201 : 400).send({ result });
     } catch (e) {
       await ctx.db.query(`UPDATE uploads SET status='aborted', updated_at=now() WHERE id=$1`, [u.id]);
-      return reply.status(e instanceof HttpError ? e.status : 400).send({ result: { name: u.name, error: (e as Error).message } });
+      return reply.status(e instanceof HttpError ? e.status : 400).send({ result: { name: u.name, error: uploadError(req, e) } });
     } finally {
       active.delete(u.id);
       await fsp.rm(file, { force: true });

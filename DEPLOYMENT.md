@@ -21,15 +21,20 @@
 ## Settings page vs environment
 API keys, local Whisper, vision model, product name and upload limits can be set by an administrator on **Settings** (the first account registered is the administrator). Values saved there override the environment variables below and apply without a restart, including in separate worker processes. Database, storage and worker topology stay environment-only.
 
+**First run.** While there are no accounts, the server writes a one-time code to `DATA_DIR/setup-code.txt`, and the first account (the administrator) can only be created with it. `START_EDIT2.bat` opens the browser with the code already filled in; on a server, open `https://<host>/?setup=<code>` yourself. After that, accounts are by invitation (`REGISTRATION`).
+
 ## Environment variables
 | Name | Required | Default | Purpose |
 |---|---|---|---|
-| `NODE_ENV` | yes (prod) | development | `production` enables secure cookies, requires DATABASE_URL, trusts proxy |
+| `NODE_ENV` | yes (prod) | development | `production` enables secure cookies and requires DATABASE_URL |
+| `TRUST_PROXY_HOPS` | no | 1 in prod, else 0 | reverse proxies in front of the server whose `X-Forwarded-For` is trusted for the client address (rate limits). Set `0` when nothing proxies the server, or clients can forge their address |
+| `REGISTRATION` | no | invite | who may create an account after the first: `invite` (an address with a pending workspace invite) or `open` (anyone) |
 | `DATABASE_URL` | prod | — | Postgres connection string |
 | `PORT` / `HOST` | no | 8787 / 127.0.0.1 | listen address (`0.0.0.0` in containers) |
 | `DATA_DIR` | no | ./data | storage, temp files (and PGlite in dev) |
 | `BRAND_NAME` | no | Cutroom | product name shown in UI |
 | `MAX_UPLOAD_MB`, `MAX_FILES_PER_UPLOAD`, `MAX_ASSETS_PER_PROJECT` | no | 4096, 20, 500 | upload limits |
+| `MAX_OPEN_UPLOADS`, `MIN_FREE_DISK_MB` | no | 8, 2048 | uploads one person may have in progress; free space every upload must leave on the storage drive |
 | `SESSION_DAYS` | no | 14 | session lifetime |
 | `COOKIE_SECURE` | no | on in prod | override cookie `Secure` |
 | `INLINE_WORKER` | no | true | set `false` on API when running a separate worker |

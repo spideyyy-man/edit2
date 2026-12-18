@@ -24,11 +24,13 @@ export const hyperframesCli = () => path.join(path.dirname(require.resolve('hype
 export const STUDIO_TOOLS = 'Read,Write,Edit,Glob,Bash,Skill';
 /** Edit(…) rules also govern the Write tool; a Write(…) path rule would match nothing. */
 export const STUDIO_ALLOWED = 'Read(/**),Edit(/**),Glob,Skill,Bash(node helper.mjs:*)';
+/** The helper verbs a studio-shot job may run; the helper refuses every other one. */
+export const STUDIO_VERBS = ['check', 'snapshot', 'render', 'probe', 'add'];
 export const SETTINGS = {
   permissions: {
     blockReadsOutsideWorkingDirectories: true,
     // The helper is the one script the worker may run, so it must not be able to rewrite it (or its own rules).
-    deny: ['Edit(/helper.mjs)', 'Edit(/CLAUDE.md)', 'Edit(/brief.json)', 'Edit(/.claude/**)'],
+    deny: ['Edit(/helper.mjs)', 'Edit(/checks.mjs)', 'Edit(/CLAUDE.md)', 'Edit(/brief.json)', 'Edit(/.claude/**)'],
   },
   // Project sources also load every ancestor CLAUDE.md (EDIT2's, the workspace's); the job rules go in the prompt.
   claudeMdExcludes: ['**/CLAUDE.md', '**/CLAUDE.local.md', '**/.claude/rules/**'],
@@ -104,6 +106,7 @@ export function assembleJob(cfg: Config, job: StudioJob): string {
     cli: hyperframesCli(),
     ffprobe: cfg.ffprobe,
     allowAdd: (job.brief as { allowAdd?: unknown }).allowAdd === true,
+    verbs: STUDIO_VERBS, workers: 2,
   };
   fs.writeFileSync(path.join(dir, 'helper.mjs'), bakedHelper(setup));
   return dir;

@@ -8,7 +8,7 @@ Write-Host "Root: $Root"
 $existing = Get-ServerPid
 if ($existing) {
   Write-Ok "EDIT2 is already running (pid $existing) at $BaseUrl"
-  Start-Process $BaseUrl
+  Start-Process (Get-OpenUrl)
   exit 0
 }
 
@@ -100,11 +100,11 @@ try {
   if ($owner) { "$owner" | Out-File -FilePath $PidFile -Encoding ascii }
 } catch {}
 Write-Ok "Healthy. db=$($h.db) worker=$($h.worker)"
-if ($h.providers.claude.available) { Write-Ok "Claude Code: available ($($h.providers.claude.reason))" }
-else { Write-Warn2 "Claude Code: $($h.providers.claude.reason)" }
+if ($h.providers.claude.available) { Write-Ok "Claude Code: available" }
+else { Write-Warn2 "Claude Code: not available (EDIT2's Settings page says why)" }
 
 Write-Head 'Ready'
 Write-Host "  EDIT2 is running at $BaseUrl" -ForegroundColor Green
-Start-Process $BaseUrl
+Start-Process (Get-OpenUrl)
 Write-Host ""
 Write-Host "  Stop it with STOP_EDIT2.bat   |   Check it with EDIT2_STATUS.bat"

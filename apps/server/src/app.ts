@@ -11,7 +11,7 @@ import type { Config } from './config';
 import { migrate, openDb } from './db';
 import { HttpError, type Ctx } from './http';
 import { evictCache, makeStorage } from './storage';
-import { purgeExpiredSessions, registerAuth } from './auth';
+import { ensureSetupCode, purgeExpiredSessions, registerAuth, setupCodeFile } from './auth';
 import { registerProjectRoutes } from './routes/projects';
 import { registerAssetRoutes } from './routes/assets';
 import { registerEditingRoutes } from './routes/editing';
@@ -50,7 +50,8 @@ export async function buildApp(cfg: Config, opts: { startWorker?: boolean } = {}
   const app = Fastify({
     logger: cfg.env === 'test' ? false : { level: 'info', redact: ['req.headers.cookie', 'req.headers.authorization'] },
     bodyLimit: 1024 * 1024,
-    trustProxy: cfg.env === 'production',
+    // Trust only the configured proxy hops: X-Forwarded-For entries beyond them are the client's to forge.
+    trustProxy: cfg.trustProxyHops > 0 ? (_addr: string, hop: number) => hop < cfg.trustProxyHops : false,
   });
   await app.register(cookie);
   await app.register(rateLimit, { max: 600, timeWindow: '1 minute' });
@@ -83,9 +84,11 @@ export async function buildApp(cfg: Config, opts: { startWorker?: boolean } = {}
 
   app.get('/api/health', async () => {
     await db.query('SELECT 1');
-    return { ok: true, db: db.kind, worker: !!worker, providers: providers.status };
+    // Public, so it says only what the launcher needs: no paths, versions or credential dates.
+    return { ok: true, db: db.kind, worker: !!worker, providers: { claude: { available: providers.status.claude.available } } };
   });
 
+  if (await ensureSetupCode(ctx)) app.log.warn(`No accounts yet: the first one (the administrator) needs the one-time code in ${setupCodeFile(cfg.dataDir)}.`);
   registerAuth(app, ctx);
   registerProjectRoutes(app, ctx);
   registerAssetRoutes(app, ctx);

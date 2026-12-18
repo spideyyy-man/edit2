@@ -150,7 +150,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: Ctx) {
 
   // Duplicate shares the immutable source media by copying asset rows that point at the same storage keys.
   app.post('/api/projects/:id/duplicate', async (req) => {
-    const p = await requireProject(ctx, req, (req.params as { id: string }).id, 'read');
+    const p = await requireProject(ctx, req, (req.params as { id: string }).id, 'write'); // the copy lands in the same workspace
     const tl = await loadTimeline(ctx, p.id);
     const copy = await ctx.db.tx(async (t) => {
       const [np] = await t.query<{ id: string }>(

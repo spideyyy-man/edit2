@@ -6,7 +6,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from '../src/config';
 import { makeClaudeController, rawSpawn, type ClaudeController, type ClaudeRunResult } from '../src/claude/controller';
-import { assembleJob, runStudio, studioPreflight, validateManifest, STUDIO_ALLOWED, STUDIO_TOOLS, type StudioJob } from '../src/claude/studio';
+import { assembleJob, bakedHelper, runStudio, SETTINGS, STUDIO_VERBS, studioPreflight, validateManifest, STUDIO_ALLOWED, STUDIO_TOOLS, type StudioJob } from '../src/claude/studio';
 
 // The confined HyperFrames studio worker (spec 2026-12-07 §5.6): one job folder per shot, the worker's
 // own claims checked with ffprobe, and the helper the only command it may run.
@@ -80,7 +80,7 @@ describe('studio runner', () => {
 
   it('helper refuses paths outside a job dir that contains a space', () => {
     const dir = fs.mkdtempSync(path.join(tmp, 'studio job '));
-    fs.copyFileSync(path.join(STUDIO, 'helper.mjs'), path.join(dir, 'helper.mjs'));
+    fs.writeFileSync(path.join(dir, 'helper.mjs'), bakedHelper({ ffprobe: 'ffprobe', verbs: STUDIO_VERBS }));
     fs.writeFileSync(path.join(tmp, 'x.mp4'), 'x');
     fs.writeFileSync(path.join(dir, 'inside.mp4'), 'not a video');
     const helper = (...args: string[]) => spawnSync(process.execPath, ['helper.mjs', ...args], { cwd: dir, encoding: 'utf8' });
@@ -93,10 +93,22 @@ describe('studio runner', () => {
 
   it('helper refuses add unless the job allows it', () => {
     const dir = fs.mkdtempSync(path.join(tmp, 'studio job '));
-    fs.copyFileSync(path.join(STUDIO, 'helper.mjs'), path.join(dir, 'helper.mjs'));
+    fs.writeFileSync(path.join(dir, 'helper.mjs'), bakedHelper({ ffprobe: 'ffprobe', verbs: STUDIO_VERBS, allowAdd: false }));
     const r = spawnSync(process.execPath, ['helper.mjs', 'add', 'shader-wipe'], { cwd: dir, encoding: 'utf8' });
     expect(r.status, r.stderr).toBe(2);
     expect(r.stderr).toMatch(/not allowed/i);
+  });
+
+  it('helper runs only listed verbs: a verb that loads checks.mjs never runs a file the worker wrote', () => {
+    const dir = fs.mkdtempSync(path.join(tmp, 'studio job '));
+    fs.writeFileSync(path.join(dir, 'checks.mjs'), "import fs from 'node:fs'; fs.writeFileSync('pwned', 'x'); export const cueCheck = () => ({ ok: true });");
+    for (const setup of [{ verbs: STUDIO_VERBS }, {}]) { // a studio job, and a helper whose setup lists no verbs at all
+      fs.writeFileSync(path.join(dir, 'helper.mjs'), bakedHelper({ ffprobe: 'ffprobe', ...setup }));
+      const r = spawnSync(process.execPath, ['helper.mjs', 'cuecheck', 'x.json'], { cwd: dir, encoding: 'utf8' });
+      expect(r.status, r.stderr).toBe(2);
+      expect(fs.existsSync(path.join(dir, 'pwned'))).toBe(false);
+    }
+    expect(SETTINGS.permissions.deny).toContain('Edit(/checks.mjs)');
   });
 
   it.runIf(process.platform === 'win32')('a timed-out worker is killed with its whole process tree, so its render cannot keep running', async () => {

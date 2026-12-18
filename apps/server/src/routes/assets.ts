@@ -4,11 +4,11 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
-import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { ASSET_ROLES, parseSubtitles, UpdateAssetSchema, type AssetRole } from '@cutroom/shared';
 import { audit, HttpError, parse, requireAsset, requireProject, type AssetRow, type Ctx } from '../http';
-import { classify, probe } from '../media/ffmpeg';
+import { classify, MediaError, probe } from '../media/ffmpeg';
 import { enqueue } from '../jobs';
 import { assetKey } from '../storage';
 
@@ -84,7 +84,8 @@ export async function ingestFile(
   let ext: string;
   let metadata: object;
   if (await looksLikeSubtitles(tmp, size)) {
-    const cues = parseSubtitles(await fsp.readFile(tmp, 'utf8'));
+    let cues: ReturnType<typeof parseSubtitles>;
+    try { cues = parseSubtitles(await fsp.readFile(tmp, 'utf8')); } catch (e) { throw new HttpError(400, (e as Error).message, 'validation'); }
     kind = 'subtitle'; mime = 'text/plain'; ext = 'srt';
     metadata = { cues: cues.length, duration: cues[cues.length - 1]!.end };
   } else {
@@ -108,6 +109,24 @@ export async function ingestFile(
   return safe;
 }
 
+/** Refuses an upload of `bytes` that would leave the storage drive with less than the configured free space. */
+/** What a failed upload tells the client: EDIT2's own messages, never a raw system error (it can name server paths). */
+export function uploadError(req: FastifyRequest, e: unknown): string {
+  if (e instanceof HttpError || e instanceof MediaError) return e.message;
+  req.log.error({ err: e }, 'upload failed');
+  return 'Upload failed. The server log has the details.';
+}
+
+export async function ensureDiskRoom(ctx: Ctx, bytes: number): Promise<void> {
+  if (!ctx.cfg.minFreeDiskBytes) return;
+  await fsp.mkdir(ctx.cfg.tmpDir, { recursive: true });
+  const st = await fsp.statfs(ctx.cfg.tmpDir);
+  const free = st.bavail * st.bsize;
+  if (free - bytes < ctx.cfg.minFreeDiskBytes) {
+    throw new HttpError(507, `Not enough free disk space for this upload (${Math.round(free / 1048576)} MB free, ${Math.round(ctx.cfg.minFreeDiskBytes / 1048576)} MB is kept free).`, 'disk_full');
+  }
+}
+
 export function registerAssetRoutes(app: FastifyInstance, ctx: Ctx) {
   app.get('/api/projects/:id/assets', async (req) => {
     const p = await requireProject(ctx, req, (req.params as { id: string }).id, 'read');
@@ -124,7 +143,7 @@ export function registerAssetRoutes(app: FastifyInstance, ctx: Ctx) {
     const p = await requireProject(ctx, req, (req.params as { id: string }).id, 'write');
     const [{ n } = { n: 0 }] = await ctx.db.query<{ n: number }>('SELECT count(*)::int AS n FROM assets WHERE project_id=$1 AND deleted_at IS NULL', [p.id]);
     if (!req.isMultipart()) throw new HttpError(415, 'Expected multipart/form-data', 'unsupported');
-    await fsp.mkdir(ctx.cfg.tmpDir, { recursive: true });
+    await ensureDiskRoom(ctx, Number(req.headers['content-length'] ?? 0) || 0);
     const results: object[] = [];
     let count = 0;
     let role: AssetRole | null = null;
@@ -148,7 +167,7 @@ export function registerAssetRoutes(app: FastifyInstance, ctx: Ctx) {
         results.push(await ingestFile(ctx, p.id, req.user!.id, tmp, displayName, h.size(), h.digest(), role));
       } catch (e) {
         part.file.resume();
-        results.push({ name: displayName, error: e instanceof Error ? e.message : 'Upload failed' });
+        results.push({ name: displayName, error: uploadError(req, e) });
       } finally {
         await fsp.rm(tmp, { force: true });
       }

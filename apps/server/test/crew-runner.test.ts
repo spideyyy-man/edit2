@@ -330,9 +330,9 @@ describe('the helper in a role job', () => {
     } finally { for (const d of [scene, editor]) fs.rmSync(d, { recursive: true, force: true }); }
   });
 
-  it('keeps today\'s verbs when the setup has no verb list (the studio shot\'s helper)', () => {
+  it('refuses every verb when the setup lists none (it fails closed)', () => {
     const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'studio', 'helper.mjs'), 'render', 'nope.html', 'out/x.mp4'], { encoding: 'utf8' });
-    expect(r.status).toBe(1);
-    expect(r.stderr).toContain('not a composition file');
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('is not allowed');
   });
 });
