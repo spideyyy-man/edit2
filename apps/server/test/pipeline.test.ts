@@ -103,7 +103,7 @@ describe('full editing pipeline on real media', () => {
     // Analysis results are real ffmpeg output.
     const va = (await call('GET', `/api/assets/${video.id}`)).body;
     const kinds = va.analysis.map((x: { kind: string }) => x.kind).sort();
-    expect(kinds).toEqual(['loudness', 'quality', 'scenes', 'silence', 'vision']);
+    expect(kinds).toEqual(['faces', 'loudness', 'quality', 'scenes', 'silence', 'vision']);
     expect(va.analysis.find((x: { kind: string }) => x.kind === 'vision').source).toBe('unavailable');
     const sil = va.analysis.find((x: { kind: string }) => x.kind === 'silence').data.silences as { start: number; end: number }[];
     expect(sil.some((s) => s.start < 4.3 && s.end > 5.7)).toBe(true);
