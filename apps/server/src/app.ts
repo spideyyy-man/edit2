@@ -20,6 +20,7 @@ import { registerTeamRoutes } from './routes/team';
 import { registerSettingsRoutes, SettingsService } from './settings';
 import { registerAiRoutes } from './routes/ai';
 import { registerProductionRoutes } from './routes/production';
+import { registerReviewRoutes } from './routes/review';
 import { registerClientRoutes } from './routes/clients';
 import { registerTemplateRoutes } from './routes/templates';
 import { Worker } from './jobs';
@@ -100,6 +101,7 @@ export async function buildApp(cfg: Config, opts: { startWorker?: boolean } = {}
   registerClientRoutes(app, ctx);
   registerTemplateRoutes(app, ctx);
   registerProductionRoutes(app, ctx, providers);
+  registerReviewRoutes(app, ctx);
 
   // SPA fallback for client-side routes.
   app.setNotFoundHandler((req, reply) => {

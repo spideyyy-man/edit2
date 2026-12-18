@@ -12,6 +12,7 @@ import { InvitePage, TeamPage } from './pages/Team';
 import { SettingsPage } from './pages/Settings';
 import { ClientPage, ClientsPage } from './pages/Clients';
 import { NewProduction, ProductionsDashboard, ProductionWorkspace } from './pages/Production';
+import { ReviewPage } from './pages/Review';
 
 export interface Me { id: string; email: string; brand: string; isAdmin: boolean }
 
@@ -65,6 +66,7 @@ export function App() {
   return (
     <>
       <Routes>
+        <Route path="/review/:token" element={<ReviewPage />} />
         {!me.data ? (
           <Route path="*" element={<AuthPage />} />
         ) : (

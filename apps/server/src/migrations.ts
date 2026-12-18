@@ -420,4 +420,24 @@ CREATE TABLE production_templates (
 );
 CREATE INDEX production_templates_ws_idx ON production_templates(workspace_id, name);
 `,
+  // 12: client review and delivery (spec 2026-12-10 §3c, M3c). A review link is public by design: only the token's hash
+  // is kept, it shows one finished export, and it expires or can be revoked. delivered records what went out, to whom.
+  `
+CREATE TABLE review_links (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  production_id uuid NOT NULL REFERENCES productions(id) ON DELETE CASCADE,
+  export_id uuid NOT NULL REFERENCES exports(id) ON DELETE CASCADE,
+  token_hash text NOT NULL UNIQUE,
+  created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  expires_at timestamptz NOT NULL,
+  revoked_at timestamptz,
+  decision text CHECK (decision IN ('approved','changes')),
+  decided_by text,
+  decision_note text,
+  decided_at timestamptz
+);
+CREATE INDEX review_links_production_idx ON review_links(production_id, created_at DESC);
+ALTER TABLE productions ADD COLUMN delivered jsonb;
+`,
 ];

@@ -25,7 +25,7 @@ import crypto from 'node:crypto';
 
 type Params = { pid: string; key?: string };
 
-async function requireProduction(ctx: Ctx, req: FastifyRequest, pid: string, mode: 'read' | 'write'): Promise<ProductionRow> {
+export async function requireProduction(ctx: Ctx, req: FastifyRequest, pid: string, mode: 'read' | 'write'): Promise<ProductionRow> {
   const production = await getProduction(ctx, uuidParam(pid, 'production'));
   if (!production) throw new HttpError(404, 'Production not found', 'not_found');
   await requireProject(ctx, req, production.project_id, mode); // enforces membership + write access
