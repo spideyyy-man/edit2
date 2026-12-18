@@ -169,6 +169,7 @@ describe('four-case productions on real media', () => {
     expect(prod.scenario).toBe('video_only');
     const { stages, exp, file } = await runToCompletion(prod.id);
     expect(stages.find((s) => s.stage_key === 'voiceover')!.status).toBe('SKIPPED');
+    expect(stages.find((s) => s.stage_key === 'music')!.outputs!.source).toBe('local:score-synth'); // no music uploaded: a score under the voice
     expect(exp.probe.hasAudio).toBe(true);
     expect((await measureLoudness(A.ctx.cfg, file)).meanDb).toBeGreaterThan(-40); // not muted
   }, 300_000);

@@ -64,7 +64,7 @@ describe('recipes', () => {
   it('adds no engine to the other scenarios, and leaves their stage lists as they were', async () => {
     expect(RECIPES.audio_only.stages).toEqual(['analyze', 'transcribe', 'concept', 'storyboard', 'visuals', 'graphics', 'captions', 'sound', 'compose', 'qc', 'export']);
     expect(RECIPES.video_only.stages).toEqual(['analyze', 'transcribe', 'concept', 'roughcut', 'voiceover', 'music', 'broll', 'graphics', 'captions', 'sound', 'compose', 'qc', 'export']);
-    expect(RECIPES.video_plus_audio.stages).toEqual(['analyze', 'transcribe', 'sync', 'roughcut', 'broll', 'graphics', 'captions', 'sound', 'compose', 'qc', 'export']);
+    expect(RECIPES.video_plus_audio.stages).toEqual(['analyze', 'transcribe', 'sync', 'roughcut', 'music', 'broll', 'graphics', 'captions', 'sound', 'compose', 'qc', 'export']);
   });
 
   it('plans rhythm, design and edit as creative stages that wait for approval', () => {
