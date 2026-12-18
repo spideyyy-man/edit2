@@ -486,7 +486,7 @@ export function ProductionWorkspace() {
   return (
     <div className="h-full flex flex-col">
       <TopBar>
-        {/* Below 2xl the header has room only for the essentials; the section nav already leads back to Productions. */}
+        {/* Below 2xl the header has room only for the essentials (the section nav already leads back to Productions); the editor link and scenario wait for 1800 px. */}
         <span className="text-faint hidden 2xl:inline" aria-hidden>/</span>
         <button onClick={() => nav('/ai')} className="text-dim hover:text-fg hidden 2xl:inline-flex items-center gap-1 text-[13px] whitespace-nowrap"><Sparkles size={14} />AI Production</button>
         <span className="text-faint hidden 2xl:inline" aria-hidden>/</span>
@@ -497,9 +497,9 @@ export function ProductionWorkspace() {
             <Badge tone="warn">{view.reviewCount}<span className="sr-only sm:not-sr-only"> to review</span></Badge>
           </button>
         )}
-        <Link to={`/p/${prod.project_id}/timeline`} className="text-dim hover:text-fg text-[12px] whitespace-nowrap hidden 2xl:inline">Open in editor →</Link>
+        <Link to={`/p/${prod.project_id}/timeline`} className="text-dim hover:text-fg text-[12px] whitespace-nowrap hidden min-[1800px]:inline">Open in editor →</Link>
         <span className="flex-1" />
-        <span className="text-[12px] text-dim hidden 2xl:inline whitespace-nowrap">{SCENARIO_LABEL[prod.scenario] ?? prod.scenario}</span>
+        <span className="text-[12px] text-dim hidden min-[1800px]:inline whitespace-nowrap">{SCENARIO_LABEL[prod.scenario] ?? prod.scenario}</span>
         {/* The header has little room: icon only below 2xl, and not on phones (their header has no space left; they still start from templates).
             On phones the review count and Cancel are compact too, or they overflow onto Team and Settings. */}
         <span className="hidden sm:inline-flex"><Button size="sm" variant="ghost" aria-label="Save as template" title="Save as template" onClick={() => setTplName(prod.title)}><BookmarkPlus size={14} /><span className="hidden 2xl:inline">Save as template</span></Button></span>
