@@ -9,6 +9,7 @@ import type { ExecCtx } from '../src/ai/production/engine';
 import { ROLES } from '../src/ai/crew/roles';
 import { filmDir } from '../src/ai/crew/film';
 import { assembleRoleJob, runRole, type CheckResult, type RoleCheck, type RoleJob, type RoleManifest } from '../src/ai/crew/runner';
+import { hyperframesErrors } from '../src/ai/crew/visuals';
 
 // The crew runner (film-crew spec §5.5): a role's job folder, its fixture-driven 'fake' run, the one retake, copy-back and the helper's verb limit.
 
@@ -233,6 +234,100 @@ describe('the helper in a role job', () => {
       expect(helper(dir, 'snapshot', 'frames/style-1.html', '1', '--out').status).toBe(1); // no path: usage
       expect(fs.existsSync(path.join(root, 'outside.png')) || fs.existsSync(path.join(root, 'abs.png'))).toBe(false);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  // The pinned Sculta in .sculta/ (CI installs it, so there the test must run).
+  const SCULTA = ['sculta.exe', 'sculta'].map((f) => path.join(__dirname, '..', '..', '..', '.sculta', f)).find((p) => fs.existsSync(p));
+
+  it.runIf(SCULTA || process.env.CI)('a scene builds a 3D model with model3d, inside its job only, next to the offline three.js', () => {
+    const dir = assembleRoleJob({ ...cfg, scultaPath: SCULTA ?? '' }, film(), SCENE);
+    try {
+      // Laid out as the three package is, so GLTFLoader's ../utils/ import resolves.
+      for (const f of ['three.module.min.js', 'three.core.min.js', 'addons/loaders/GLTFLoader.js', 'addons/utils/BufferGeometryUtils.js']) expect(fs.existsSync(path.join(dir, 'assets', 'three', f)), f).toBe(true);
+      fs.mkdirSync(path.join(dir, 'assets', 'scene-2'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'assets', 'scene-2', 'cup.sculta'), 'cup = cyl(0.5, 1.0, z0=0) | shell(0.08, open_top=true) | mat("clay", color=(0.7, 0.4, 0.3))\n');
+      const r = helper(dir, 'model3d', 'assets/scene-2/cup.sculta', 'assets/scene-2/cup.glb', 'assets/scene-2/cup.png');
+      expect(r.status, r.stderr).toBe(0);
+      expect(fs.readFileSync(path.join(dir, 'assets', 'scene-2', 'cup.glb')).subarray(0, 4).toString()).toBe('glTF');
+      expect(fs.statSync(path.join(dir, 'assets', 'scene-2', 'cup.png')).size).toBeGreaterThan(1000);
+      expect(helper(dir, 'model3d', 'spec').stdout).toMatch(/Sculta-Pipe/);
+      fs.writeFileSync(path.join(dir, 'assets', 'scene-2', 'steal.sculta'), 'x = load("C:/elsewhere/secret.glb")\n');
+      expect(helper(dir, 'model3d', 'assets/scene-2/steal.sculta', 'assets/scene-2/x.glb').status).toBe(2); // reads only what the script builds
+      expect(helper(dir, 'model3d', 'assets/scene-2/cup.sculta', '../cup.glb').status).toBe(2);
+      expect(helper(dir, 'model3d', 'assets/scene-2/cup.sculta', 'assets/scene-2/cup.obj').stderr).toContain('.glb');
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it.runIf(SCULTA || process.env.CI)('renders a Sculta model through the offline three.js import map in a real HyperFrames scene (Chrome)', async () => {
+    const dir = assembleRoleJob({ ...cfg, scultaPath: SCULTA ?? '' }, film(), SCENE);
+    try {
+      fs.mkdirSync(path.join(dir, 'assets', 'scene-2'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'assets', 'scene-2', 'block.sculta'), 'block = box(1, 1, 1, z0=0) | mat("clay", color=(0.9, 0.55, 0.3))\n');
+      const built = helper(dir, 'model3d', 'assets/scene-2/block.sculta', 'assets/scene-2/block.glb');
+      expect(built.status, built.stderr).toBe(0);
+      // The scene as scene.md tells a worker to write it: an import map onto assets/three/ and the model held by buildReady.
+      fs.mkdirSync(path.join(dir, 'compositions'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'index.html'), `<!doctype html>
+<html>
+  <head><meta charset="utf-8"><script src="assets/gsap.min.js"></script></head>
+  <body>
+    <div id="root" data-composition-id="main" data-start="0" data-duration="2" data-width="320" data-height="180">
+      <div id="scene-2" data-composition-id="scene-2" data-composition-src="compositions/scene-2.html" data-start="0" data-duration="2" data-track-index="1" data-track-kind="graphics" data-width="320" data-height="180"></div>
+    </div>
+    <script>window.__timelines = window.__timelines || {}; window.__timelines["main"] = gsap.timeline({ paused: true });</script>
+  </body>
+</html>`);
+      fs.writeFileSync(path.join(dir, 'compositions', 'scene-2.html'), `<template>
+  <style>
+    #root { position: absolute; inset: 0; background: #0b1020; overflow: hidden; }
+    #scene-2-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  </style>
+  <div id="root" data-composition-id="scene-2" data-width="320" data-height="180">
+    <canvas id="scene-2-canvas" class="clip" data-start="0" data-duration="2"></canvas>
+    <script type="importmap">{"imports": {"three": "assets/three/three.module.min.js", "three/addons/": "assets/three/addons/"}}</script>
+    <script type="module">
+      import * as THREE from "three";
+      import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+      const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("scene-2-canvas"), antialias: true });
+      renderer.setSize(320, 180, false);
+      renderer.setPixelRatio(1);
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x0b1020);
+      scene.add(new THREE.HemisphereLight(0xffffff, 0x334455, 2.5));
+      const sun = new THREE.DirectionalLight(0xffffff, 2);
+      sun.position.set(2, 4, 3);
+      scene.add(sun);
+      const camera = new THREE.PerspectiveCamera(35, 320 / 180, 0.1, 100);
+      const renderAt = (t) => { camera.position.set(Math.sin(t * 0.5) * 3, 1.4, Math.cos(t * 0.5) * 3); camera.lookAt(0, 0.5, 0); renderer.render(scene, camera); };
+      window.__hf = window.__hf || {};
+      window.__hf.buildReady = window.__hf.buildReady || {};
+      window.__hf.buildReady["scene-2-model"] = new GLTFLoader().loadAsync("assets/scene-2/block.glb").then((gltf) => { scene.add(gltf.scene); renderAt(window.__hfThreeTime || 0); });
+      window.addEventListener("hf-seek", (e) => renderAt(e.detail.time));
+    </script>
+    <script>
+      const tl = gsap.timeline({ paused: true });
+      tl.fromTo("#scene-2-canvas", { scale: 1.04 }, { scale: 1, duration: 2, ease: "none" }, 0);
+      window.__timelines["scene-2"] = tl;
+    </script>
+  </div>
+</template>
+`);
+      expect(await hyperframesErrors({ ...cfg, studioTimeoutMs: 150_000 }, dir, new AbortController().signal)).toEqual([]);
+      const shot = helper(dir, 'snapshot', 'index.html', '1', '--out', 'snapshots/one.png');
+      expect(shot.status, shot.stderr).toBe(0);
+      // Mean brightness of a region: the lit model fills the centre, the background is near black.
+      const luma = (crop: string) => spawnSync('ffmpeg', ['-v', 'error', '-i', path.join(dir, 'snapshots', 'one.png'), '-vf', `crop=${crop},format=gray,scale=1:1:flags=area`, '-f', 'rawvideo', '-'], { encoding: 'buffer' }).stdout[0]!;
+      expect(luma('iw/8:ih/4:iw*7/16:ih*3/8')).toBeGreaterThan(luma('iw/12:ih/8:0:0') + 25);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  }, 300_000);
+
+  it('says when Sculta is not set up, and keeps model3d to scene jobs', () => {
+    const scene = assembleRoleJob({ ...cfg, scultaPath: '' }, film(), SCENE);
+    const editor = assembleRoleJob(cfg, film(), EDITOR);
+    try {
+      expect(helper(scene, 'model3d', 'spec').stderr).toContain('Sculta is not set up');
+      expect(helper(editor, 'model3d', 'spec').status).toBe(2);
+    } finally { for (const d of [scene, editor]) fs.rmSync(d, { recursive: true, force: true }); }
   });
 
   it('keeps today\'s verbs when the setup has no verb list (the studio shot\'s helper)', () => {

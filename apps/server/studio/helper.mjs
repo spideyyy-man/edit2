@@ -161,6 +161,22 @@ else if (verb === 'still') {
     black: [...log.matchAll(/black_start:([\d.]+) black_end:([\d.]+)/g)].map((x) => ({ start: Number(x[1]), end: Number(x[2]) })),
     still: freezeSpans(log, m.duration),
   })}\n`);
+} else if (verb === 'model3d') { // model3d spec [topic] | model3d <part.sculta> <out.glb> [<preview.png>]: a 3D model from a Sculta-Pipe script
+  if (!SETUP.sculta) fail('Sculta is not set up on this machine: build the shapes in three.js instead');
+  const sculta = (a) => spawnSync(SETUP.sculta, a, { cwd: JOB, encoding: 'utf8', timeout: 60_000 });
+  const done = (r) => { process.stdout.write(r.stdout ?? ''); process.stderr.write(r.error ? `helper: ${r.error.message}\n` : r.stderr ?? ''); process.exit(r.error ? 1 : r.status ?? 1); };
+  if (args[0] === 'spec') {
+    if (args[1] && !/^[a-z]+$/.test(args[1])) fail('model3d spec takes a topic name, e.g. model3d spec deform');
+    done(sculta(['spec', ...(args[1] ? ['--topic', args[1]] : [])]));
+  }
+  const src = inside(args[0]), out = inside(args[1]), png = args[2] ? inside(args[2]) : null;
+  if (!src.endsWith('.sculta') || !fs.existsSync(src)) fail('model3d needs a .sculta script in this job, e.g. model3d assets/scene-2/cup.sculta assets/scene-2/cup.glb assets/scene-2/cup.png');
+  if (!out.endsWith('.glb')) fail('model3d writes a .glb, e.g. assets/scene-2/cup.glb');
+  if (png && !png.endsWith('.png')) fail('the preview is a .png, e.g. assets/scene-2/cup.png');
+  // A model is built from primitives: load() would read a mesh from anywhere on the machine.
+  if (/\bload\s*\(/.test(fs.readFileSync(src, 'utf8'))) refuse('model3d builds from primitives; load() is not allowed');
+  for (const f of [out, png]) if (f) fs.mkdirSync(path.dirname(f), { recursive: true });
+  done(sculta(['eval', '--strict', '--scene', '--out', out, ...(png ? ['--render', png, '--view', 'iso'] : []), src]));
 } else if (verb === 'probe') {
   const file = inside(args[0]);
   const r = spawnSync(SETUP.ffprobe, ['-v', 'error', '-print_format', 'json', '-show_entries', 'format=duration:stream=codec_type,width,height', file], { encoding: 'utf8' });

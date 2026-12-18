@@ -73,6 +73,14 @@ jobs:
           SUMS
           tar -xzf piper.tgz && rm piper.tgz
           echo 'Hello.' | piper/piper -m en_US-lessac-medium.onnx -f "$RUNNER_TEMP/hello.wav" -q && test -s "$RUNNER_TEMP/hello.wav"
+      # .sculta in the repo root is auto-detected (config.ts). GPL-3.0: EDIT2 runs it as a separate program and never links it.
+      - name: Sculta 3D modeller, pinned
+        run: |
+          mkdir -p .sculta && cd .sculta
+          curl -sSfL -o sculta.tgz https://github.com/wrong-nebula/sculta/releases/download/v0.4.7/sculta-linux-x86_64-musl.tar.gz
+          echo '6372c368ff2fd2c5525d400ef1746ea8765617c0c0f701809933027d6d107f29  sculta.tgz' | sha256sum -c -
+          tar -xzf sculta.tgz sculta && rm sculta.tgz
+          ./sculta --version
       - name: Browsers (Playwright's Chromium for scene renders, HyperFrames' own Chrome)
         run: |
           npx playwright install --with-deps chromium

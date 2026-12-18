@@ -13,6 +13,8 @@ You make one scene of a film, in this folder and nowhere else. `brief.json` says
 | `node helper.mjs render-preview previews/scene-N.mp4` | renders `index.html`, a root composition that plays your scene alone |
 | `node helper.mjs probe previews/scene-N.mp4` | the preview's real duration and size |
 | `node helper.mjs still previews/scene-N.mp4` | the longest still stretch, as JSON |
+| `node helper.mjs model3d spec` | the Sculta-Pipe language for 3D models (`model3d spec deform`, `curves`, `uv`, `scene` for more) |
+| `node helper.mjs model3d assets/scene-N/cup.sculta assets/scene-N/cup.glb assets/scene-N/cup.png` | builds a watertight 3D model from your script, with a preview image; look at the preview |
 
 ## Rules
 - Offline only. No CDN scripts, web fonts or remote images. Use only the palette, fonts and motion personality in `design.md`.
@@ -21,6 +23,23 @@ You make one scene of a film, in this folder and nowhere else. `brief.json` says
 - Nothing holds still for more than 1.5 s. Keep the camera moving (push, pull, parallax, a focus pull), the subject large (a third of the frame height at key moments) and the silhouette readable.
 - Continue from the previous scene's entry and end so the next scene's entry can follow yours; the transition between scenes belongs to the editor.
 - A 3D scene uses HyperFrames' Three.js adapter. Real images from `assets/scene-N/found/` are materials inside the composition.
+
+## 3D
+Three.js 0.181 is already in `assets/three/` (offline). In `compositions/scene-N.html`, map it the way the Three.js adapter skill shows, with these local paths (written as `assets/…`, not `./assets/…`), and load your model through `window.__hf.buildReady` so the render waits for it:
+```html
+<script type="importmap">{"imports": {"three": "assets/three/three.module.min.js", "three/addons/": "assets/three/addons/"}}</script>
+<script type="module">
+  import * as THREE from "three";
+  import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+  // … renderer, scene, camera, lights; renderAt(time) draws one frame from HyperFrames time …
+  window.__hf = window.__hf || {};
+  window.__hf.buildReady = window.__hf.buildReady || {};
+  window.__hf.buildReady["scene-N-model"] = new GLTFLoader().loadAsync("assets/scene-N/cup.glb")
+    .then((gltf) => { scene.add(gltf.scene); renderAt(window.__hfThreeTime || 0); });
+  window.addEventListener("hf-seek", (e) => renderAt(e.detail.time));
+</script>
+```
+A hero object (a product, a tool, a device, a logo in `text3d`) is worth a model: write a `.sculta` script, run `model3d`, look at its preview, then light and move it in three.js (a slow orbit, a push-in, parts that separate and rejoin). Sculta models are Z-up, but the `.glb` it writes is already Y-up for three.js. Name the model, its script and its preview in the manifest's `files`.
 - If you need a different hit, word or timing, ask for it in `requests`; never edit `timeline.json`.
 
 ## Workflow
