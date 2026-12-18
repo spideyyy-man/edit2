@@ -20,10 +20,10 @@ export function TopBar({ children }: { children?: React.ReactNode }) {
       </Link>
       <SectionNav />
       <div className="flex-1 flex items-center gap-3 min-w-0">{children}</div>
-      <Link to="/team" className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[var(--radius-md)] text-dim hover:text-fg hover:bg-hover font-medium text-[12px]" aria-label="Team"><Users size={14} /><span className="hidden sm:inline">Team</span></Link>
-      <Link to="/settings" className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[var(--radius-md)] text-dim hover:text-fg hover:bg-hover font-medium text-[12px]" aria-label="Settings"><Settings size={14} /><span className="hidden sm:inline">Settings</span></Link>
-      <span className="text-faint text-[12px] hidden md:block truncate max-w-48">{me.data?.email}</span>
-      <Button variant="ghost" size="sm" aria-label="Sign out" onClick={() => void logout()}><LogOut size={14} /><span className="hidden sm:inline">Sign out</span></Button>
+      <Link to="/team" className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[var(--radius-md)] text-dim hover:text-fg hover:bg-hover font-medium text-[12px]" aria-label="Team"><Users size={14} /><span className="hidden lg:inline">Team</span></Link>
+      <Link to="/settings" className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[var(--radius-md)] text-dim hover:text-fg hover:bg-hover font-medium text-[12px]" aria-label="Settings"><Settings size={14} /><span className="hidden lg:inline">Settings</span></Link>
+      <span className="text-faint text-[12px] hidden 2xl:block truncate max-w-48">{me.data?.email}</span>
+      <Button variant="ghost" size="sm" aria-label="Sign out" onClick={() => void logout()}><LogOut size={14} /><span className="hidden lg:inline">Sign out</span></Button>
     </header>
   );
 }
@@ -45,7 +45,7 @@ function SectionNav() {
           <Link key={to} to={to} aria-current={active ? 'page' : undefined} aria-label={label}
             className={cx('inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[var(--radius-md)] font-medium text-[12px]',
               active ? 'bg-raised text-fg' : 'text-dim hover:text-fg hover:bg-hover')}>
-            <Icon size={14} /><span className="hidden sm:inline">{label}</span>
+            <Icon size={14} /><span className="hidden lg:inline">{label}</span>
           </Link>
         );
       })}

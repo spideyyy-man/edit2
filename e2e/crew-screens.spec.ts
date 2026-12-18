@@ -85,6 +85,18 @@ test('crew approval screens: style frames, rhythm, scene note, edit at 1440x900 
       decision: 'changes', decided_by: 'Dana', decision_note: 'Shorter intro, and the logo a little bigger at the end.', decided_at: ago(30) }],
   } }));
 
+  // Tablet and laptop widths: nothing in the middle of the top bar runs under Team, Settings or Sign out.
+  for (const w of [768, 1024, 1280]) {
+    await page.setViewportSize({ width: w, height: 900 });
+    await page.goto(`/ai/${PID}`);
+    const header = page.locator('header').first();
+    await expect(header.getByRole('button', { name: /to review/ })).toBeVisible();
+    const team = (await header.getByRole('link', { name: 'Team', exact: true }).boundingBox())!;
+    const rights = await header.locator(':scope > div.flex-1 > *').evaluateAll((els) =>
+      els.filter((e) => (e as HTMLElement).offsetParent !== null).map((e) => e.getBoundingClientRect().right));
+    expect(Math.max(...rights), `top bar at ${w} px`).toBeLessThanOrEqual(team.x + 0.5);
+  }
+
   const open = async (title: string) => {
     await page.getByRole('navigation', { name: 'Production stages' }).getByRole('button', { name: new RegExp(`^${title}`) }).click();
   };
@@ -110,7 +122,7 @@ test('crew approval screens: style frames, rhythm, scene note, edit at 1440x900 
 
     await open('Visuals');
     await page.getByTitle('Regenerate this scene').nth(1).click();
-    const dialog = page.getByRole('dialog').filter({ hasText: 'Regenerate scene 2' }); // the shared Dialog has no accessible name
+    const dialog = page.getByRole('dialog', { name: /Regenerate scene 2/ }); // named by its title
     await expect(dialog).toBeVisible();
     await dialog.getByLabel(/What should change/).fill('A slower reveal, and less text on screen.');
     await shoot(page, `scene-note-${size}`);
