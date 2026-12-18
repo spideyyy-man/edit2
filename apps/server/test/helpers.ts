@@ -39,7 +39,8 @@ export async function session(A: App, email: string) {
  * recipes share, a video_only plan supplies music, graphics, captions and compose.
  */
 export function legacyIdeaOnlyStages(intake: IntakeResult): StageDef[] {
-  const pool = new Map([...planProductionStages(intake), ...planProductionStages({ ...intake, scenario: 'video_only' })].map((d) => [d.key, d]));
+  // A later entry wins in a Map: the video_only plan goes first so the idea plan's concept and voiceover (which apply) win.
+  const pool = new Map([...planProductionStages({ ...intake, scenario: 'video_only' }), ...planProductionStages(intake)].map((d) => [d.key, d]));
   const keys = ['concept', 'script', 'storyboard', 'voiceover', 'visuals', 'music', 'graphics', 'captions', 'sound', 'compose', 'qc', 'export'];
   let prev: string | null = null;
   return keys.map((key) => {

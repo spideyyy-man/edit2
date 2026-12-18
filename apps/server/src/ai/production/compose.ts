@@ -135,33 +135,34 @@ export interface Look { title: Partial<TextStyle>; caption: Partial<TextStyle>; 
 
 /**
  * Type and motion for each style a person can pick, so productions don't all share one look. Fonts
- * are standard Windows fonts checked to render through libass (a missing font silently falls back to
- * Arial; see looks.test.ts). A client's brand colours and font override these (see brandedLook).
+ * are the app's bundled open fonts (skills-assets/fonts), so a render looks the same on Windows and on the
+ * Linux server; a missing font silently falls back (see looks.test.ts). A client's brand colours and font
+ * override these (see brandedLook).
  */
 export const LOOKS: Record<ProjectSettings['style'], Look> = {
   clean: {
-    title: { font: 'Segoe UI', bold: true, color: '#FFFFFF', accent: '#7CC4FF' },
-    caption: { font: 'Segoe UI', bold: true, color: '#FFFFFF', accent: '#7CC4FF', outline: 2 },
+    title: { font: 'Inter', bold: true, color: '#FFFFFF', accent: '#7CC4FF' },
+    caption: { font: 'Inter', bold: true, color: '#FFFFFF', accent: '#7CC4FF', outline: 2 },
     titleAnimation: 'fade', captionAnimation: 'wordByWord',
   },
   energetic: {
-    title: { font: 'Impact', bold: false, color: '#FFFFFF', accent: '#FFD23F', outline: 3 },
-    caption: { font: 'Impact', bold: false, color: '#FFFFFF', accent: '#FFD23F', outline: 3 },
+    title: { font: 'Bebas Neue', bold: false, color: '#FFFFFF', accent: '#FFD23F', outline: 3 },
+    caption: { font: 'Bebas Neue', bold: false, color: '#FFFFFF', accent: '#FFD23F', outline: 3 },
     titleAnimation: 'pop', captionAnimation: 'wordByWord',
   },
   cinematic: {
-    title: { font: 'Palatino Linotype', bold: false, color: '#F2E8D5', accent: '#D9B26F', outline: 1 },
-    caption: { font: 'Palatino Linotype', bold: false, color: '#F2E8D5', accent: '#D9B26F', outline: 1.5 },
+    title: { font: 'EB Garamond', bold: false, color: '#F2E8D5', accent: '#D9B26F', outline: 1 },
+    caption: { font: 'EB Garamond', bold: false, color: '#F2E8D5', accent: '#D9B26F', outline: 1.5 },
     titleAnimation: 'fade', captionAnimation: 'fade',
   },
   minimal: {
-    title: { font: 'Bahnschrift', bold: false, color: '#FFFFFF', accent: '#FFFFFF', outline: 1 },
-    caption: { font: 'Bahnschrift', bold: false, color: '#FFFFFF', accent: '#FFFFFF', outline: 1.5 },
+    title: { font: 'Barlow', bold: false, color: '#FFFFFF', accent: '#FFFFFF', outline: 1 },
+    caption: { font: 'Barlow', bold: false, color: '#FFFFFF', accent: '#FFFFFF', outline: 1.5 },
     titleAnimation: 'fade', captionAnimation: 'fade',
   },
   documentary: {
-    title: { font: 'Georgia', bold: false, color: '#FFFFFF', accent: '#E8C27A', outline: 2 },
-    caption: { font: 'Georgia', bold: false, color: '#FFFFFF', accent: '#E8C27A', outline: 2 },
+    title: { font: 'Source Serif 4', bold: false, color: '#FFFFFF', accent: '#E8C27A', outline: 2 },
+    caption: { font: 'Source Serif 4', bold: false, color: '#FFFFFF', accent: '#E8C27A', outline: 2 },
     titleAnimation: 'fade', captionAnimation: 'fade',
   },
 };
