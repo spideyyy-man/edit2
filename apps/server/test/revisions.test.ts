@@ -77,5 +77,7 @@ describe('stage revisions', () => {
     expect((await call('POST', `/api/productions/${p.id}/stages/concept/versions/1/restore`)).status).toBe(200);
     const concept = await stage(p, 'concept');
     expect([concept.status, concept.outputs]).toEqual(['AWAITING_APPROVAL', { idea: 'a' }]);
+    // Nothing after it can be restored until it is approved again.
+    expect((await call('POST', `/api/productions/${p.id}/stages/script/versions/1/restore`)).body.error).toMatch(/Upstream/);
   });
 });

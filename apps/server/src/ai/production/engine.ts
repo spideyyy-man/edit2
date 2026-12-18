@@ -522,10 +522,13 @@ export async function restoreStageVersion(
 ): Promise<{ ok: boolean; reason?: string }> {
   const production = await getProduction(ctx, productionId);
   if (!production) return { ok: false, reason: 'Production not found' };
+  if (production.status === 'cancelled') return { ok: false, reason: 'The production is cancelled.' };
   const stages = await getStages(ctx, productionId);
   const stage = stages.find((s) => s.stage_key === stageKey);
   if (!stage) return { ok: false, reason: 'Stage not found' };
+  if (stage.status === 'SKIPPED') return { ok: false, reason: 'Stage is skipped for this scenario' };
   if (stage.status === 'PROCESSING') return { ok: false, reason: `"${stage.title}" is running; restore it when it finishes.` };
+  if (!depsSatisfied(stages, stage)) return { ok: false, reason: 'Upstream stages are not approved yet' };
   const busy = stages.find((s) => s.status === 'PROCESSING' && dependentKeys(stages, stageKey).has(s.stage_key));
   if (busy) return { ok: false, reason: `"${busy.title}" is running on this stage's work; restore when it finishes.` };
   if (version === stage.version) return { ok: false, reason: 'That is already the current version.' };
@@ -545,6 +548,8 @@ export async function restoreStageVersion(
     await t.query('INSERT INTO production_stage_versions(stage_id, version, outputs, reasoning) VALUES ($1,$2,$3,$4)', [stage.id, next, JSON.stringify(old.outputs ?? {}), reasoning]);
     // Approval carries over with the work it was given for, under the new version number.
     if (approved) await t.query('INSERT INTO production_approvals(stage_id, decision, feedback, stage_version, user_id) VALUES ($1,$2,$3,$4,$5)', [stage.id, 'approved', `Restored v${version}`, next, userId]);
+    // A finished production has work to redo again, as after a re-run.
+    await t.query(`UPDATE productions SET status='active', current_stage=$2, updated_at=now() WHERE id=$1 AND status='completed'`, [productionId, stageKey]);
   });
   await logEvent(ctx, productionId, stageKey, 'info', `"${stage.title}" restored to v${version} (now v${next}).`);
   await invalidateDownstream(ctx, productionId, stageKey, stages);
