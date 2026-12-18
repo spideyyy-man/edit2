@@ -42,6 +42,16 @@ function detectPiper(): { path: string; voice: string } {
 }
 
 /**
+ * Sculta (GPL-3.0, run as a separate program, never linked) builds 3D models for crew scenes. SCULTA_PATH wins
+ * (empty = off); otherwise `.sculta/sculta[.exe]` in the repo root, where setup puts the pinned release.
+ */
+function detectSculta(): string {
+  const fromEnv = process.env.SCULTA_PATH;
+  if (fromEnv !== undefined) return fromEnv;
+  return ['.sculta/sculta.exe', '.sculta/sculta'].map((r) => path.join(root, r)).find((p) => fs.existsSync(p)) ?? '';
+}
+
+/**
  * Local Kokoro TTS runs `hyperframes tts` on a Python that has kokoro-onnx and soundfile. KOKORO_PYTHON
  * wins (empty = off); otherwise the repo's `.venv-whisper` python, when those packages are installed in it.
  * The check looks for the installed packages on disk: importing them would cost seconds on every load.
@@ -136,6 +146,8 @@ export interface Config {
   kokoroPython: string;
   /** Kokoro voice id, e.g. am_michael, af_heart, bf_emma. */
   kokoroVoice: string;
+  /** Sculta executable that scene workers use to build 3D models (the model3d helper verb). Empty = off. Auto-detected under `.sculta`. */
+  scultaPath: string;
   /** Pexels API key — enables genuine stock photo + video search/retrieval. Empty = unavailable. */
   pexelsApiKey: string;
   /** Jamendo client id — enables Creative-Commons music search/retrieval. Empty = unavailable. */
@@ -206,6 +218,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     ...(() => { const p = detectPiper(); return { piperPath: p.path, piperVoice: p.voice }; })(),
     kokoroPython: detectKokoroPython(),
     kokoroVoice: process.env.KOKORO_VOICE || 'am_michael',
+    scultaPath: detectSculta(),
     pexelsApiKey: process.env.PEXELS_API_KEY ?? '',
     jamendoClientId: process.env.JAMENDO_CLIENT_ID ?? '',
     visualEngine: (process.env.VISUAL_ENGINE ?? 'auto').toLowerCase(),
@@ -228,7 +241,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
   assertIsolated(root, {
     dataDir: cfg.dataDir, storageDir: cfg.storageDir, tmpDir: cfg.tmpDir, samplesDir: cfg.samplesDir, webDist: cfg.webDist,
     whisperPython: cfg.whisperPython, piperPath: cfg.piperPath, piperVoice: cfg.piperVoice, kokoroPython: cfg.kokoroPython,
-    chromePath: cfg.chromePath, claudeCliPath: cfg.claudeCliPath,
+    chromePath: cfg.chromePath, claudeCliPath: cfg.claudeCliPath, scultaPath: cfg.scultaPath,
   });
   return cfg;
 }

@@ -22,6 +22,9 @@ const require = createRequire(import.meta.url);
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../../test/fixtures/crew');
 const SCRIPTS_DIR = path.join(STUDIO_DIR, '../scripts');
 const TAKES = 2;
+/** Three.js for 3D scenes, offline, laid out as its package is so GLTFLoader's `../utils/` import resolves; compositions map `three` and `three/addons/` onto it. */
+const THREE_FILES = ['build/three.module.min.js', 'build/three.core.min.js', 'examples/jsm/loaders/GLTFLoader.js', 'examples/jsm/utils/BufferGeometryUtils.js'];
+const threeTarget = (f: string) => f.replace(/^build\//, '').replace(/^examples\/jsm\//, 'addons/');
 
 export interface RoleJob { role: RoleId; scene?: number; kit?: ShotKit; brief: Record<string, unknown>; inputs: string[]; critique?: string; width: number; height: number }
 export interface SceneEvent { t: number; what: string; material?: string }
@@ -69,6 +72,12 @@ export function assembleRoleJob(cfg: Config, film: string, job: RoleJob): string
     // The HyperFrames runtime has no GSAP of its own: a composition loads it from assets/gsap.min.js, as in a studio job.
     fs.mkdirSync(path.join(dir, 'assets'), { recursive: true });
     fs.copyFileSync(require.resolve('gsap/dist/gsap.min.js'), path.join(dir, 'assets', 'gsap.min.js'));
+    const three = path.resolve(path.dirname(require.resolve('three')), '..'); // build/three.cjs; the package hides package.json
+    for (const f of THREE_FILES) {
+      const to = path.join(dir, 'assets', 'three', threeTarget(f));
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.copyFileSync(path.join(three, f), to);
+    }
     const craft = craftText(job);
     fs.writeFileSync(path.join(dir, 'brief.json'), JSON.stringify({
       ...job.brief, role: job.role, ...(job.scene !== undefined ? { scene: job.scene } : {}), width: job.width, height: job.height,
@@ -77,7 +86,7 @@ export function assembleRoleJob(cfg: Config, film: string, job: RoleJob): string
     fs.copyFileSync(path.join(STUDIO_DIR, 'roles', `${job.role}.md`), path.join(dir, 'CLAUDE.md'));
     fs.copyFileSync(path.join(STUDIO_DIR, 'checks.mjs'), path.join(dir, 'checks.mjs'));
     fs.writeFileSync(path.join(dir, 'helper.mjs'), bakedHelper({
-      cli: hyperframesCli(), ffprobe: cfg.ffprobe, ffmpeg: cfg.ffmpeg, python: cfg.whisperPython, samplesDir: cfg.samplesDir,
+      cli: hyperframesCli(), ffprobe: cfg.ffprobe, ffmpeg: cfg.ffmpeg, python: cfg.whisperPython, samplesDir: cfg.samplesDir, sculta: cfg.scultaPath,
       scoreScript: path.join(SCRIPTS_DIR, 'render_score.py'), sfxScript: path.join(SCRIPTS_DIR, 'render_sfx.py'), verbs: ROLES[job.role].verbs,
     }));
     return dir;
