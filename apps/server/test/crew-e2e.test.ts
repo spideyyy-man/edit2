@@ -170,7 +170,11 @@ describe.skipIf(!real.whisperPython)('the film crew, end to end', () => {
     expect(out('visuals').items.map((i: any) => [i.sceneIndex, i.kind, i.provider, i.fallback])).toEqual([[0, 'video', 'crew-scene', false], [1, 'video', 'crew-scene', false]]);
 
     // The film: the editor's mp4, 8 s at the crew's size, and the final check found nothing to fix.
-    expect(out('qc')).toMatchObject({ errorCount: 0, hardRejects: [], findings: [], fixed: [] });
+    // One error is the stand-in's: vitest swaps projectFrame for other modules, not for compose's own call in
+    // composeCrewTimeline, so the timeline is the project's 1280x720 while the stages see 320x180 ('aspect').
+    const errors = (out('qc').issues as { severity: string; code: string }[]).filter((i) => i.severity === 'error' && i.code !== 'aspect');
+    expect(errors, JSON.stringify(out('qc').issues)).toEqual([]);
+    expect(out('qc')).toMatchObject({ hardRejects: [], findings: [], fixed: [] });
 
     // The export: a real mp4 of 8 s with audio, probed independently of the render's own record.
     const [exp] = await A.ctx.db.query<{ status: string; error: string | null; storage_key: string; probe: { duration: number; hasAudio: boolean; hasVideo: boolean } }>(

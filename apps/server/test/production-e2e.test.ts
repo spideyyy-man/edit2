@@ -1,13 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { testApp, session } from './helpers';
+import { testApp, session, legacyIdeaOnlyStages } from './helpers';
 import type { App } from '../src/app';
 import type { ClaudeController } from '../src/claude/controller';
 import type { CreativeConcept } from '../src/ai/creative';
 import { ffmpeg } from '../src/media/ffmpeg';
 import { ingestGenerated } from '../src/ai/production/compose';
-import { getProduction, getStages, decideStage } from '../src/ai/production/engine';
+import { createProductionRecord, getProduction, getStages, decideStage, maybeAdvance } from '../src/ai/production/engine';
+import { intakeForProject } from '../src/ai/production/stages';
 import { loadTimeline } from '../src/routes/projects';
 import { timelineDuration } from '@cutroom/shared';
 
@@ -149,7 +150,11 @@ describe('AI Production e2e: real pipeline -> real MP4 for every scenario', () =
     // compose and render a preview — and then QC, which inspects that render, must REJECT the film and
     // the export must refuse to run, instead of shipping it as before.
     const projectId = await newProject('E2E idea-only');
-    const prod = await startProduction(projectId, 'idea_only');
+    // Today's idea path, as a production made before the film crew has it (no engine); the crew's own run is crew-e2e.
+    const idea = 'A short two-beat explainer about focus.';
+    const intake = await intakeForProject(A.ctx, projectId, idea, 'idea_only');
+    const prod = await createProductionRecord(A.ctx, { projectId, title: 'E2E idea-only', scenario: 'idea_only', config: { intake, options: {} }, inputs: { idea }, userId, stages: legacyIdeaOnlyStages(intake) });
+    await maybeAdvance(A.ctx, A.providers, prod);
     expect(prod.scenario).toBe('idea_only');
     await expect(runToCompletion(prod.id)).rejects.toThrow(/QC rejected this film/);
     const stages = await getStages(A.ctx, prod.id);
