@@ -100,11 +100,12 @@ function render(compArg, outArg) {
   if (!out.endsWith('.mp4')) fail('render writes an .mp4, e.g. render index.html out/shot.mp4');
   fs.mkdirSync(path.dirname(out), { recursive: true });
   const rel = path.relative(JOB, comp).split(path.sep).join('/');
-  hyperframes(['render', JOB, '-o', out, '--workers', SETUP.verbs ? '1' : '2', ...(rel === 'index.html' ? [] : ['-c', rel])]);
+  hyperframes(['render', JOB, '-o', out, '--workers', String(SETUP.workers ?? 1), ...(rel === 'index.html' ? [] : ['-c', rel])]);
 }
 
 const [verb, ...args] = process.argv.slice(2);
-if (verb && SETUP.verbs && !SETUP.verbs.includes(verb)) refuse(`verb "${verb}" is not allowed for this role`);
+// Fail closed: a job runs only the verbs its setup lists (an unlisted verb could load a worker-written checks.mjs).
+if (verb && !(SETUP.verbs ?? []).includes(verb)) refuse(`verb "${verb}" is not allowed for this role`);
 if (verb === 'check') hyperframes(['check', JOB, '--json']);
 else if (verb === 'snapshot') { // snapshot <comp.html> <seconds…> [--out <file.png>]: with --out, exactly one time, written to that file
   const at = args.indexOf('--out');

@@ -339,15 +339,26 @@ export async function safeStockFetch(cfg: Config, url: string, signal?: AbortSig
 
 const MEDIA_CT = /^(image|video|audio|application\/octet-stream)/i;
 
+/** The response body, read only up to `cap` bytes: a body past it (Content-Length or not) is cut off with a RangeError. */
+export async function readCapped(res: Response, cap: number): Promise<Buffer> {
+  if (Number(res.headers.get('content-length') ?? 0) > cap) { await res.body?.cancel(); throw new RangeError('too large'); }
+  const parts: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of res.body ?? []) {
+    size += chunk.length;
+    if (size > cap) { await res.body?.cancel().catch(() => undefined); throw new RangeError('too large'); }
+    parts.push(Buffer.from(chunk));
+  }
+  return Buffer.concat(parts);
+}
+
 /** Safely downloads a selected stock file to `destDir`; returns the temp path. Throws on any violation. */
 export async function downloadStock(cfg: Config, url: string, destDir: string, signal?: AbortSignal): Promise<string> {
   const res = await safeStockFetch(cfg, url, signal);
   const ct = res.headers.get('content-type') ?? '';
   if (ct && !MEDIA_CT.test(ct)) throw new Error(`Refusing non-media content-type "${ct.slice(0, 60)}"`);
-  const len = Number(res.headers.get('content-length') ?? 0);
-  if (len > CAP_BYTES) throw new Error('Stock file exceeds the size limit');
-  const buf = Buffer.from(await res.arrayBuffer());
-  if (buf.length > CAP_BYTES || buf.length < 64) throw new Error('Stock file is empty or too large');
+  const buf = await readCapped(res, CAP_BYTES).catch((e) => { throw e instanceof RangeError ? new Error('Stock file exceeds the size limit') : e; });
+  if (buf.length < 64) throw new Error('Stock file is empty');
   await fsp.mkdir(destDir, { recursive: true });
   const out = path.join(destDir, 'download.bin'); // extension is derived from content by the ingest probe
   await fsp.writeFile(out, buf);

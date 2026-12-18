@@ -16,7 +16,7 @@ import { ingestGenerated } from '../ai/production/compose';
 import { signStockRef, stockSignKey, verifyStockRef } from '../ai/production/stocktoken';
 import { loadKey } from '../settings';
 import { selectTtsProvider, TTS_VOICES } from '../providers/media';
-import { downloadStock, providersForKind, safeStockFetch, stockCapabilities, type StockKind } from '../providers/stock';
+import { downloadStock, providersForKind, readCapped, safeStockFetch, stockCapabilities, type StockKind } from '../providers/stock';
 import { clientWorkspace, requireUsableClient, writableWorkspace } from './clients';
 import { z } from 'zod';
 import fsp from 'node:fs/promises';
@@ -257,8 +257,7 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
     const res = await safeStockFetch(ctx.cfg, url, AbortSignal.timeout(60_000));
     const ct = res.headers.get('content-type') ?? '';
     if (!/^(image|video|audio)\//i.test(ct)) throw new HttpError(502, 'Upstream did not return previewable media', 'bad_upstream');
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length > 64 * 1024 * 1024) throw new HttpError(413, 'Preview too large', 'too_large');
+    const buf = await readCapped(res, 64 * 1024 * 1024).catch((e) => { throw e instanceof RangeError ? new HttpError(413, 'Preview too large', 'too_large') : e; });
     reply.header('Content-Type', ct).header('Cache-Control', 'private, max-age=600').header('X-Content-Type-Options', 'nosniff');
     return reply.send(buf);
   });

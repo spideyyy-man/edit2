@@ -5,7 +5,7 @@ import {
   addClip, clipEnd, EditError, ExportSettingsSchema, makeClip, ManualSyncSchema, parseSubtitles, ProjectSettingsSchema, RoughCutRequestSchema, secondsToFrames,
   SyncRequestSchema, toSrt, toVtt, type Timeline, type Word,
 } from '@cutroom/shared';
-import { audit, HttpError, parse, requireAsset, requireProject, uuidParam, type AssetRow, type Ctx } from '../http';
+import { audit, HttpError, parse, requireAsset, requireProject, requireUser, uuidParam, type AssetRow, type Ctx } from '../http';
 import { enqueue } from '../jobs';
 import { buildRoughCut, captionClips, keepRanges, longShotMoments, proposeBroll, proposeCuts, timelineWords, type EnergyAt, type Moment, type TranscriptSeg } from '../editing';
 import { loudnessEnvelope } from '../media/ffmpeg';
@@ -24,7 +24,7 @@ async function transcriptsFor(ctx: Ctx, projectId: string): Promise<Map<string, 
 }
 
 export function registerEditingRoutes(app: FastifyInstance, ctx: Ctx, providers: Providers) {
-  app.get('/api/providers', async () => providers.status);
+  app.get('/api/providers', async (req) => { requireUser(req); return providers.status; });
 
   // ----- Revise by description: Claude proposes operations, the server validates and applies them -----
   app.post('/api/projects/:id/revise', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) => {
