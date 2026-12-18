@@ -7,7 +7,8 @@ import type { App } from '../src/app';
 import { loadConfig } from '../src/config';
 import { classify, ffmpeg, probe } from '../src/media/ffmpeg';
 import type { StockProvider } from '../src/providers/stock';
-import { findClip, fitClip, planCutaways, sourceCutaways, type BrollDeps } from '../src/ai/production/broll';
+import { findClip, fitClip, linesOnCut, placeOwnBroll, planCutaways, sourceCutaways, type BrollDeps } from '../src/ai/production/broll';
+import { arollClips, cutRanges } from '../src/ai/production/stages';
 import { composeProductionTimeline, ingestGenerated } from '../src/ai/production/compose';
 import { loadTimeline } from '../src/routes/projects';
 import { blueprintProblems, sanitizeBlueprint } from '../src/ai/blueprint';
@@ -37,6 +38,40 @@ describe('planning', () => {
     expect(cuts.every((c) => c.durationSec <= 2.5 && c.durationSec > 0)).toBe(true);
     expect(cuts[0]!.query).toMatch(/glacier/);
     expect(cuts[0]!.query).not.toMatch(/\bthe\b|\binto\b/);
+  });
+
+  it('linesOnCut maps each clip\'s transcript onto the joined cut', () => {
+    const tr = new Map([['a', [{ start: 1, end: 3, text: 'first' }, { start: 8, end: 9, text: 'dropped' }]], ['b', [{ start: 10, end: 12, text: 'second' }]]]);
+    const lines = linesOnCut(tr, [{ assetId: 'a', start: 0, end: 5 }, { assetId: 'b', start: 9, end: 13 }]);
+    expect(lines).toEqual([{ start: 1, end: 3, text: 'first' }, { start: 6, end: 8, text: 'second' }]);
+  });
+
+  it('placeOwnBroll puts each upload on the line it matches, else in upload order on the slots', () => {
+    const own = [
+      { id: 'boat', name: 'harbour boats', text: 'fishing boats at dawn', duration: 6, kind: 'video' as const },
+      { id: 'bread', name: 'bakery', text: 'fresh bread oven', duration: 2, kind: 'video' as const },
+    ];
+    const lines = [
+      { start: 0, end: 3, text: 'We start the morning at the bakery with fresh bread.' },
+      { start: 10, end: 14, text: 'Then the fishing boats come back to the harbour.' },
+    ];
+    const hit = placeOwnBroll(lines, own, 20);
+    expect(hit.map((h) => [h.assetId, h.atSec])).toEqual([['bread', 0], ['boat', 10]]);
+    expect(hit[0]!.durationSec).toBe(2); // never longer than the clip
+    // Nothing matches by words: the clips go on the planned slots in upload order, each once.
+    const other = placeOwnBroll([{ start: 0, end: 3, text: 'Quarterly revenue grew strongly' }, { start: 9, end: 12, text: 'Margins improved considerably' }], own, 20);
+    expect(other.map((o) => o.assetId)).toEqual(['boat', 'bread']);
+    // No spoken lines: slots every 7 s through the cut.
+    expect(placeOwnBroll([], own, 20).map((o) => o.atSec)).toEqual([2, 9]);
+  });
+
+  it('arollClips prefers main footage and never takes B-roll first; cutRanges reads old rough cuts', () => {
+    const v = (id: string, role: string) => ({ id, kind: 'video', role, status: 'ready', metadata: {} }) as any;
+    expect(arollClips([v('b', 'broll'), v('a1', 'aroll'), v('a2', 'aroll')]).map((a) => a.id)).toEqual(['a1', 'a2']);
+    expect(arollClips([v('b', 'broll'), v('o', 'other')]).map((a) => a.id)).toEqual(['o']);
+    expect(arollClips([v('b', 'broll')]).map((a) => a.id)).toEqual(['b']); // only B-roll: it is the footage
+    expect(cutRanges({ videoAssetId: 'x', keep: [{ start: 1, end: 2 }] })).toEqual([{ assetId: 'x', start: 1, end: 2 }]);
+    expect(cutRanges({ segments: [{ assetId: 'y', start: 0, end: 1 }] })).toEqual([{ assetId: 'y', start: 0, end: 1 }]);
   });
 
   it('a blueprint stock shot keeps a search query and is refused when no stock source is on', () => {
@@ -121,5 +156,22 @@ describe('placing', () => {
     const clips = tl.tracks.find((t) => t.kind === 'broll')!.clips;
     expect(clips).toHaveLength(1); // the cutaway past the end of the cut is dropped
     expect(clips[0]).toMatchObject({ assetId: cutId, start: 4 * tl.fps, duration: Math.round(2.5 * tl.fps), volume: 0 });
+  }, 300_000);
+
+  it('compose joins the rough cut across several main clips in order', async () => {
+    const r = await call('POST', '/api/projects', { name: 'Two clips', settings: { aspect: '16:9', resolution: '720p', fps: 30 } });
+    const pid = r.body.id as string;
+    const one = `${tmp('one')}.mp4`, two = `${tmp('two')}.mp4`;
+    await makeClip(one, 4);
+    await makeClip(two, 4);
+    const ids = [(await ingestGenerated(A.ctx, pid, one, 'one', 'aroll')).assetId, (await ingestGenerated(A.ctx, pid, two, 'two', 'aroll')).assetId];
+    const footage = await A.ctx.db.query<any>('SELECT * FROM assets WHERE id = ANY($1::uuid[]) ORDER BY created_at', [ids]);
+    await composeProductionTimeline(A.ctx, pid, null, {
+      scenario: 'video_only', scenes: [], visuals: [], footage, wantCaptions: false, addCaptionsFromNarration: false,
+      footageSegments: [{ assetId: ids[0]!, start: 0, end: 2 }, { assetId: ids[1]!, start: 1, end: 4 }],
+    });
+    const tl = (await loadTimeline(A.ctx, pid)).data;
+    const video = tl.tracks.find((t) => t.kind === 'video')!.clips;
+    expect(video.map((c) => [c.assetId, c.start, c.duration])).toEqual([[ids[0], 0, 2 * tl.fps], [ids[1], 2 * tl.fps, 3 * tl.fps]]);
   }, 300_000);
 });

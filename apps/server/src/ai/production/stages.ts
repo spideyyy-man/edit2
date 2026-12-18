@@ -20,7 +20,7 @@ import { proposeConcept, reviseScenes } from '../creative';
 import { classifyIntake, isMusicSummary, type AssetSummary, type IntakeResult } from '../intake';
 import { ideaVisuals } from './ideaVisuals';
 import { recipeFor } from './recipes';
-import { planCutaways, sourceCutaways, toTimelineSegments } from './broll';
+import { linesOnCut, placeOwnBroll, planCutaways, sourceCutaways } from './broll';
 import { planSfxCues, type CueShot } from './sfxCues';
 import { synthSfx } from '../../media/sfxSynth';
 import { adoptedGrade } from '../../render/grade';
@@ -165,6 +165,28 @@ export function describeAsset(a: AssetRow, analysis: { scenes?: any; quality?: a
 /** Same rule as intake: the user's music role, or measured music on a track with no speech role. */
 const isMusicAsset = (a: AssetRow) => isMusicSummary(summaries([a])[0]!);
 
+/** The person's own footage to cut, in upload order: clips marked as main footage, else every video not marked B-roll, graphic or logo, else every video. */
+export function arollClips(list: AssetRow[]): AssetRow[] {
+  const videos = list.filter((a) => a.kind === 'video' && a.status === 'ready');
+  const main = videos.filter((a) => a.role === 'aroll');
+  if (main.length) return main;
+  const unmarked = videos.filter((a) => !['broll', 'graphic', 'logo'].includes(a.role ?? ''));
+  return unmarked.length ? unmarked : videos;
+}
+
+/** The clip the clean audio is synced to: the first main clip with its own sound. */
+function syncedClip(list: AssetRow[]): AssetRow | undefined {
+  const clips = arollClips(list);
+  return clips.find((a) => a.metadata?.hasAudio) ?? clips[0];
+}
+
+type CutRange = { assetId: string; start: number; end: number };
+/** The rough cut's ranges in timeline order, each on its clip. A rough cut stored before several clips were cut has one clip's keep ranges. */
+export function cutRanges(rc: any): CutRange[] | undefined {
+  if (Array.isArray(rc?.segments)) return rc.segments;
+  return rc?.videoAssetId && Array.isArray(rc.keep) ? rc.keep.map((k: { start: number; end: number }) => ({ assetId: rc.videoAssetId, start: k.start, end: k.end })) : undefined;
+}
+
 /**
  * Waits for the given jobs to reach a terminal state, so a stage does not report completion while a
  * required upstream job (analysis/transcription) is still running. Bounded; proceeds on timeout.
@@ -231,7 +253,7 @@ const transcribe: StageExecutor = async (ec) => {
 
 const sync: StageExecutor = async (ec) => {
   const list = await assets(ec.ctx, ec.production.project_id);
-  const video = list.find((a) => a.kind === 'video' && a.metadata?.hasAudio) ?? list.find((a) => a.kind === 'video');
+  const video = syncedClip(list);
   const audio = list.find((a) => a.kind === 'audio' && a.role !== 'music' && a.role !== 'sfx');
   if (!video || !audio) return { outputs: {}, reasoning: 'No video+clean-audio pair to synchronise.', skip: true, skipReason: 'Missing a video/clean-audio pair.' };
   // Compute the alignment INLINE so the sync record exists before the user approves and before compose.
@@ -508,18 +530,15 @@ const visuals: StageExecutor = async (ec) => {
   };
 };
 
-const roughcut: StageExecutor = async (ec) => {
-  const list = await assets(ec.ctx, ec.production.project_id);
-  const video = list.find((a) => a.kind === 'video');
-  if (!video) return { outputs: {}, reasoning: 'No footage to rough-cut.', skip: true, skipReason: 'No video asset.' };
+/** One clip's keep ranges (source time): pauses, filler words and black edges trimmed. `full` when it has no silence analysis yet and is kept whole. */
+async function cutClip(ec: ExecCtx, video: AssetRow) {
   const duration = Number(video.metadata?.duration ?? 0);
   const hasAudio = !!video.metadata?.hasAudio;
   const [sil] = await ec.ctx.db.query<{ data: { silences: { start: number; end: number }[]; noiseDb: number | null } }>(
     `SELECT data FROM analysis_results WHERE asset_id=$1 AND kind='silence'`, [video.id]);
   // Silent footage has no silence analysis; it can still lose black picture at its edges below.
-  if (duration <= 0 || (!sil && hasAudio)) {
-    return { outputs: { videoAssetId: video.id, keep: [{ start: 0, end: duration }] }, reasoning: 'No silence analysis yet; keeping the full clip. Re-run after analysis to trim silences.' };
-  }
+  if (duration <= 0 || (!sil && hasAudio))
+    return { keep: [{ start: 0, end: duration }], full: true, removed: 0, fillers: 0, pauses: 0, beats: 0, black: [] as string[], words: 0 };
   const opts = RoughCutRequestSchema.parse({ videoAssetId: video.id });
   // Transcript-aware pacing: feed the word timings in so filler sounds and stutters are trimmed too,
   // not just raw silence. The transcript is in source time, like the silence ranges and keep ranges.
@@ -566,12 +585,30 @@ const roughcut: StageExecutor = async (ec) => {
   const fillers = cuts.filter((c) => c.kind === 'filler').length;
   const pauses = cuts.filter((c) => c.kind === 'silence' || c.kind === 'head' || c.kind === 'tail').length;
   const beats = cuts.filter((c) => /beat/.test(c.reason)).length;
+  return { keep, full: false, removed, fillers, pauses, beats, black: blackCuts.map((c) => c.reason.toLowerCase()), words: words.length };
+}
+
+const roughcut: StageExecutor = async (ec) => {
+  const list = await assets(ec.ctx, ec.production.project_id);
+  // Clean audio is synced to one clip, so footage + clean audio cuts that clip; footage alone cuts every main clip.
+  // shortcut: clips play in upload order; order them by recording time or content when people upload out of order.
+  const clips = ec.production.scenario === 'video_plus_audio' ? [syncedClip(list)].filter((c): c is AssetRow => !!c) : arollClips(list);
+  if (!clips.length) return { outputs: {}, reasoning: 'No footage to rough-cut.', skip: true, skipReason: 'No video asset.' };
+  const done: ({ id: string } & Awaited<ReturnType<typeof cutClip>>)[] = [];
+  for (const v of clips) done.push({ id: v.id, ...(await cutClip(ec, v)) });
+  const segments: CutRange[] = done.flatMap((c) => c.keep.map((k) => ({ assetId: c.id, start: k.start, end: k.end })));
+  const total = (f: (c: (typeof done)[number]) => number) => done.reduce((n, c) => n + f(c), 0);
+  const removed = total((c) => c.removed), fillers = total((c) => c.fillers), pauses = total((c) => c.pauses), beats = total((c) => c.beats);
+  const black = done.flatMap((c) => c.black);
+  const many = clips.length > 1;
   return {
-    outputs: { videoAssetId: video.id, keep, removedSeconds: Math.round(removed), fillerCuts: fillers, pauseCuts: pauses, beatsHeld: beats, blackCuts: blackCuts.length },
-    reasoning: `Tightened to ${keep.length} segment(s): trimmed ~${Math.round(removed)}s — ${pauses} pause(s)`
-      + (words.length ? ` and ${fillers} filler/stutter cut(s) from the transcript.` : ` (no transcript, so pauses only).`)
-      + (beats ? ` Held a longer beat after ${beats} emphasised line(s) for pacing.` : '')
-      + (blackCuts.length ? ` Removed black picture: ${blackCuts.map((c) => c.reason.toLowerCase()).join('; ')}.` : ''),
+    outputs: { segments, clips: clips.map((c) => c.id), removedSeconds: Math.round(removed), fillerCuts: fillers, pauseCuts: pauses, beatsHeld: beats, blackCuts: black.length },
+    reasoning: done.every((c) => c.full)
+      ? `No silence analysis yet; keeping the full clip${many ? 's' : ''}. Re-run after analysis to trim silences.`
+      : `Tightened ${many ? `${clips.length} clips ` : ''}to ${segments.length} segment(s): trimmed ~${Math.round(removed)}s — ${pauses} pause(s)`
+        + (done.some((c) => c.words) ? ` and ${fillers} filler/stutter cut(s) from the transcript.` : ` (no transcript, so pauses only).`)
+        + (beats ? ` Held a longer beat after ${beats} emphasised line(s) for pacing.` : '')
+        + (black.length ? ` Removed black picture: ${black.join('; ')}.` : ''),
   };
 };
 
@@ -763,18 +800,34 @@ const music: StageExecutor = async (ec) => {
 };
 
 const broll: StageExecutor = async (ec) => {
-  const list = await assets(ec.ctx, ec.production.project_id);
-  const candidates = list.filter((a) => a.role === 'broll' && (a.kind === 'video' || a.kind === 'image'));
-  // The person's own B-roll comes first; stock is only searched when they uploaded none.
-  // shortcut: uploaded B-roll is listed, not auto-placed; place it with proposeBroll when that is wanted.
-  if (candidates.length) return { outputs: { items: candidates.map((a) => ({ assetId: a.id, name: a.name })) }, reasoning: `${candidates.length} B-roll asset(s) available for the cut.` };
+  const pid = ec.production.project_id;
+  const list = await assets(ec.ctx, pid);
+  const main = arollClips(list);
+  // Cutaways land on spoken lines, mapped from source time onto the rough cut (every main clip whole when there is none).
+  const ranges = cutRanges(ec.upstream.roughcut) ?? main.map((v) => ({ assetId: v.id, start: 0, end: Number(v.metadata?.duration ?? 0) }));
+  const lines = linesOnCut(await transcriptsFor(ec.ctx, pid), ranges);
+  // The person's own B-roll comes first, placed on the lines it matches; stock is only searched when they uploaded none.
+  const mainIds = new Set(main.map((v) => v.id));
+  const own = (await ec.ctx.db.query<AssetRow & { vision: { summary?: string; tags?: string[] } | null }>(
+    `SELECT a.*, v.data AS vision FROM assets a LEFT JOIN analysis_results v ON v.asset_id=a.id AND v.kind='vision' AND v.source='real'
+      WHERE a.project_id=$1 AND a.deleted_at IS NULL AND a.status='ready' AND a.kind IN ('video','image') AND a.role='broll' ORDER BY a.created_at`, [pid]))
+    .filter((a) => !mainIds.has(a.id));
+  if (own.length) {
+    const cutSec = ranges.reduce((t, r) => t + (r.end - r.start), 0);
+    const items = placeOwnBroll(lines, own.map((a) => ({
+      id: a.id, name: a.name, kind: a.kind as 'video' | 'image', duration: Number(a.metadata?.duration ?? 0),
+      text: [a.description ?? '', (a.tags ?? []).join(' '), a.vision?.summary ?? '', (a.vision?.tags ?? []).join(' ')].join(' '),
+    })), cutSec);
+    const name = new Map(own.map((a) => [a.id, a.name]));
+    if (!items.length) return { outputs: { items: [] }, reasoning: `${own.length} B-roll upload(s), but the cut is too short to place any.`, skip: true, skipReason: 'The cut is too short for a cutaway.' };
+    return {
+      outputs: { items: items.map((i) => ({ ...i, provider: 'uploaded', title: name.get(i.assetId) })) },
+      reasoning: `Placed ${items.length} cutaway(s) from your ${own.length} B-roll upload(s)${lines.length ? ' on the spoken lines' : ', spaced through the cut (no spoken lines to match)'}.`,
+    };
+  }
   const providers = stockProviders(ec.ctx.cfg).filter((p) => p.kinds.includes('video') || p.kinds.includes('image'));
   if (!providers.length) return { outputs: { items: [] }, reasoning: 'No B-roll uploaded and no stock source is on.', skip: true, skipReason: 'No B-roll: upload some, or turn on stock (PEXELS_API_KEY or MEDIA_REMOTE_ENABLED=true).' };
-  // Cutaways land on spoken lines, mapped from source time onto the rough cut.
-  const rc = ec.upstream.roughcut;
-  const transcripts = await transcriptsFor(ec.ctx, ec.production.project_id);
-  const segs = transcripts.get(rc?.videoAssetId) ?? [...transcripts.values()][0] ?? [];
-  const cuts = planCutaways(toTimelineSegments(segs, Array.isArray(rc?.keep) ? rc.keep : undefined));
+  const cuts = planCutaways(lines);
   if (!cuts.length) return { outputs: { items: [] }, reasoning: 'No spoken lines to cut away on.', skip: true, skipReason: 'No transcript lines to place B-roll on.' };
   const { width, height, settings } = await projectFrame(ec.ctx, ec.production.project_id);
   const dir = path.join(ec.ctx.cfg.tmpDir, `broll-${crypto.randomBytes(4).toString('hex')}`);
@@ -825,8 +878,8 @@ const sound: StageExecutor = async (ec) => {
   } else {
     const items = (Array.isArray(ec.upstream.broll?.items) ? ec.upstream.broll.items : []).filter((i: any) => Number.isFinite(i?.atSec));
     shots = [{ start: 0, length: items[0]?.atSec ?? 0 }, ...items.map((i: any) => ({ start: Number(i.atSec), length: Number(i.durationSec) || 2 }))];
-    const keep = ec.upstream.roughcut?.keep;
-    if (Array.isArray(keep) && keep.length) durationSec = keep.reduce((t: number, k: { start: number; end: number }) => t + (k.end - k.start), 0);
+    const ranges = cutRanges(ec.upstream.roughcut);
+    if (ranges?.length) durationSec = ranges.reduce((t, k) => t + (k.end - k.start), 0);
   }
   const cues = planSfxCues(shots, { maxPerMin: (recipeFor(scenario)?.engagement.minSfxPerMin ?? 2) * 2, durationSec });
   if (!cues.length) return { outputs: { ...base, cues: [] }, reasoning: `${layout} No cut points to cue effects on.` };
@@ -890,7 +943,7 @@ const compose: StageExecutor = async (ec) => {
     ...(s.textRole ? { textRole: s.textRole } : {}),
     ...(s.transition ? { transition: String(s.transition) } : {}),
   }));
-  const footage = list.filter((a) => a.kind === 'video' && a.status === 'ready');
+  const footage = scenario === 'video_plus_audio' ? [syncedClip(list)].filter((c): c is AssetRow => !!c) : arollClips(list);
   const music = list.find((a) => a.kind === 'audio' && isMusicAsset(a) && a.status === 'ready') ?? null;
   const transcripts = await transcriptsFor(ec.ctx, ec.production.project_id);
   const captionsFrom = ec.upstream.captions?.from ?? 'none';
@@ -929,10 +982,7 @@ const compose: StageExecutor = async (ec) => {
     voiceover = list.find((a) => a.role === 'voiceover' && a.status === 'ready') ?? null;
   }
 
-  const rc = ec.upstream.roughcut;
-  const footageSegments = rc?.videoAssetId && Array.isArray(rc.keep)
-    ? rc.keep.map((k: { start: number; end: number }) => ({ assetId: rc.videoAssetId as string, start: k.start, end: k.end }))
-    : undefined;
+  const footageSegments = cutRanges(ec.upstream.roughcut);
 
   const res = await composeProductionTimeline(ec.ctx, ec.production.project_id, ec.production.created_by, {
     scenario, scenes, visuals: visualItems, footage, footageSegments,

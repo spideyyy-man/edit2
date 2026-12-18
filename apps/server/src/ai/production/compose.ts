@@ -234,12 +234,14 @@ export async function composeProductionTimeline(
 
   if (input.scenario === 'video_plus_audio' || input.scenario === 'video_only') {
     // ---- Footage-based scenarios ----
-    const video = input.footage.find((a) => a.kind === 'video') ?? input.footage[0];
+    const clips = new Map(input.footage.filter((a) => a.kind === 'video').map((a) => [a.id, a]));
+    // The cut: the rough cut's ranges in order (possibly over several clips), else every clip whole.
+    const cut = (input.footageSegments?.length ? input.footageSegments : [...clips.values()].map((v) => ({ assetId: v.id, start: 0, end: Number(v.metadata.duration ?? 0) })))
+      .filter((s) => clips.has(s.assetId));
+    const video = clips.get(cut[0]?.assetId ?? '');
     if (!video) throw new Error('No footage to compose.');
-    const srcDur = Number(video.metadata.duration ?? 0);
-    const keep = input.footageSegments?.length
-      ? input.footageSegments.filter((s) => s.assetId === video.id).map((s) => ({ start: s.start, end: s.end }))
-      : [{ start: 0, end: srcDur }];
+    // Clean audio is synced to one clip, so that path keeps only the first clip's ranges.
+    const keep = cut.filter((s) => s.assetId === video.id).map((s) => ({ start: s.start, end: s.end }));
 
     if (input.scenario === 'video_plus_audio' && input.sync) {
       // Correct sync: video audio muted, clean audio placed at the aligned offset.
@@ -254,18 +256,18 @@ export async function composeProductionTimeline(
       // video_only (or video_plus_audio with no approved sync): keep the footage's embedded audio.
       if (input.scenario === 'video_plus_audio') warnings.push('No approved sync record — using the footage’s embedded audio instead of the clean audio.');
       let cursor = 0;
-      for (const [i, r] of keep.entries()) {
-        const len = Math.max(0, r.end - r.start);
-        const dur = sec(len);
+      for (const [i, r] of cut.entries()) {
+        const v = clips.get(r.assetId)!;
+        const dur = sec(Math.max(0, r.end - r.start));
         if (dur <= 0) continue;
         tl = addClip(tl, trackId('video'), makeClip({
-          type: 'media', assetId: video.id, start: cursor, duration: dur, sourceIn: sec(r.start),
-          volume: 1, fadeIn: i ? fade : 0, label: video.name, origin: 'ai',
+          type: 'media', assetId: v.id, start: cursor, duration: dur, sourceIn: sec(r.start),
+          volume: 1, fadeIn: i ? fade : 0, label: v.name, origin: 'ai',
         }));
         clipCount++;
         cursor += dur;
       }
-      if (video.metadata.hasAudio) { audioTracks.add('dialogue'); narrated = true; }
+      if (cut.some((r) => clips.get(r.assetId)!.metadata.hasAudio)) { audioTracks.add('dialogue'); narrated = true; }
       // Extra uploaded voiceover (narration) over footage, if provided.
       if (input.voiceover) {
         const vDur = Number(input.voiceover.metadata.duration ?? 0);

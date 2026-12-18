@@ -6,6 +6,7 @@ import type { Config } from '../../config';
 import { extractJsonObject, rethrowIfLimit, type ClaudeController } from '../../claude/controller';
 import { classify, ffmpeg, probe, SAFE_INPUT } from '../../media/ffmpeg';
 import { downloadStock, isAllowedLicence, safeStockFetch, type StockCandidate, type StockProvider } from '../../providers/stock';
+import { proposeBroll, type BrollCandidate } from '../../editing';
 import { loadCraftPacks } from '../craft';
 import { stillToMotion } from '../shotDirector';
 
@@ -50,19 +51,46 @@ export function planCutaways(segments: { start: number; end: number; text: strin
   return out;
 }
 
-/** Source-time transcript segments mapped onto the cut, given the rough cut's keep ranges in order. */
-export function toTimelineSegments(segs: { start: number; end: number; text: string }[], keep?: { start: number; end: number }[]) {
-  if (!keep?.length) return segs;
-  const out: { start: number; end: number; text: string }[] = [];
+type Line = { start: number; end: number; text: string };
+
+/** The spoken lines in timeline time: each cut range, in order and possibly on different clips, maps its clip's source-time transcript onto the cut. */
+export function linesOnCut(transcripts: Map<string, Line[]>, cut: { assetId: string; start: number; end: number }[]): Line[] {
+  const out: Line[] = [];
   let offset = 0;
-  for (const k of keep) {
-    for (const s of segs) {
+  for (const k of cut) {
+    for (const s of transcripts.get(k.assetId) ?? []) {
       if (s.end <= k.start || s.start >= k.end) continue;
       out.push({ start: offset + Math.max(s.start, k.start) - k.start, end: offset + Math.min(s.end, k.end) - k.start, text: s.text });
     }
     offset += k.end - k.start;
   }
   return out;
+}
+
+export interface OwnBroll extends BrollCandidate { kind: 'image' | 'video' }
+
+/**
+ * The person's own B-roll on the cut. A clip goes on the line its name, description, tags or shot description match
+ * best (proposeBroll), without overlapping the last one. When no words match, the clips fill the planned cutaway slots
+ * in upload order, each once; with no spoken lines, those slots are spaced every 7 s through the cut.
+ */
+export function placeOwnBroll(lines: Line[], own: OwnBroll[], cutSec: number): { assetId: string; atSec: number; durationSec: number }[] {
+  const len = (c: OwnBroll, want: number) => Math.min(Math.max(1.5, Math.min(4, want)), c.kind === 'video' && c.duration > 0 ? c.duration : 4);
+  const byId = new Map(own.map((c) => [c.id, c]));
+  const out: { assetId: string; atSec: number; durationSec: number }[] = [];
+  let free = 0;
+  for (const p of proposeBroll(lines, own, Math.max(8, Math.ceil(cutSec / 7)))) {
+    const c = byId.get(p.ranked[0]!.assetId)!;
+    if (p.moment.start < free) continue;
+    const durationSec = len(c, p.moment.end - p.moment.start);
+    out.push({ assetId: c.id, atSec: p.moment.start, durationSec });
+    free = p.moment.start + durationSec + 1;
+  }
+  if (out.length) return out;
+  const slots: number[] = [];
+  if (lines.length) slots.push(...planCutaways(lines).map((c) => c.atSec));
+  else for (let t = 2; t + 2 <= cutSec; t += 7) slots.push(t);
+  return own.slice(0, slots.length).map((c, i) => ({ assetId: c.id, atSec: slots[i]!, durationSec: len(c, 2.5) }));
 }
 
 /**
