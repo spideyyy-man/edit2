@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
-  AlertTriangle, ArrowLeft, BookmarkPlus, Check, CheckCircle2, CircleDashed, Clock, Download, Loader2, Play, RefreshCw, Sparkles, Trash2, Upload, Wand2, X, XCircle,
+  AlertTriangle, ArrowLeft, BookmarkPlus, Check, CheckCircle2, CircleDashed, Clock, Download, History, Loader2, Play, RefreshCw, Sparkles, Trash2, Upload, Wand2, X, XCircle,
 } from 'lucide-react';
 import { api, fileUrl, uploadFile, type ApprovalMode, type ApprovalPreset, type Asset, type ExportRow, type MediaCapability, type ProducedAsset, type ProductionStage, type ProductionSummary, type ProductionTemplate, type ProductionView, type StageState } from '../api';
 import { toast } from '../store';
@@ -604,6 +604,8 @@ export function ProductionWorkspace() {
                   )}
                 </div>
                 <ModeControl stage={current} busy={viewAct.isPending} onChange={(m) => setMode(current, m)} />
+                <StageHistory pid={pid} stage={current} busy={viewAct.isPending}
+                  onRestore={(v) => viewAct.mutate(() => api.post<ProductionView>(`/api/productions/${pid}/stages/${current.stage_key}/versions/${v}/restore`))} />
               </section>
             )}
 
@@ -665,6 +667,45 @@ export function ProductionWorkspace() {
 }
 
 /** How much of this department the person wants to approve. Locked stages (creative direction, final cut) are always theirs. */
+/** A stage's earlier versions: look at one, or bring it back (work after the stage that used the current one is redone). */
+function StageHistory({ pid, stage, busy, onRestore }: { pid: string; stage: ProductionStage; busy: boolean; onRestore: (version: number) => void }) {
+  const [open, setOpen] = useState(false);
+  const [shown, setShown] = useState<number | null>(null);
+  const history = useQuery({
+    queryKey: ['stage-versions', pid, stage.stage_key, stage.version], enabled: open,
+    queryFn: () => api.get<{ current: number; versions: { version: number; approved: boolean; outputs: unknown; reasoning: string; created_at: string }[] }>(`/api/productions/${pid}/stages/${stage.stage_key}/versions`),
+  });
+  if (stage.version < 2) return null;
+  const earlier = (history.data?.versions ?? []).filter((v) => v.version !== stage.version);
+  return (
+    <div className="mt-3 border-t border-line pt-3">
+      <button onClick={() => setOpen(!open)} aria-expanded={open} className="text-dim hover:text-fg text-[12px] inline-flex items-center gap-1"><History size={13} />Earlier versions</button>
+      {open && (history.isLoading ? <div className="mt-2"><Spinner /></div> : history.isError ? <ErrorNote error={history.error} /> : !earlier.length ? <p className="text-dim text-[12px] mt-2">No earlier versions were kept.</p> : (
+        <ul className="mt-2 flex flex-col divide-y divide-line text-[13px]">
+          {earlier.map((v) => (
+            <li key={v.version} className="py-1.5 flex flex-col gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium">v{v.version}</span>
+                <span className="text-faint text-[12px]">{fmtAgo(v.created_at)}</span>
+                {v.approved && <Badge tone="ok">approved</Badge>}
+                <span className="flex-1" />
+                <Button size="sm" variant="ghost" aria-expanded={shown === v.version} onClick={() => setShown(shown === v.version ? null : v.version)}>{shown === v.version ? 'Hide' : 'Show'}</Button>
+                <Button size="sm" disabled={busy || stage.status === 'PROCESSING'}
+                  onClick={() => { if (confirm(`Bring back v${v.version} of ${stage.title}? Later stages that used the current version will be redone.`)) onRestore(v.version); }}>Restore</Button>
+              </div>
+              {shown === v.version && (
+                <div className="border border-line rounded-[var(--radius-md)] p-2">
+                  <StageOutputsBody stage={{ ...stage, outputs: v.outputs as ProductionStage['outputs'], reasoning: v.reasoning }} busy onRegenerate={() => undefined} />
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      ))}
+    </div>
+  );
+}
+
 function ModeControl({ stage, busy, onChange }: { stage: ProductionStage; busy: boolean; onChange: (m: ApprovalMode) => void }) {
   if (!stage.approval_mode) return null; // technical stage: EDIT2 just does it
   const labelId = `mode-label-${stage.stage_key}`;
