@@ -59,6 +59,20 @@ jobs:
           python -m venv .venv-whisper
           .venv-whisper/bin/pip install --disable-pip-version-check -q faster-whisper numpy soundfile scipy soxr
           .venv-whisper/bin/python -c "import faster_whisper, numpy, soundfile, scipy, soxr"
+      # .piper in the repo root is auto-detected (config.ts): the same Piper and voice the laptop voices tests with.
+      - name: Piper TTS and its voice, pinned
+        run: |
+          mkdir -p .piper && cd .piper
+          curl -sSfL -o piper.tgz https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_x86_64.tar.gz
+          curl -sSfLO https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/lessac/medium/en_US-lessac-medium.onnx
+          curl -sSfLO https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json
+          sha256sum -c - <<'SUMS'
+          a50cb45f355b7af1f6d758c1b360717877ba0a398cc8cbe6d2a7a3a26e225992  piper.tgz
+          5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f  en_US-lessac-medium.onnx
+          efe19c417bed055f2d69908248c6ba650fa135bc868b0e6abb3da181dab690a0  en_US-lessac-medium.onnx.json
+          SUMS
+          tar -xzf piper.tgz && rm piper.tgz
+          echo 'Hello.' | piper/piper -m en_US-lessac-medium.onnx -f "$RUNNER_TEMP/hello.wav" -q && test -s "$RUNNER_TEMP/hello.wav"
       - name: Browsers (Playwright's Chromium for scene renders, HyperFrames' own Chrome)
         run: |
           npx playwright install --with-deps chromium
@@ -75,5 +89,39 @@ jobs:
         with:
           name: e2e-artifacts-shard-${{ matrix.shard }}
           path: e2e-artifacts/
+          if-no-files-found: ignore
+          retention-days: 5
+
+  # The crew film's approval screens in a real browser at 1440x900 and 390x844 (a stand-in production: no Claude).
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: System packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fontconfig fonts-liberation fonts-dejavu-core
+      - run: npm ci --no-audit --no-fund
+      - run: npx playwright install --with-deps chromium
+      - run: npm run build
+      - name: Approval screens
+        run: npx playwright test e2e/crew-screens.spec.ts
+        env:
+          E2E_CHANNEL: chromium
+      - name: Screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: crew-screens
+          path: |
+            e2e-artifacts/
+            test-results/e2e/
           if-no-files-found: ignore
           retention-days: 5

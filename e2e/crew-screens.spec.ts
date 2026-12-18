@@ -1,0 +1,110 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { expect, test, type Page } from '@playwright/test';
+import { makeFixtures } from '../apps/server/test/fixtures';
+
+// A crew film's approval screens (style frames, rhythm, scene note, edit) in the real UI, at desktop and phone widths.
+// The production is a stand-in served to the page, so no crew runs and no Claude usage is spent; its style frames,
+// scene pictures and film are real uploads the server streams. Screenshots go to e2e-artifacts for a look.
+
+const fx = makeFixtures(path.join(os.tmpdir(), 'cutroom-fixtures'));
+const SHOTS = process.env.E2E_ARTIFACT_DIR || path.join(process.cwd(), 'e2e-artifacts');
+const PID = '00000000-0000-4000-8000-00000000c4e7';
+
+function frames(): string[] {
+  const dir = path.join(os.tmpdir(), 'cutroom-crew-frames');
+  fs.mkdirSync(dir, { recursive: true });
+  return [0, 1, 2].map((i) => {
+    const f = path.join(dir, `style-frame-${i + 1}.png`);
+    if (!fs.existsSync(f)) execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', `testsrc2=s=1280x720:d=3`, '-ss', String(i), '-frames:v', '1', f]);
+    return f;
+  });
+}
+
+function stage(seq: number, stage_key: string, title: string, status: string, outputs: unknown = null, kind: 'creative' | 'technical' = 'creative') {
+  return {
+    id: `00000000-0000-4000-8000-0000000000${String(seq).padStart(2, '0')}`, stage_key, seq, title, kind, status,
+    requires_approval: kind === 'creative', depends_on: [], outputs, reasoning: '', feedback: null, error: null, version: 1, stale: false,
+    approval_mode: 'decide', needs_review: status === 'AWAITING_APPROVAL', mode_locked: false,
+  };
+}
+
+async function shoot(page: Page, name: string) {
+  await page.evaluate(() => document.fonts.ready);
+  await page.screenshot({ path: path.join(SHOTS, `crew-${name}.png`), fullPage: true });
+}
+
+test('crew approval screens: style frames, rhythm, scene note, edit at 1440x900 and 390x844', async ({ page }) => {
+  // ---- account + project + the real media the stand-in points at ----
+  await page.goto('/');
+  await page.getByRole('button', { name: 'No account? Create one' }).click();
+  await page.getByLabel('Email').fill('e2e-crew@example.com');
+  await page.getByLabel('Password').fill('a-long-test-password');
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await expect(page.getByRole('heading', { name: 'Projects' })).toBeVisible();
+  await page.getByRole('button', { name: 'New project' }).click();
+  await page.getByPlaceholder('Untitled edit').fill('Crew screens');
+  await page.getByRole('button', { name: 'Create and import media' }).click();
+  await expect(page).toHaveURL(/\/p\/[0-9a-f-]{36}\/import$/);
+  const projectId = page.url().split('/')[4]!;
+  await page.locator('input[type=file]').setInputFiles([...frames(), fx.broll]);
+  await expect(page.getByText('Ready', { exact: true })).toHaveCount(4, { timeout: 120_000 });
+  const { assets } = (await (await page.request.get(`/api/projects/${projectId}/assets`)).json()) as { assets: { id: string; kind: string }[] };
+  const images = assets.filter((a) => a.kind === 'image').map((a) => a.id);
+  const film = assets.find((a) => a.kind === 'video')!.id;
+  expect(images).toHaveLength(3);
+
+  // ---- the stand-in crew production, at the points a person approves ----
+  const stages = [
+    stage(1, 'concept', 'Concept', 'APPROVED'), stage(2, 'script', 'Script', 'APPROVED'), stage(3, 'storyboard', 'Storyboard', 'APPROVED'),
+    stage(4, 'voiceover', 'Voiceover', 'APPROVED', null, 'technical'),
+    stage(5, 'rhythm', 'Rhythm & score', 'AWAITING_APPROVAL', { bpm: 96, scoreSource: 'synth', reason: 'No instrument samples are installed, so the score is synthesised.' }),
+    stage(6, 'design', 'Design', 'AWAITING_APPROVAL', { styleFrames: images.map((assetId) => ({ assetId })) }),
+    stage(7, 'visuals', 'Visuals', 'AWAITING_APPROVAL', { items: images.map((assetId, i) => ({ sceneIndex: i, assetId, kind: 'image', provider: 'crew:scene', fallback: false })) }),
+    stage(8, 'edit', 'Edit', 'AWAITING_APPROVAL', { filmAssetId: film }),
+    stage(9, 'sound', 'Sound', 'NOT_STARTED', null, 'technical'), stage(10, 'qc', 'Final check', 'NOT_STARTED', null, 'technical'),
+    stage(11, 'export', 'Export', 'NOT_STARTED', null, 'technical'),
+  ];
+  const now = new Date().toISOString();
+  const view = {
+    production: { id: PID, title: 'Crew screens', scenario: 'idea_only', status: 'active', pause_reason: null, resume_at: null, config: { engine: 'crew' }, inputs: { idea: 'Why coffee tastes better fresh' },
+      current_stage: 'rhythm', project_id: projectId, created_at: now, updated_at: now, approval_preset: 'approval' },
+    client: null, workspaceId: null, stages, reviewCount: 4, events: [], producedAssets: [], approvals: [], capabilities: [],
+  };
+  await page.route(`**/api/productions/${PID}`, (route) => route.fulfill({ json: view }));
+
+  const open = async (title: string) => {
+    await page.getByRole('navigation', { name: 'Production stages' }).getByRole('button', { name: new RegExp(`^${title}`) }).click();
+  };
+  for (const [w, h, size] of [[1440, 900, 'desktop'], [390, 844, 'phone']] as const) {
+    await page.setViewportSize({ width: w, height: h });
+    await page.goto(`/ai/${PID}`);
+
+    await open('Rhythm');
+    await expect(page.getByText('96 BPM · synthesised score')).toBeVisible();
+    await expect(page.getByText('npx tsx apps/server/scripts/fetch-samples.mts all')).toBeVisible();
+    await shoot(page, `rhythm-${size}`);
+
+    await open('Design');
+    for (let i = 1; i <= 3; i++) await expect(page.getByRole('img', { name: `Style frame ${i} of 3` })).toBeVisible();
+    await expect.poll(() => page.getByRole('img', { name: 'Style frame 1 of 3' }).evaluate((el: HTMLImageElement) => el.naturalWidth)).toBeGreaterThan(0);
+    await shoot(page, `design-${size}`);
+
+    await open('Visuals');
+    await page.getByTitle('Regenerate this scene').nth(1).click();
+    const dialog = page.getByRole('dialog').filter({ hasText: 'Regenerate scene 2' }); // the shared Dialog has no accessible name
+    await expect(dialog).toBeVisible();
+    await dialog.getByLabel(/What should change/).fill('A slower reveal, and less text on screen.');
+    await shoot(page, `scene-note-${size}`);
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(dialog).toBeHidden();
+
+    await open('Edit');
+    const video = page.getByLabel('The edited film');
+    await expect(video).toBeVisible();
+    await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.readyState)).toBeGreaterThan(0);
+    await shoot(page, `edit-${size}`);
+  }
+});
