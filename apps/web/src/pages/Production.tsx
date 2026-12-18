@@ -130,7 +130,8 @@ export function ProductionsDashboard() {
                       </div>
                       <div className="mt-2 text-[11px] text-faint flex items-center gap-2">
                         <span>{p.approved_stages}/{p.active_stages} stages</span><span aria-hidden>·</span><span>{fmtAgo(p.updated_at)}</span>
-                        {p.current_stage && p.status === 'active' && <Badge tone="accent">{p.current_stage}</Badge>}
+                        {p.failed_stage && p.status === 'active' ? <Badge tone="bad">{p.failed_stage} failed</Badge>
+                          : p.current_stage && p.status === 'active' && <Badge tone="accent">{p.current_stage}</Badge>}
                       </div>
                     </Link>
                   </li>
@@ -442,7 +443,8 @@ export function ProductionWorkspace() {
   // Mode and review calls answer with the whole production view; use it as-is. A 409 carries its reason.
   const viewAct = useMutation({
     mutationFn: (fn: () => Promise<ProductionView>) => fn(),
-    onSuccess: (v) => qc.setQueryData(['production', pid], v),
+    // Only a whole view replaces the page's copy; anything else (an older server, a bare { ok }) just refetches it.
+    onSuccess: (v) => (v?.production?.id === pid && Array.isArray(v.stages) ? qc.setQueryData(['production', pid], v) : void qc.invalidateQueries({ queryKey: ['production', pid] })),
     onError: (e) => toast('error', (e as Error).message),
   });
   const saveTpl = useMutation({

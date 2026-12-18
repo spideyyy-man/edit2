@@ -45,10 +45,11 @@ function Toasts() {
   const toasts = useEditor((s) => s.toasts);
   const dismiss = useEditor((s) => s.dismiss);
   return (
-    <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 w-[min(380px,calc(100vw-32px))]" aria-live="polite">
+    // On phones toasts sit under the header: at the bottom they covered the buttons just pressed (e.g. a logo's Replace and Remove).
+    <div className="fixed top-14 sm:top-auto sm:bottom-4 right-4 z-50 flex flex-col gap-2 w-[min(380px,calc(100vw-32px))] pointer-events-none" aria-live="polite">
       {toasts.map((t) => (
         <div key={t.id} role={t.kind === 'error' ? 'alert' : 'status'}
-          className={cx('flex items-start gap-2 rounded-[var(--radius-md)] border bg-raised px-3 py-2 shadow-lg shadow-black/40',
+          className={cx('pointer-events-auto flex items-start gap-2 rounded-[var(--radius-md)] border bg-raised px-3 py-2 shadow-lg shadow-black/40',
             t.kind === 'error' ? 'border-bad/50' : t.kind === 'ok' ? 'border-ok/40' : 'border-line-strong')}>
           {t.kind === 'error' ? <AlertTriangle size={15} className="text-bad mt-0.5 shrink-0" /> : t.kind === 'ok' ? <CheckCircle2 size={15} className="text-ok mt-0.5 shrink-0" /> : <Info size={15} className="text-info mt-0.5 shrink-0" />}
           <span className="flex-1">{t.text}</span>

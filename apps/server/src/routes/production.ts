@@ -68,7 +68,8 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
       `SELECT pr.id, pr.title, pr.scenario, pr.status, pr.current_stage, pr.project_id, pr.client_id, pr.created_at, pr.updated_at,
               CASE WHEN c.id IS NULL THEN NULL ELSE json_build_object('id', c.id, 'name', c.name) END AS client,
               (SELECT count(*)::int FROM production_stages s WHERE s.production_id=pr.id AND s.status='APPROVED') AS approved_stages,
-              (SELECT count(*)::int FROM production_stages s WHERE s.production_id=pr.id AND s.status NOT IN ('SKIPPED')) AS active_stages
+              (SELECT count(*)::int FROM production_stages s WHERE s.production_id=pr.id AND s.status NOT IN ('SKIPPED')) AS active_stages,
+              (SELECT s.title FROM production_stages s WHERE s.production_id=pr.id AND s.status='FAILED' ORDER BY s.seq LIMIT 1) AS failed_stage
          FROM productions pr
          JOIN projects p ON p.id=pr.project_id AND p.deleted_at IS NULL
          JOIN workspace_members m ON m.workspace_id=p.workspace_id AND m.user_id=$1

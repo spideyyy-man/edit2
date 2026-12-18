@@ -51,6 +51,8 @@ export function ClientsPage() {
   const creating = params.get('new') === '1';
   const closeCreate = () => { setName(''); setParams({}, { replace: true }); };
   const clients = useClients(archived);
+  const everyone = useClients(true); // tells "none yet" from "all archived"
+  const onlyArchived = !archived && (everyone.data ?? []).some((c) => c.archived_at);
   const workspaces = useWorkspaces();
   const canWrite = !!workspaces.data?.some((w) => w.role !== 'viewer');
   const create = useMutation({
@@ -86,9 +88,9 @@ export function ClientsPage() {
           {clients.isLoading ? <Spinner label="Loading" />
             : clients.isError ? <ErrorNote error={clients.error} />
             : !shown.length ? (
-              <Empty icon={<Briefcase size={28} />} title={search ? 'No matching clients' : 'No clients yet'}
-                action={canWrite && !search && <Button variant="primary" onClick={() => setParams({ new: '1' }, { replace: true })}><Plus size={15} />Add your first client</Button>}>
-                {!search && 'A client holds a name, tone, colours, fonts and the feedback they have given, so you do not retype it for every film.'}
+              <Empty icon={<Briefcase size={28} />} title={search ? 'No matching clients' : onlyArchived ? 'No active clients' : 'No clients yet'}
+                action={canWrite && !search && !onlyArchived && <Button variant="primary" onClick={() => setParams({ new: '1' }, { replace: true })}><Plus size={15} />Add your first client</Button>}>
+                {!search && (onlyArchived ? 'Every client is archived. Tick Show archived to see them.' : 'A client holds a name, tone, colours, fonts and the feedback they have given, so you do not retype it for every film.')}
               </Empty>
             ) : (
               <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">

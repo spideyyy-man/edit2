@@ -209,6 +209,8 @@ export interface ProductionSummary {
   id: string; title: string; scenario: string; status: 'active' | 'paused' | 'completed' | 'failed' | 'cancelled';
   current_stage: string | null; project_id: string; created_at: string; updated_at: string;
   approved_stages: number; active_stages: number;
+  /** Title of the first stage that failed, while the production itself is still active. */
+  failed_stage: string | null;
   client_id: string | null;
   client: { id: string; name: string } | null;
 }
