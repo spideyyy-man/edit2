@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ButtonHTMLAttributes, type ReactNode, type InputHTMLAttributes, type SelectHTMLAttributes } from 'react';
+import { useEffect, useId, useRef, type ButtonHTMLAttributes, type ReactNode, type InputHTMLAttributes, type SelectHTMLAttributes } from 'react';
 import { Loader2, X } from 'lucide-react';
 
 export const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ');
@@ -96,6 +96,7 @@ export function Panel({ title, actions, children, className, bodyClass }: { titl
 
 export function Dialog({ open, onClose, title, children, footer }: { open: boolean; onClose: () => void; title: string; children: ReactNode; footer?: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
   useEffect(() => {
     const d = ref.current;
     if (!d) return;
@@ -103,10 +104,10 @@ export function Dialog({ open, onClose, title, children, footer }: { open: boole
     if (!open && d.open) d.close();
   }, [open]);
   return (
-    <dialog ref={ref} onClose={onClose} onCancel={onClose}
+    <dialog ref={ref} onClose={onClose} onCancel={onClose} aria-labelledby={titleId}
       className="m-auto w-[min(520px,calc(100vw-32px))] rounded-[var(--radius-md)] border border-line-strong bg-panel text-fg p-0 backdrop:bg-black/60">
       <div className="flex items-center justify-between h-10 px-4 border-b border-line">
-        <h2 className="font-semibold">{title}</h2>
+        <h2 id={titleId} className="font-semibold">{title}</h2>
         <IconButton label="Close" onClick={onClose}><X size={15} /></IconButton>
       </div>
       <div className="p-4">{children}</div>
