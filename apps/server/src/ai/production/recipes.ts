@@ -98,7 +98,7 @@ export const RECIPES: Record<Exclude<Scenario, 'empty'>, Recipe> = {
   },
   video_plus_audio: {
     scenario: 'video_plus_audio',
-    stages: ['analyze', 'transcribe', 'sync', 'roughcut', 'broll', 'graphics', 'captions', 'sound', 'compose', 'qc', 'export'],
+    stages: ['analyze', 'transcribe', 'sync', 'roughcut', 'music', 'broll', 'graphics', 'captions', 'sound', 'compose', 'qc', 'export'],
     craft: {
       shot: ['motion', 'type-and-captions'],
       'film-review': ['qc-bar', 'pacing-and-edit'],

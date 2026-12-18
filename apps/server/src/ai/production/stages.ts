@@ -755,6 +755,25 @@ async function scoreIdea(ec: ExecCtx, shots: any[]): Promise<StageOutcome> {
   const total = timingTotal(timings) + 1;
   const energy = timings.map((t, i) => ({ at: t.start + t.length / 2, level: typeof shots[i]?.energy === 'number' ? shots[i].energy : 0.5 }));
   const spec = sanitizeScore({ ...(ec.upstream.concept?.score ?? {}), energy: [{ at: 0, level: energy[0]?.level ?? 0.3 }, ...energy] }, total);
+  return synthesisedScore(ec, spec, total, "following the shots' energy");
+}
+
+/** The person's own footage with no music uploaded: a quiet score as long as the cut (compose sits it low and ducks it under the voice). */
+const SCORE_MAX_SEC = 300;
+async function scoreFootage(ec: ExecCtx, list: AssetRow[]): Promise<StageOutcome> {
+  const ranges = cutRanges(ec.upstream.roughcut) ?? arollClips(list).map((v) => ({ assetId: v.id, start: 0, end: Number(v.metadata?.duration ?? 0) }));
+  const cutSec = ranges.reduce((t, r) => t + Math.max(0, r.end - r.start), 0);
+  if (cutSec <= 0) return { outputs: { source: 'unavailable' }, reasoning: 'No footage to score.', skip: true, skipReason: 'No footage to score.' };
+  if (cutSec > SCORE_MAX_SEC) return {
+    outputs: { source: 'unavailable' }, reasoning: `The cut runs ${Math.round(cutSec / 60)} min: a long talk is left without a music bed. Upload a track to score it.`,
+    skip: true, skipReason: 'A long talk gets no music bed; upload a track to score it.',
+  };
+  const total = cutSec + 1;
+  const spec = sanitizeScore({ mode: 'major', tempo: 84, ...(ec.upstream.concept?.score ?? {}), energy: [{ at: 0, level: 0.3 }, { at: total * 0.6, level: 0.5 }, { at: total, level: 0.3 }] }, total);
+  return synthesisedScore(ec, spec, total, 'as long as the cut, kept low under the voice');
+}
+
+async function synthesisedScore(ec: ExecCtx, spec: ReturnType<typeof sanitizeScore>, total: number, how: string): Promise<StageOutcome> {
   const dir = path.join(ec.ctx.cfg.tmpDir, `score-${crypto.randomBytes(4).toString('hex')}`);
   await fsp.mkdir(dir, { recursive: true });
   try {
@@ -764,7 +783,7 @@ async function scoreIdea(ec: ExecCtx, shots: any[]): Promise<StageOutcome> {
     const ing = await ingestGenerated(ec.ctx, ec.production.project_id, out, 'Score (synthesised)', 'music');
     return {
       outputs: { assetId: ing.assetId, source: 'local:score-synth', remote: false, spec },
-      reasoning: `Synthesised an original score offline from the music direction: ${spec.key} ${spec.mode} at ${spec.tempo} BPM (${spec.progression.join('-')}), ${spec.instruments.join(', ')}, following the shots' energy. Synthesised, not a licensed recording.`,
+      reasoning: `Synthesised an original score offline: ${spec.key} ${spec.mode} at ${spec.tempo} BPM (${spec.progression.join('-')}), ${spec.instruments.join(', ')}, ${how}. Synthesised, not a licensed recording.`,
       producedAssets: [{ assetId: ing.assetId, provider: 'local:score-synth', source: 'rule', meta: { spec } }],
     };
   } finally { await fsp.rm(dir, { recursive: true, force: true }).catch(() => {}); }
@@ -795,6 +814,7 @@ const music: StageExecutor = async (ec) => {
       };
     } finally { await fsp.rm(dir, { recursive: true, force: true }).catch(() => {}); }
   }
+  if (ec.production.scenario === 'video_only' || ec.production.scenario === 'video_plus_audio') return scoreFootage(ec, list);
   const dir = ec.upstream.concept?.musicDirection ?? ec.upstream.storyboard?.musicDirection ?? '';
   return {
     outputs: { source: 'unavailable', musicDirection: dir },
