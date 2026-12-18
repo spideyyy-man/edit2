@@ -76,6 +76,14 @@ test('crew approval screens: style frames, rhythm, scene note, edit at 1440x900 
     client: null, workspaceId: null, stages, reviewCount: 1, events: [], producedAssets: [], approvals: [], capabilities: [],
   };
   await page.route(`**/api/productions/${PID}`, (route) => route.fulfill({ json: view }));
+  // The client review panel: one answered link and a delivery, as the team sees them.
+  const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+  await page.route(`**/api/productions/${PID}/review`, (route) => route.fulfill({ json: {
+    finalExportId: '00000000-0000-4000-8000-0000000000e1',
+    delivered: { to: 'Acme, via WeTransfer', note: '', at: ago(5), by: 'e2e-crew@example.com' },
+    links: [{ id: '00000000-0000-4000-8000-0000000000f1', created_at: ago(90), expires_at: ago(-20000), revoked_at: null, live: true,
+      decision: 'changes', decided_by: 'Dana', decision_note: 'Shorter intro, and the logo a little bigger at the end.', decided_at: ago(30) }],
+  } }));
 
   const open = async (title: string) => {
     await page.getByRole('navigation', { name: 'Production stages' }).getByRole('button', { name: new RegExp(`^${title}`) }).click();
@@ -114,5 +122,43 @@ test('crew approval screens: style frames, rhythm, scene note, edit at 1440x900 
     await expect(video).toBeVisible();
     await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.readyState)).toBeGreaterThan(0);
     await shoot(page, `edit-${size}`);
+
+    const review = page.getByText('Client review', { exact: true });
+    await review.scrollIntoViewIfNeeded();
+    await expect(page.getByText('changes asked by Dana')).toBeVisible();
+    await expect(page.getByText(/Delivered to Acme, via WeTransfer/)).toBeVisible();
+    await page.screenshot({ path: path.join(SHOTS, `crew-review-panel-${size}.png`) });
+  }
+});
+
+test('the client review page: watch the film, then approve or ask for changes, at 1440x900 and 390x844', async ({ page }) => {
+  const token = 'e2e-review-token-0123456789abcdef';
+  let decision: object | null = null;
+  await page.route(`**/api/review/${token}`, (route) => route.fulfill({ json: {
+    title: 'Spring launch film', client: 'Acme', brand: 'EDIT2', expiresAt: new Date(Date.now() + 13 * 86_400_000).toISOString(),
+    film: { duration: 12, width: 1280, height: 720 }, decision,
+  } }));
+  await page.route(`**/api/review/${token}/film`, (route) => route.fulfill({ path: fx.broll, contentType: 'video/mp4' }));
+  await page.route(`**/api/review/${token}/decision`, async (route) => {
+    const b = route.request().postDataJSON() as { decision: string; name: string; comment: string };
+    decision = { decision: b.decision, by: b.name, note: b.comment, at: new Date().toISOString() };
+    await route.fulfill({ json: { ok: true } });
+  });
+  for (const [w, h, size] of [[1440, 900, 'desktop'], [390, 844, 'phone']] as const) {
+    decision = null;
+    await page.setViewportSize({ width: w, height: h });
+    await page.goto(`/review/${token}`); // no account: the page is outside the sign-in
+    await expect(page.getByRole('heading', { name: 'Spring launch film' })).toBeVisible();
+    const video = page.locator('video');
+    await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.readyState)).toBeGreaterThan(0);
+    await expect(page.getByRole('button', { name: 'Request changes' })).toBeDisabled(); // needs a name and a comment
+    await page.getByLabel('Your name').fill('Dana');
+    await page.getByLabel('Comments').fill('Shorter intro, please.');
+    await shoot(page, `review-page-${size}`);
+    await page.getByRole('button', { name: 'Request changes' }).click();
+    await expect(page.getByText('Dana asked for changes.')).toBeVisible();
+    await shoot(page, `review-page-answered-${size}`);
+    const box = (await page.getByRole('button', { name: 'Approve' }).boundingBox())!;
+    expect(box.x + box.width, 'Approve fits the screen').toBeLessThanOrEqual(w);
   }
 });

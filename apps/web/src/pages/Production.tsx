@@ -606,6 +606,7 @@ export function ProductionWorkspace() {
 
             <ExportPanel projectId={prod.project_id} stages={stages} />
             <RevisePanel projectId={prod.project_id} stages={stages} />
+            <ClientReviewPanel pid={prod.id} />
             <MediaPanel projectId={prod.project_id} pid={pid} onChanged={() => refresh()} />
             <StockPanel pid={pid} capabilities={capabilities} onAdded={() => { void qc.invalidateQueries({ queryKey: ['prod-media', prod.project_id] }); refresh(); }} />
             <SourcesPanel items={view.producedAssets} />
@@ -994,6 +995,67 @@ function RevisePanel({ projectId, stages }: { projectId: string; stages: Product
           )}
         </div>
       )}
+    </Panel>
+  );
+}
+
+interface ReviewLinkRow { id: string; created_at: string; expires_at: string; revoked_at: string | null; live: boolean; decision: 'approved' | 'changes' | null; decided_by: string | null; decision_note: string | null; decided_at: string | null }
+interface ReviewState { links: ReviewLinkRow[]; delivered: { to: string; note: string; at: string; by: string } | null; finalExportId: string | null }
+
+/** Send the finished film to the client for review, and record where it was delivered (spec §3c, M3c). */
+function ClientReviewPanel({ pid }: { pid: string }) {
+  const qc = useQueryClient();
+  const review = useQuery({ queryKey: ['review', pid], queryFn: () => api.get<ReviewState>(`/api/productions/${pid}/review`), refetchInterval: 30_000 });
+  const [made, setMade] = useState<string | null>(null);
+  const [to, setTo] = useState('');
+  const refresh = () => qc.invalidateQueries({ queryKey: ['review', pid] });
+  const make = useMutation({
+    mutationFn: () => api.post<{ path: string }>(`/api/productions/${pid}/review-links`),
+    onSuccess: (r) => { setMade(`${window.location.origin}${r.path}`); void refresh(); },
+    onError: (e) => toast('error', (e as Error).message),
+  });
+  const deliver = useMutation({
+    mutationFn: () => api.post(`/api/productions/${pid}/delivered`, { to: to.trim() }),
+    onSuccess: () => { setTo(''); void refresh(); toast('ok', 'Marked as delivered.'); },
+    onError: (e) => toast('error', (e as Error).message),
+  });
+  const d = review.data;
+  if (!d?.finalExportId) return null;
+  return (
+    <Panel title="Client review" actions={<Button size="sm" busy={make.isPending} onClick={() => make.mutate()}>Make review link</Button>}>
+      {made && (
+        <div className="flex flex-col gap-1.5 mb-3" role="status">
+          <Field label="Review link" hint={`Copy it now: EDIT2 keeps only a fingerprint of it. It shows the latest export, needs no account, and works for 14 days.`}>
+            <div className="flex gap-2">
+              <Input readOnly value={made} onFocus={(e) => e.currentTarget.select()} />
+              <Button size="sm" onClick={() => void navigator.clipboard.writeText(made).then(() => toast('ok', 'Link copied.'))}>Copy</Button>
+            </div>
+          </Field>
+        </div>
+      )}
+      {!d.links.length ? <p className="text-dim text-[13px]">No review links yet. Make one to let the client watch the film and approve it or ask for changes.</p> : (
+        <ul className="flex flex-col divide-y divide-line text-[13px]">
+          {d.links.map((l) => (
+            <li key={l.id} className="py-2 flex flex-col gap-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span>Link from {fmtAgo(l.created_at)}</span>
+                <Badge tone={l.live ? 'info' : 'neutral'}>{l.live ? 'live' : l.revoked_at ? 'withdrawn' : 'expired'}</Badge>
+                {l.decision && <Badge tone={l.decision === 'approved' ? 'ok' : 'warn'}>{l.decision === 'approved' ? 'approved' : 'changes asked'} by {l.decided_by}</Badge>}
+                <span className="flex-1" />
+                {l.live && <Button size="sm" onClick={() => api.del(`/api/productions/${pid}/review-links/${l.id}`).then(refresh).catch((e) => toast('error', (e as Error).message))}>Withdraw</Button>}
+              </div>
+              {l.decision_note && <p className="text-dim">“{l.decision_note}”</p>}
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="border-t border-line mt-3 pt-3">
+        {d.delivered && <p className="text-[13px] mb-2"><CheckCircle2 size={13} className="inline text-ok mr-1" />Delivered to {d.delivered.to} {fmtAgo(d.delivered.at)} by {d.delivered.by}.</p>}
+        <form className="flex flex-wrap items-end gap-2" onSubmit={(e) => { e.preventDefault(); if (to.trim()) deliver.mutate(); }}>
+          <Field label={d.delivered ? 'Delivered again to' : 'Delivered to'} className="flex-1 min-w-[180px]"><Input value={to} maxLength={200} onChange={(e) => setTo(e.target.value)} placeholder="e.g. Acme, via WeTransfer" /></Field>
+          <Button type="submit" busy={deliver.isPending} disabled={!to.trim()}>Mark delivered</Button>
+        </form>
+      </div>
     </Panel>
   );
 }
