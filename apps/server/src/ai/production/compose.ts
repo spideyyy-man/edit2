@@ -12,6 +12,7 @@ import { buildRoughCut, captionClips, timelineWords, type TranscriptSeg } from '
 import { loadTimeline, saveTimeline } from '../../routes/projects';
 import { ideaShotTimings, type NarrationLine } from './ideaTiming';
 import { brandOverride } from './brand';
+import { frameFootage } from '../../render/framing';
 
 /** A copy of `file` in the temp folder, which storage may move. */
 export async function copyToTmp(ctx: Ctx, file: string): Promise<string> {
@@ -170,44 +171,6 @@ export const LOOKS: Record<ProjectSettings['style'], Look> = {
 };
 
 /** A look with a client's brand over it (brandOverride says which fields). No brand: the look itself. */
-/** CSS object-position (0..1) that centres `face` (fractions of the source) in a frame-sized crop of the source scaled to cover the frame × `zoom`. */
-export function coverFocus(src: { w: number; h: number }, frame: { w: number; h: number }, zoom: number, face: { x: number; y: number }) {
-  const s = Math.max(frame.w / src.w, frame.h / src.h) * zoom;
-  const along = (f: number, img: number, win: number) => (img - win < 1 ? 0.5 : Math.max(0, Math.min(1, (f * img - win / 2) / (img - win))));
-  return { x: along(face.x, src.w * s, frame.w), y: along(face.y, src.h * s, frame.h) };
-}
-
-const PUNCH_IN = 1.15;
-
-/**
- * Framing for footage on the video track. A clip shaped unlike the frame (a landscape talking head in a vertical film)
- * fills it, cropped around the speaker's face; with no face found it keeps the blurred-fill look. At each jump cut inside
- * a clip that fills the frame the framing alternates wide and tight (a punch-in on the face), so the cut reads as a
- * camera change. A segment under 0.8 s, or one after such a segment, keeps the framing it follows.
- */
-export function frameFootage(tl: Timeline, clips: Map<string, AssetRow>, faces: Record<string, { x: number; y: number }>): Timeline {
-  const short = 0.8 * tl.fps;
-  return { ...tl, tracks: tl.tracks.map((t) => {
-    if (t.kind !== 'video') return t;
-    let prev: Clip | undefined, tight = false;
-    return { ...t, clips: t.clips.map((c) => {
-      const a = c.assetId ? clips.get(c.assetId) : undefined;
-      if (!a) return c;
-      const turned = Math.abs(Number(a.metadata.rotation ?? 0)) % 180 === 90;
-      const w = Number((turned ? a.metadata.height : a.metadata.width) ?? 0), h = Number((turned ? a.metadata.width : a.metadata.height) ?? 0);
-      const face = faces[a.id];
-      const reshaped = Math.abs(w / h - tl.width / tl.height) > 0.15 * (tl.width / tl.height);
-      const fills = w > 0 && h > 0 && (!reshaped || !!face);
-      if (prev?.assetId !== c.assetId) tight = false;
-      else if (fills && c.sourceIn !== prev.sourceIn + prev.duration && c.duration >= short && prev.duration >= short) tight = !tight;
-      prev = c;
-      if (!fills || (!reshaped && !tight)) return c;
-      const zoom = tight ? PUNCH_IN : 1;
-      return { ...c, focus: coverFocus({ w, h }, { w: tl.width, h: tl.height }, zoom, face ?? { x: 0.5, y: 0.4 }), transform: { ...c.transform, scale: zoom } };
-    }) };
-  }) };
-}
-
 export function brandedLook(look: Look, brand: ComposeInput['brand']): Look {
   return brand ? { ...look, title: { ...look.title, ...brandOverride(brand, look.title, true) }, caption: { ...look.caption, ...brandOverride(brand, look.caption, false) } } : look;
 }

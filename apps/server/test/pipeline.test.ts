@@ -189,6 +189,15 @@ describe('full editing pipeline on real media', () => {
     expect(exp!.probe.duration).toBeCloseTo(tl.duration / 30, 1);
     for (const c of exp!.qc.checks.filter((x) => ['decodable', 'duration', 'resolution', 'audio', 'black_frames'].includes(x.id))) expect(c, c.id).toMatchObject({ ok: true });
 
+    // The same 16:9 cut delivered for Reels: retargeted to 9:16 at the same short side, and checked against the platform's length.
+    expect((await call('POST', `/api/projects/${p.id}/exports`, { resolution: '720p', quality: 'draft', profile: 'reels' })).status).toBe(200);
+    await A.worker!.drain(300_000);
+    const [reels] = (await call('GET', `/api/projects/${p.id}/exports`)).body as typeof exp[]; // newest first
+    expect(reels!.status, reels!.error).toBe('succeeded');
+    expect(reels!.probe).toMatchObject({ width: 720, height: 1280, hasAudio: true });
+    expect(reels!.qc.checks.find((c) => c.id === 'length')).toMatchObject({ ok: true });
+    for (const c of reels!.qc.checks.filter((x) => ['decodable', 'duration', 'resolution', 'black_frames'].includes(x.id))) expect(c, c.id).toMatchObject({ ok: true });
+
     const dl = await A.app.inject({ method: 'GET', url: `/api/exports/${exp!.id}/file?download=1`, headers: { cookie } });
     expect(dl.statusCode).toBe(200);
     expect(String(dl.headers['content-disposition'])).toMatch(/attachment/);

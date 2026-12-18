@@ -187,7 +187,21 @@ export const LOUDNESS_TARGETS = {
 } as const;
 export type LoudnessTargetKey = keyof typeof LOUDNESS_TARGETS;
 
+/**
+ * Delivery profiles: where the film is going. A profile sets the frame (footage is reframed around the speaker) and
+ * suggests captions, frame rate and loudness; `maxSec` is the platform's length limit, checked on the rendered file.
+ */
+export const DELIVERY_PROFILES = {
+  project: { label: 'As the project', aspect: null, burnCaptions: null, fps: null, maxSec: null },
+  reels: { label: 'Reels, TikTok, Shorts (9:16)', aspect: '9:16', burnCaptions: true, fps: 30, maxSec: 180 },
+  youtube: { label: 'YouTube (16:9)', aspect: '16:9', burnCaptions: false, fps: null, maxSec: null },
+  square: { label: 'Square feed (1:1)', aspect: '1:1', burnCaptions: true, fps: 30, maxSec: null },
+  portrait: { label: 'Portrait feed (4:5)', aspect: '4:5', burnCaptions: true, fps: 30, maxSec: null },
+} as const satisfies Record<string, { label: string; aspect: Aspect | null; burnCaptions: boolean | null; fps: 30 | null; maxSec: number | null }>;
+export type DeliveryProfile = keyof typeof DELIVERY_PROFILES;
+
 export const ExportSettingsSchema = z.object({
+  profile: z.enum(Object.keys(DELIVERY_PROFILES) as [DeliveryProfile, ...DeliveryProfile[]]).default('project'),
   resolution: z.enum(['720p', '1080p', '1440p', '2160p']).default('1080p'),
   fps: z.union([z.literal(24), z.literal(25), z.literal(30), z.literal(50), z.literal(60)]).optional(),
   quality: z.enum(['draft', 'standard', 'high']).default('standard'),

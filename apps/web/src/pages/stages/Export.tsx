@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ExportSettingsSchema, frameSize, LOUDNESS_TARGETS, timelineDuration, type ExportSettings, type LoudnessTargetKey } from '@cutroom/shared';
+import { DELIVERY_PROFILES, ExportSettingsSchema, frameSize, LOUDNESS_TARGETS, timelineDuration, type DeliveryProfile, type ExportSettings, type LoudnessTargetKey } from '@cutroom/shared';
 import { Download, Film } from 'lucide-react';
 import { api, type ExportRow } from '../../api';
 import { useProject, useProjectId, useTimeline } from '../../hooks';
@@ -21,7 +21,9 @@ export default function Export() {
     queryKey: ['exports', projectId], queryFn: () => api.get<ExportRow[]>(`/api/projects/${projectId}/exports`),
     refetchInterval: (q) => ((q.state.data ?? []).some((e) => e.status === 'queued' || e.status === 'rendering') ? 1500 : false),
   });
-  const aspect = project.data?.settings.aspect ?? '16:9';
+  const projectAspect = project.data?.settings.aspect ?? '16:9';
+  const profile = DELIVERY_PROFILES[s.profile];
+  const aspect = profile.aspect ?? projectAspect;
   const size = frameSize({ aspect, resolution: s.resolution });
   const dur = tl ? timelineDuration(tl) / tl.fps : 0;
   // Rough H.264 size estimate from CRF; shown as a range because content dominates.
@@ -44,6 +46,12 @@ export default function Export() {
       <div className="px-4 sm:px-6 pb-8 grid gap-4 xl:grid-cols-[380px_minmax(0,1fr)]">
         <Panel title="Settings">
           <div className="flex flex-col gap-3">
+            <Field label="Delivery" hint={[aspect !== projectAspect && `The ${projectAspect} edit is reframed to ${aspect}, cropped around the speaker.`, profile.maxSec && `Up to ${profile.maxSec / 60} min there.`].filter(Boolean).join(' ') || undefined}>
+              <Select value={s.profile} onChange={(e) => {
+                const k = e.target.value as DeliveryProfile, p = DELIVERY_PROFILES[k];
+                setS({ ...s, profile: k, ...(p.burnCaptions === null ? {} : { burnCaptions: p.burnCaptions }), ...(p.fps === null ? {} : { fps: p.fps }) });
+              }}>{(Object.keys(DELIVERY_PROFILES) as DeliveryProfile[]).map((k) => <option key={k} value={k}>{DELIVERY_PROFILES[k].label}</option>)}</Select>
+            </Field>
             <Field label="Resolution" hint={`${size.width}×${size.height} (${aspect})`}>
               <Select value={s.resolution} onChange={(e) => setS({ ...s, resolution: e.target.value as ExportSettings['resolution'] })}>{['720p', '1080p', '1440p', '2160p'].map((r) => <option key={r}>{r}</option>)}</Select>
             </Field>
@@ -69,7 +77,7 @@ export default function Export() {
               {finals.map((e) => (
                 <li key={e.id} className="p-3 flex flex-col gap-2">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium">{e.settings.resolution} · {e.settings.quality}</span>
+                    <span className="font-medium">{e.settings.profile && e.settings.profile !== 'project' ? `${DELIVERY_PROFILES[e.settings.profile as DeliveryProfile]?.label ?? e.settings.profile} · ` : ''}{e.settings.resolution} · {e.settings.quality}</span>
                     <Badge tone={e.status === 'succeeded' ? 'ok' : e.status === 'failed' ? 'bad' : 'accent'}>{e.status}</Badge>
                     <span className="text-[12px] text-faint">revision {e.timeline_revision} · {fmtAgo(e.created_at)}</span>
                     <span className="flex-1" />
