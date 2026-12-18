@@ -491,15 +491,16 @@ export function ProductionWorkspace() {
         <span className="hidden sm:inline-flex"><Badge tone={prod.status === 'completed' ? 'ok' : prod.status === 'failed' ? 'bad' : prod.status === 'cancelled' ? 'neutral' : prod.status === 'paused' ? 'warn' : 'accent'}>{prod.status}</Badge></span>
         {firstFlagged && (
           <button onClick={() => setSelected(firstFlagged.stage_key)} className="whitespace-nowrap rounded-[3px]" title="Go to the first stage waiting for your review">
-            <Badge tone="warn">{view.reviewCount} to review</Badge>
+            <Badge tone="warn">{view.reviewCount}<span className="sr-only sm:not-sr-only"> to review</span></Badge>
           </button>
         )}
         <Link to={`/p/${prod.project_id}/timeline`} className="text-dim hover:text-fg text-[12px] whitespace-nowrap hidden sm:inline">Open in editor →</Link>
         <span className="flex-1" />
         <span className="text-[12px] text-dim hidden sm:inline whitespace-nowrap">{SCENARIO_LABEL[prod.scenario] ?? prod.scenario}</span>
-        {/* The header has little room: icon only below 2xl, and not on phones (their header has no space left; they still start from templates). */}
+        {/* The header has little room: icon only below 2xl, and not on phones (their header has no space left; they still start from templates).
+            On phones the review count and Cancel are compact too, or they overflow onto Team and Settings. */}
         <span className="hidden sm:inline-flex"><Button size="sm" variant="ghost" aria-label="Save as template" title="Save as template" onClick={() => setTplName(prod.title)}><BookmarkPlus size={14} /><span className="hidden 2xl:inline">Save as template</span></Button></span>
-        {(prod.status === 'active' || prod.status === 'paused') && <Button size="sm" variant="ghost" onClick={() => act.mutate(() => api.post(`/api/productions/${pid}/cancel`))}>Cancel</Button>}
+        {(prod.status === 'active' || prod.status === 'paused') && <Button size="sm" variant="ghost" onClick={() => act.mutate(() => api.post(`/api/productions/${pid}/cancel`))}><X size={14} className="sm:hidden" aria-hidden /><span className="sr-only sm:not-sr-only">Cancel</span></Button>}
       </TopBar>
       {prod.status === 'paused' && (
         <div role="status" className="flex flex-wrap items-center gap-2 px-4 py-2 border-b border-warn/30 bg-warn/5 text-warn text-[13px]">
