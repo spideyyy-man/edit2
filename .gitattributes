@@ -1,3 +1,5 @@
 # Shell scripts run on Linux servers: never convert to CRLF.
 *.sh text eol=lf
 Dockerfile text eol=lf
+# Vendored skills are pinned by sha256 in skills.lock.json: keep their bytes exactly (no line-ending conversion).
+apps/server/skills/** -text

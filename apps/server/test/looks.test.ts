@@ -39,10 +39,17 @@ function renderHash(font: string): string {
 
 describe('looks', () => {
   it('every font a look uses renders as itself, not as the Arial fallback', () => {
-    const fallback = renderHash('Arial');
-    expect(renderHash('No Such Font Anywhere')).toBe(fallback); // proves the check can detect a fallback
+    // What libass draws for a font it cannot find: Arial on Windows, fontconfig's default on Linux (where "Arial" itself
+    // maps to a look-alike, so it is a second hash to avoid, not the fallback).
+    const fallback = renderHash('No Such Font Anywhere');
+    expect(renderHash('Another Missing Font')).toBe(fallback); // proves the check can detect a fallback
+    const arial = renderHash('Arial');
     const fonts = [...new Set(Object.values(LOOKS).flatMap((l) => [l.title.font!, l.caption.font!]))];
-    for (const f of fonts) expect(renderHash(f), `${f} fell back to Arial`).not.toBe(fallback);
+    for (const f of fonts) {
+      const h = renderHash(f);
+      expect(h, `${f} fell back to the default font`).not.toBe(fallback);
+      expect(h, `${f} fell back to Arial`).not.toBe(arial);
+    }
   });
 
   it('every bundled brand family renders as itself through libass, not as Arial', () => {
