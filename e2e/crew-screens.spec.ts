@@ -93,7 +93,7 @@ test('crew approval screens: style frames, rhythm, scene note, edit at 1440x900 
   } }));
 
   // Tablet and laptop widths: nothing in the middle of the top bar runs under Team, Settings or Sign out.
-  for (const w of [768, 1024, 1280, 1440, 1536]) {
+  for (const w of [768, 1024, 1280, 1440, 1536, 1920]) {
     await page.setViewportSize({ width: w, height: 900 });
     await page.goto(`/ai/${PID}`);
     const header = page.locator('header').first();
