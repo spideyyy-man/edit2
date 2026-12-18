@@ -25,9 +25,9 @@ You make one scene of a film, in this folder and nowhere else. `brief.json` says
 - A 3D scene uses HyperFrames' Three.js adapter. Real images from `assets/scene-N/found/` are materials inside the composition.
 
 ## 3D
-Three.js 0.181 is already in `assets/three/` (offline). In `compositions/scene-N.html`, map it the way the Three.js adapter skill shows, with these local paths (written as `assets/…`, not `./assets/…`), and load your model through `window.__hf.buildReady` so the render waits for it:
+Three.js 0.181 is already in `assets/three/` (offline). In `compositions/scene-N.html`, map it the way the Three.js adapter skill shows, with these local paths. Import map paths are relative to the composition file (`../assets/…`); a path your script loads, like the model, is relative to the page (`assets/…`). Load your model through `window.__hf.buildReady` so the render waits for it:
 ```html
-<script type="importmap">{"imports": {"three": "assets/three/three.module.min.js", "three/addons/": "assets/three/addons/"}}</script>
+<script type="importmap">{"imports": {"three": "../assets/three/three.module.min.js", "three/addons/": "../assets/three/addons/"}}</script>
 <script type="module">
   import * as THREE from "three";
   import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";

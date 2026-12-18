@@ -284,7 +284,7 @@ describe('the helper in a role job', () => {
   </style>
   <div id="root" data-composition-id="scene-2" data-width="320" data-height="180">
     <canvas id="scene-2-canvas" class="clip" data-start="0" data-duration="2"></canvas>
-    <script type="importmap">{"imports": {"three": "assets/three/three.module.min.js", "three/addons/": "assets/three/addons/"}}</script>
+    <script type="importmap">{"imports": {"three": "../assets/three/three.module.min.js", "three/addons/": "../assets/three/addons/"}}</script>
     <script type="module">
       import * as THREE from "three";
       import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
