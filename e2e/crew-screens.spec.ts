@@ -65,7 +65,7 @@ test('crew approval screens: style frames, rhythm, scene note, edit at 1440x900 
     stage(5, 'rhythm', 'Rhythm & score', 'AWAITING_APPROVAL', { bpm: 96, scoreSource: 'synth', reason: 'No instrument samples are installed, so the score is synthesised.' }),
     stage(6, 'design', 'Design', 'AWAITING_APPROVAL', { styleFrames: images.map((assetId) => ({ assetId })) }),
     stage(7, 'visuals', 'Visuals', 'AWAITING_APPROVAL', { items: images.map((assetId, i) => ({ sceneIndex: i, assetId, kind: 'image', provider: 'crew:scene', fallback: false })) }),
-    stage(8, 'edit', 'Edit', 'AWAITING_APPROVAL', { filmAssetId: film }),
+    { ...stage(8, 'edit', 'Edit', 'AWAITING_APPROVAL', { filmAssetId: film }), version: 2 }, // a second cut, so its history shows
     stage(9, 'sound', 'Sound', 'NOT_STARTED', null, 'technical'), stage(10, 'qc', 'Final check', 'NOT_STARTED', null, 'technical'),
     stage(11, 'export', 'Export', 'NOT_STARTED', null, 'technical'),
   ];
@@ -76,6 +76,13 @@ test('crew approval screens: style frames, rhythm, scene note, edit at 1440x900 
     client: null, workspaceId: null, stages, reviewCount: 1, events: [], producedAssets: [], approvals: [], capabilities: [],
   };
   await page.route(`**/api/productions/${PID}`, (route) => route.fulfill({ json: view }));
+  // The edit's earlier, approved cut, for its history.
+  await page.route(`**/api/productions/${PID}/stages/edit/versions`, (route) => route.fulfill({ json: {
+    current: 2, versions: [
+      { version: 2, approved: false, outputs: { filmAssetId: film }, reasoning: 'Second cut.', created_at: new Date().toISOString() },
+      { version: 1, approved: true, outputs: { filmAssetId: film }, reasoning: 'First cut.', created_at: new Date(Date.now() - 7_200_000).toISOString() },
+    ],
+  } }));
   // The client review panel: one answered link and a delivery, as the team sees them.
   const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
   await page.route(`**/api/productions/${PID}/review`, (route) => route.fulfill({ json: {
@@ -134,6 +141,16 @@ test('crew approval screens: style frames, rhythm, scene note, edit at 1440x900 
     await expect(video).toBeVisible();
     await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.readyState)).toBeGreaterThan(0);
     await shoot(page, `edit-${size}`);
+
+    await page.getByRole('button', { name: 'Earlier versions' }).click();
+    await expect(page.getByText('v1', { exact: true })).toBeVisible();
+    await expect(page.getByText('approved', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Show' }).click();
+    await expect(page.getByLabel('The edited film')).toHaveCount(2); // the current cut and v1, side by side in the page
+    await page.getByText('v1', { exact: true }).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(SHOTS, `crew-edit-history-${size}.png`) });
+    await page.getByRole('button', { name: 'Hide' }).click();
+    await page.getByRole('button', { name: 'Earlier versions' }).click();
 
     const review = page.getByText('Client review', { exact: true });
     await review.scrollIntoViewIfNeeded();

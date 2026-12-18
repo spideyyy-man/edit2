@@ -8,7 +8,7 @@ import type { Providers } from '../providers';
 import { mediaCapabilities } from '../providers/media';
 import {
   cancelProduction, consumingStages, createProductionRecord, decideStage, enqueueStage, firstApplicableStage, getProduction,
-  getStages, invalidateStages, isDepartment, maybeAdvance, resetFrom, resumeProduction, reviewStage, setStageMode, type ProductionRow, type StageRow,
+  getStages, invalidateStages, isDepartment, maybeAdvance, resetFrom, restoreStageVersion, resumeProduction, reviewStage, setStageMode, stageVersions, type ProductionRow, type StageRow,
 } from '../ai/production/engine';
 import { intakeForProject, planProductionStages, regenerateSceneVisual, sceneBeingRemade } from '../ai/production/stages';
 import { aspectForFootage } from '../ai/intake';
@@ -195,6 +195,27 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
     const res = await reviewStage(ctx, providers, production.id, String(params.key), body.decision, body.feedback, req.user!.id, body.remember);
     if (!res.ok) throw new HttpError(409, res.reason ?? 'Cannot review this stage', 'conflict');
     await audit(ctx, req.user!.id, production.project_id, 'production.review', { productionId: production.id, stage: params.key, decision: body.decision });
+    return productionView(ctx, providers, (await getProduction(ctx, production.id))!);
+  });
+
+  // Revision history (spec §4, M5): a stage's earlier versions, and bringing one back.
+  app.get('/api/productions/:pid/stages/:key/versions', async (req) => {
+    const params = req.params as Params;
+    const production = await requireProduction(ctx, req, params.pid, 'read');
+    const v = await stageVersions(ctx, production.id, String(params.key));
+    if (!v) throw new HttpError(404, 'Stage not found', 'not_found');
+    return v;
+  });
+
+  app.post('/api/productions/:pid/stages/:key/versions/:version/restore', async (req) => {
+    const params = req.params as Params & { version: string };
+    const production = await requireProduction(ctx, req, params.pid, 'write');
+    if (sceneBeingRemade(production.id)) throw new HttpError(409, 'A scene is being re-made for this production; wait for it to finish.', 'conflict');
+    const version = Number(params.version);
+    if (!Number.isInteger(version) || version < 1) throw new HttpError(400, 'Invalid version', 'validation');
+    const res = await restoreStageVersion(ctx, providers, production.id, String(params.key), version, req.user!.id);
+    if (!res.ok) throw new HttpError(409, res.reason ?? 'Cannot restore this version', 'conflict');
+    await audit(ctx, req.user!.id, production.project_id, 'production.restore', { productionId: production.id, stage: params.key, version });
     return productionView(ctx, providers, (await getProduction(ctx, production.id))!);
   });
 

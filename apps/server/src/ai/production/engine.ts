@@ -502,6 +502,56 @@ export async function decideStage(
   return { ok: true };
 }
 
+/** A stage's recorded versions, newest first, with whether the person approved each. */
+export async function stageVersions(ctx: Ctx, productionId: string, stageKey: string) {
+  const stage = await getStage(ctx, productionId, stageKey);
+  if (!stage) return null;
+  const rows = await ctx.db.query<{ version: number; outputs: unknown; reasoning: string; created_at: Date; approved: boolean }>(
+    `SELECT v.version, v.outputs, v.reasoning, v.created_at,
+            EXISTS (SELECT 1 FROM production_approvals a WHERE a.stage_id=v.stage_id AND a.stage_version=v.version AND a.decision='approved') AS approved
+       FROM production_stage_versions v WHERE v.stage_id=$1 ORDER BY v.version DESC LIMIT 30`, [stage.id]);
+  return { current: stage.version, versions: rows };
+}
+
+/**
+ * Brings back an earlier version of a stage's work as its newest version. Work that depended on the current version is
+ * reset, as a re-run would. A version the person approved comes back approved; any other goes through the stage's mode.
+ */
+export async function restoreStageVersion(
+  ctx: Ctx, providers: Providers, productionId: string, stageKey: string, version: number, userId: string | null,
+): Promise<{ ok: boolean; reason?: string }> {
+  const production = await getProduction(ctx, productionId);
+  if (!production) return { ok: false, reason: 'Production not found' };
+  const stages = await getStages(ctx, productionId);
+  const stage = stages.find((s) => s.stage_key === stageKey);
+  if (!stage) return { ok: false, reason: 'Stage not found' };
+  if (stage.status === 'PROCESSING') return { ok: false, reason: `"${stage.title}" is running; restore it when it finishes.` };
+  const busy = stages.find((s) => s.status === 'PROCESSING' && dependentKeys(stages, stageKey).has(s.stage_key));
+  if (busy) return { ok: false, reason: `"${busy.title}" is running on this stage's work; restore when it finishes.` };
+  if (version === stage.version) return { ok: false, reason: 'That is already the current version.' };
+  const [old] = await ctx.db.query<{ outputs: unknown; reasoning: string }>(
+    'SELECT outputs, reasoning FROM production_stage_versions WHERE stage_id=$1 AND version=$2', [stage.id, version]);
+  if (!old) return { ok: false, reason: `Version ${version} of "${stage.title}" is not recorded.` };
+  const [{ approved }] = await ctx.db.query<{ approved: boolean }>(
+    `SELECT EXISTS (SELECT 1 FROM production_approvals WHERE stage_id=$1 AND stage_version=$2 AND decision='approved') AS approved`, [stage.id, version]) as [{ approved: boolean }];
+  const mode = stage.requires_approval ? stage.approval_mode ?? 'decide' : null;
+  const status: StageState = approved || mode !== 'decide' ? 'APPROVED' : 'AWAITING_APPROVAL';
+  const next = Math.max(stage.version, version) + 1;
+  const reasoning = `Restored from v${version}. ${old.reasoning}`.trim();
+  await ctx.db.tx(async (t) => {
+    await t.query(
+      `UPDATE production_stages SET status=$2, version=$3, outputs=$4, reasoning=$5, needs_review=$6, stale=false, error=NULL, job_id=NULL, updated_at=now() WHERE id=$1`,
+      [stage.id, status, next, JSON.stringify(old.outputs ?? {}), reasoning, !approved && mode === 'review']);
+    await t.query('INSERT INTO production_stage_versions(stage_id, version, outputs, reasoning) VALUES ($1,$2,$3,$4)', [stage.id, next, JSON.stringify(old.outputs ?? {}), reasoning]);
+    // Approval carries over with the work it was given for, under the new version number.
+    if (approved) await t.query('INSERT INTO production_approvals(stage_id, decision, feedback, stage_version, user_id) VALUES ($1,$2,$3,$4,$5)', [stage.id, 'approved', `Restored v${version}`, next, userId]);
+  });
+  await logEvent(ctx, productionId, stageKey, 'info', `"${stage.title}" restored to v${version} (now v${next}).`);
+  await invalidateDownstream(ctx, productionId, stageKey, stages);
+  if (status === 'APPROVED') await maybeAdvance(ctx, providers, (await getProduction(ctx, productionId))!);
+  return { ok: true };
+}
+
 /**
  * Sets a department's approval mode (never the film-level stages). A stage already waiting for the person is
  * released at once through the normal approval path when the new mode is review or trust; otherwise the mode
