@@ -122,7 +122,7 @@ export function AudioFields({ clip, set }: { clip: Clip; set: (p: Partial<Clip>)
         <input type="range" min={0} max={4} step={0.01} value={clip.volume} onChange={(e) => set({ volume: Number(e.target.value) })} aria-label="Clip gain" className="accent-[var(--color-accent)]" />
       </Field>
       <Field label="Noise reduction">
-        <label className="flex items-center gap-2 h-8"><input type="checkbox" checked={clip.denoise} onChange={(e) => set({ denoise: e.target.checked })} />FFT denoise (render)</label>
+        <label className="flex items-center gap-2 h-8"><input type="checkbox" checked={clip.denoise} onChange={(e) => set({ denoise: e.target.checked })} />Voice cleanup (render)</label>
       </Field>
       {(['low', 'mid', 'high'] as const).map((b) => (
         <Field key={b} label={`EQ ${b} (${eq[b] > 0 ? '+' : ''}${eq[b]} dB)`}>

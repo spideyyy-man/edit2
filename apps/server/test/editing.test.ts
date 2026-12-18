@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { emptyTimeline, timelineDuration, validateTimeline } from '@cutroom/shared';
-import { buildRoughCut, captionClips, keepRanges, proposeBroll, proposeCuts, timelineWords } from '../src/editing';
+import { buildRoughCut, captionClips, greetingCut, keepRanges, proposeBroll, proposeCuts, timelineWords } from '../src/editing';
 
 describe('rough cut', () => {
   const silences = [{ start: 0, end: 1.2 }, { start: 5, end: 6.5 }, { start: 8, end: 8.3 }, { start: 12, end: 15 }];
@@ -39,6 +39,35 @@ describe('rough cut', () => {
     expect(cuts.filter((c) => /Repeated word/.test(c.reason))).toHaveLength(2);
     // The FIRST take is dropped (keeps the cleaner second one).
     expect(cuts.find((c) => c.reason.includes('"naan"'))!.start).toBeCloseTo(0.18);
+  });
+
+  // Words 0.25 s long, 0.05 s apart, from t0.
+  const say = (text: string, t0 = 0) => text.split(' ').map((w, i) => ({ text: w, start: t0 + i * 0.3, end: t0 + i * 0.3 + 0.25 }));
+  const retaken = (words: { text: string; start: number; end: number }[]) => proposeCuts(30, [], { minSilence: 0.7, padding: 0.15, removeFillers: true }, words).filter((c) => c.kind === 'retake');
+
+  it('drops a retaken line and keeps its last take, also when the first try was fumbled', () => {
+    const w = say('So today I want to so today I want to show you how.');
+    expect(retaken(w).map((c) => [c.start, +c.end.toFixed(2)])).toEqual([[0, +(w[5]!.start - 0.02).toFixed(2)]]);
+    expect(retaken(w)[0]!.reason).toContain('"So today I want to"');
+    expect(retaken(say('so today I wanna show so today I want to show you'))).toHaveLength(1);
+    const three = say('I think that I think that I think that we should go.');
+    expect(retaken(three).map((c) => +c.end.toFixed(2))).toEqual([+(three[3]!.start - 0.02).toFixed(2), +(three[6]!.start - 0.02).toFixed(2)]);
+  });
+
+  it('keeps repetition that is not a retake', () => {
+    expect(retaken(say('we will fight on the beaches we will fight in the fields'))).toEqual([]); // anaphora: 3 of 6 words
+    expect(retaken(say('Thank you. Thank you.'))).toEqual([]); // a whole sentence said twice on purpose
+    expect(retaken([...say('so today I'), ...say('so today I want to show you', 4)])).toEqual([]); // restarted after 2 s: a new thought
+    expect(retaken(say('the cat and the cat food'))).toEqual([]);
+  });
+
+  it('cuts a greeting the film opens on, and nothing else', () => {
+    const w = say('Hey guys, welcome back to the channel. Today we test the fastest laptop.');
+    expect(greetingCut(w)).toMatchObject({ start: 0, end: w[7]!.start - 0.05, kind: 'head' });
+    expect(greetingCut(say('Hello world. This is a demo.'))).toBeNull();
+    expect(greetingCut(say("Hi, I'm Sarah and today we bake bread with only three things."))).toBeNull();
+    expect(greetingCut(say('Hey guys, welcome back.'))).toBeNull(); // nothing after it
+    expect(greetingCut(say('Today we test the fastest laptop.'))).toBeNull();
   });
 
   it('does not cut fillers when the transcript is absent', () => {

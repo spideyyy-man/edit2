@@ -54,6 +54,10 @@ function boxStyle(clip: Clip, W: number, H: number, frame: number): CSSPropertie
   let opacity = t.opacity;
   if (clip.fadeIn && local < clip.fadeIn) opacity *= local / clip.fadeIn;
   if (clip.fadeOut && clip.duration - local < clip.fadeOut) opacity *= (clip.duration - local) / clip.fadeOut;
+  if (clip.focus) { // filled and cropped at the focus, zoomed about it: the same framing the render makes
+    const at = `${clip.focus.x * 100}% ${clip.focus.y * 100}%`;
+    return { left: 0, top: 0, width: '100%', height: '100%', objectFit: 'cover', objectPosition: at, transform: `scale(${Math.max(1, t.scale)})`, transformOrigin: at, opacity };
+  }
   return {
     left: `${t.x * 100}%`, top: `${t.y * 100}%`, width: `${t.scale * 100}%`, height: `${t.scale * 100}%`,
     transform: 'translate(-50%,-50%)', objectFit: 'contain', opacity, aspectRatio: `${W}/${H}`,

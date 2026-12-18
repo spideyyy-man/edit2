@@ -5,7 +5,7 @@ import {
 // Deterministic editing logic. Every output carries a human-readable reason and the method that produced it.
 
 export interface Range { start: number; end: number }
-export interface CutProposal extends Range { kind: 'silence' | 'filler' | 'head' | 'tail'; reason: string }
+export interface CutProposal extends Range { kind: 'silence' | 'filler' | 'retake' | 'head' | 'tail'; reason: string }
 /** Relative vocal energy (0..1) of a source-time window; higher = louder/more emphatic delivery. */
 export type EnergyAt = (startSec: number, endSec: number) => number | null;
 
@@ -99,8 +99,59 @@ export function proposeCuts(
       if (covered(start, end)) continue;
       cuts.push({ start, end, kind: 'filler', reason: `Repeated word "${words[i]!.text.trim()}" at ${fmt(words[i - 1]!.start)}` });
     }
+    for (const r of retakes(words)) if (!covered(r.start, r.end)) cuts.push(r);
   }
   return cuts.sort((a, b) => a.start - b.start);
+}
+
+const SENTENCE_END = /[.!?？！。]['"')\]]?$/;
+
+/**
+ * Retakes: a speaker starts a line, abandons it and says it again ("So today I want to… so today I want to show
+ * you"). The attempt (L words) goes when the restart right after it repeats its opening (p words): p ≥ 3, or the
+ * whole attempt, and p ≥ 60% of the attempt. So "we will fight on the beaches, we will fight in the fields" stays
+ * (3 of 6), and a complete sentence said twice on purpose ("Thank you. Thank you.") stays too. Several takes in a
+ * row leave only the last.
+ */
+export function retakes(words: Word[]): CutProposal[] {
+  const t = words.map((w) => norm(w.text));
+  const out: CutProposal[] = [];
+  for (let i = 0; i < words.length; i++) {
+    for (let L = 2; L <= 12 && i + L < words.length; L++) {
+      const j = i + L;
+      if (!t[i] || t[i] !== t[j]) continue;
+      let p = 0;
+      while (p < L && j + p < t.length && t[i + p] && t[i + p] === t[j + p]) p++;
+      if (!(p >= Math.ceil(0.6 * L) && (p >= 3 || p === L))) continue;
+      if (words[j]!.start - words[j - 1]!.end > 2 || words[j - 1]!.end - words[i]!.start > 6) continue; // not a quick restart
+      const restartEnds = j + p - 1 < words.length && SENTENCE_END.test(words[j + p - 1]!.text.trim());
+      if (p === L && SENTENCE_END.test(words[j - 1]!.text.trim()) && (restartEnds || j + p === words.length)) continue; // said twice on purpose
+      out.push({
+        start: Math.max(0, words[i]!.start - 0.02), end: words[j]!.start - 0.02, kind: 'retake',
+        reason: `Retake at ${fmt(words[i]!.start)}: kept the last take of "${words.slice(i, j).map((w) => w.text.trim()).join(' ')}"`,
+      });
+      i = j - 1; // the restart may itself be retaken
+      break;
+    }
+  }
+  return out;
+}
+
+const GREETING_OPENERS = /^(hi|hey|hello|yo|hiya|howdy|welcome|greetings|good(morning|afternoon|evening)?|whats|sup)$/;
+const GREETING_WORDS = new Set('hi hey hello yo hiya howdy welcome back to my the our this channel guys everyone everybody folks friends all you there and so whats what up sup good morning afternoon evening again its me today another video greetings'.split(' '));
+
+/**
+ * A greeting the film opens on ("Hey guys, welcome back to the channel.") is cut so it starts on the first real line,
+ * the hook. Only a short opening phrase made almost wholly of greeting words, with speech after it, ever goes.
+ */
+export function greetingCut(words: Word[]): CutProposal | null {
+  if (!words.length || !GREETING_OPENERS.test(norm(words[0]!.text))) return null;
+  let end = 0; // the opening phrase: to its first sentence end or a pause of 0.4 s
+  while (end < words.length - 1 && end < 14 && !SENTENCE_END.test(words[end]!.text.trim()) && words[end + 1]!.start - words[end]!.end < 0.4) end++;
+  const phrase = words.slice(0, end + 1);
+  const known = phrase.filter((w) => GREETING_WORDS.has(norm(w.text))).length;
+  if (end >= words.length - 1 || phrase.length > 12 || known < 0.7 * phrase.length || phrase.at(-1)!.end - phrase[0]!.start > 5) return null;
+  return { start: 0, end: words[end + 1]!.start - 0.05, kind: 'head', reason: `Opens on the hook: cut the greeting "${phrase.map((w) => w.text.trim()).join(' ')}"` };
 }
 
 /** [0, duration] minus the cuts; drops fragments shorter than `minKeep` seconds. */

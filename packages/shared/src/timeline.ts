@@ -58,6 +58,8 @@ export const ClipSchema = z.object({
   eq: EqSchema.optional(),
   denoise: z.boolean().default(false),
   transform: TransformSchema.default({}),
+  /** Fill the frame and crop at this point, as CSS object-position (0..1 per axis); transform.scale then zooms in. Unset: fit inside. */
+  focus: z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1) }).optional(),
   text: z.string().max(2000).optional(),
   template: z.enum(GRAPHIC_TEMPLATES).optional(),
   animation: z.enum(ANIMATIONS).default('none'),

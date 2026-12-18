@@ -93,7 +93,8 @@ export function buildRenderPlan(tl: Timeline, assets: Map<string, RenderAsset>, 
       if (c.eq.mid) f.push(`equalizer=f=1000:t=q:w=1:g=${n(c.eq.mid)}`);
       if (c.eq.high) f.push(`treble=g=${n(c.eq.high)}:f=6000`);
     }
-    if (c.denoise) f.push('afftdn=nr=12');
+    // Voice cleanup for recorded speech: rumble off, adaptive noise reduction, softer sibilants, a gentle level.
+    if (c.denoise) f.push('highpass=f=80', 'afftdn=nr=12:tn=1', 'deesser=i=0.4', 'acompressor=threshold=0.1:ratio=3:attack=5:release=120');
     const ms = Math.round(sec(c.start) * 1000);
     f.push(`adelay=delays=${ms}:all=1`);
     const label = `a${k++}`;
@@ -150,7 +151,15 @@ export function buildRenderPlan(tl: Timeline, assets: Map<string, RenderAsset>, 
         if (c.fadeOut) post.push(`fade=t=out:st=${n(d - sec(c.fadeOut))}:d=${n(sec(c.fadeOut))}:alpha=1`);
         if (c.transform.opacity < 1) post.push(`colorchannelmixer=aa=${n(c.transform.opacity)}`);
         const v = `v${k++}`, out = `o${k++}`;
-        if (fillFrame) {
+        if (c.focus && a.kind === 'video') {
+          // Fill the frame (cover, zoomed by scale) and crop at the focus, read as CSS object-position like the editor's preview.
+          const z = Math.max(1, c.transform.scale), even = (x: number) => Math.max(2, Math.round(x / 2) * 2);
+          const f = [`[${idx}:v]setpts=PTS-STARTPTS`, `fps=${n(o.fps)}`, ...(hold ? [hold] : []),
+            `scale=w=${even(W * z)}:h=${even(H * z)}:force_original_aspect_ratio=increase:force_divisible_by=2`,
+            `crop=${W}:${H}:x='(iw-ow)*${n(c.focus.x)}':y='(ih-oh)*${n(c.focus.y)}'`, 'setsar=1', 'format=yuva420p', ...post, `setpts=PTS+${n(sec(c.start))}/TB`];
+          filters.push(`${f.join(',')}[${v}]`);
+          filters.push(`[${chain}][${v}]overlay=x=0:y=0:eof_action=pass:enable='between(t,${n(sec(c.start))},${n(sec(clipEnd(c)))})'[${out}]`);
+        } else if (fillFrame) {
           const s0 = `fs${k++}`, s1 = `fs${k++}`, bg = `fb${k++}`, fg = `fg${k++}`;
           filters.push(`[${idx}:v]setpts=PTS-STARTPTS,fps=${n(o.fps)}${hold ? ',' + hold : ''},split=2[${s0}][${s1}]`);
           // Cover-fill + gaussian blur + a touch darker/saturated so the subject stays dominant.

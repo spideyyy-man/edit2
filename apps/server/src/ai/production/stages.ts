@@ -8,7 +8,7 @@ import { enqueue } from '../../jobs';
 import { rethrowIfLimit } from '../../claude/controller';
 import { loadTimeline } from '../../routes/projects';
 import { projectQc } from '../../qc';
-import { blackEdgeCuts, keepRanges, proposeCuts, type EnergyAt, type TranscriptSeg } from '../../editing';
+import { blackEdgeCuts, greetingCut, keepRanges, proposeCuts, type EnergyAt, type TranscriptSeg } from '../../editing';
 import { ffmpeg, loudnessEnvelope, probe, SAFE_INPUT } from '../../media/ffmpeg';
 import { computeSync } from '../../processing';
 import { localImageProvider, piperTtsProvider, renderAmbientBed, resolveImageChoice, selectImageProvider, selectTtsProvider, type TtsProvider } from '../../providers/media';
@@ -531,14 +531,14 @@ const visuals: StageExecutor = async (ec) => {
 };
 
 /** One clip's keep ranges (source time): pauses, filler words and black edges trimmed. `full` when it has no silence analysis yet and is kept whole. */
-async function cutClip(ec: ExecCtx, video: AssetRow) {
+async function cutClip(ec: ExecCtx, video: AssetRow, first: boolean) {
   const duration = Number(video.metadata?.duration ?? 0);
   const hasAudio = !!video.metadata?.hasAudio;
   const [sil] = await ec.ctx.db.query<{ data: { silences: { start: number; end: number }[]; noiseDb: number | null } }>(
     `SELECT data FROM analysis_results WHERE asset_id=$1 AND kind='silence'`, [video.id]);
   // Silent footage has no silence analysis; it can still lose black picture at its edges below.
   if (duration <= 0 || (!sil && hasAudio))
-    return { keep: [{ start: 0, end: duration }], full: true, removed: 0, fillers: 0, pauses: 0, beats: 0, black: [] as string[], words: 0 };
+    return { keep: [{ start: 0, end: duration }], full: true, removed: 0, fillers: 0, retakes: 0, pauses: 0, beats: 0, black: [] as string[], hook: null as string | null, words: 0 };
   const opts = RoughCutRequestSchema.parse({ videoAssetId: video.id });
   // Transcript-aware pacing: feed the word timings in so filler sounds and stutters are trimmed too,
   // not just raw silence. The transcript is in source time, like the silence ranges and keep ranges.
@@ -579,13 +579,15 @@ async function cutClip(ec: ExecCtx, video: AssetRow) {
   const [q] = speechKnown ? await ec.ctx.db.query<{ data: { black: { start: number; end: number }[] } }>(
     `SELECT data FROM analysis_results WHERE asset_id=$1 AND kind='quality'`, [video.id]) : [];
   const blackCuts = blackEdgeCuts(duration, q?.data.black ?? [], words);
-  const keep = keepRanges(duration, [...cuts, ...blackCuts].map((c) => ({ start: c.start, end: c.end })));
+  const hook = first ? greetingCut(words) : null; // the film opens on its first real line
+  const keep = keepRanges(duration, [...cuts, ...blackCuts, ...(hook ? [hook] : [])].map((c) => ({ start: c.start, end: c.end })));
   // Count removed time once (union of kept gaps), not the naive sum of possibly-overlapping cut spans.
   const removed = Math.max(0, duration - keep.reduce((s, r) => s + (r.end - r.start), 0));
   const fillers = cuts.filter((c) => c.kind === 'filler').length;
+  const retakes = cuts.filter((c) => c.kind === 'retake').length;
   const pauses = cuts.filter((c) => c.kind === 'silence' || c.kind === 'head' || c.kind === 'tail').length;
   const beats = cuts.filter((c) => /beat/.test(c.reason)).length;
-  return { keep, full: false, removed, fillers, pauses, beats, black: blackCuts.map((c) => c.reason.toLowerCase()), words: words.length };
+  return { keep, full: false, removed, fillers, retakes, pauses, beats, black: blackCuts.map((c) => c.reason.toLowerCase()), hook: hook?.reason ?? null, words: words.length };
 }
 
 const roughcut: StageExecutor = async (ec) => {
@@ -595,18 +597,20 @@ const roughcut: StageExecutor = async (ec) => {
   const clips = ec.production.scenario === 'video_plus_audio' ? [syncedClip(list)].filter((c): c is AssetRow => !!c) : arollClips(list);
   if (!clips.length) return { outputs: {}, reasoning: 'No footage to rough-cut.', skip: true, skipReason: 'No video asset.' };
   const done: ({ id: string } & Awaited<ReturnType<typeof cutClip>>)[] = [];
-  for (const v of clips) done.push({ id: v.id, ...(await cutClip(ec, v)) });
+  for (const v of clips) done.push({ id: v.id, ...(await cutClip(ec, v, v === clips[0])) });
   const segments: CutRange[] = done.flatMap((c) => c.keep.map((k) => ({ assetId: c.id, start: k.start, end: k.end })));
   const total = (f: (c: (typeof done)[number]) => number) => done.reduce((n, c) => n + f(c), 0);
-  const removed = total((c) => c.removed), fillers = total((c) => c.fillers), pauses = total((c) => c.pauses), beats = total((c) => c.beats);
+  const removed = total((c) => c.removed), fillers = total((c) => c.fillers), retakes = total((c) => c.retakes), pauses = total((c) => c.pauses), beats = total((c) => c.beats);
   const black = done.flatMap((c) => c.black);
   const many = clips.length > 1;
   return {
-    outputs: { segments, clips: clips.map((c) => c.id), removedSeconds: Math.round(removed), fillerCuts: fillers, pauseCuts: pauses, beatsHeld: beats, blackCuts: black.length },
+    outputs: { segments, clips: clips.map((c) => c.id), removedSeconds: Math.round(removed), fillerCuts: fillers, retakeCuts: retakes, pauseCuts: pauses, beatsHeld: beats, blackCuts: black.length, hook: done[0]?.hook ?? null },
     reasoning: done.every((c) => c.full)
       ? `No silence analysis yet; keeping the full clip${many ? 's' : ''}. Re-run after analysis to trim silences.`
       : `Tightened ${many ? `${clips.length} clips ` : ''}to ${segments.length} segment(s): trimmed ~${Math.round(removed)}s — ${pauses} pause(s)`
         + (done.some((c) => c.words) ? ` and ${fillers} filler/stutter cut(s) from the transcript.` : ` (no transcript, so pauses only).`)
+        + (retakes ? ` Dropped ${retakes} retaken line(s), keeping the last take.` : '')
+        + (done[0]?.hook ? ` ${done[0].hook}.` : '')
         + (beats ? ` Held a longer beat after ${beats} emphasised line(s) for pacing.` : '')
         + (black.length ? ` Removed black picture: ${black.join('; ')}.` : ''),
   };
@@ -983,9 +987,13 @@ const compose: StageExecutor = async (ec) => {
   }
 
   const footageSegments = cutRanges(ec.upstream.roughcut);
+  // Where each clip's speaker sits, for vertical and square crops and punch-ins (face analysis; absent = centred framing).
+  const faceRows = footage.length ? await ec.ctx.db.query<{ asset_id: string; data: { center: { x: number; y: number } | null } }>(
+    `SELECT asset_id, data FROM analysis_results WHERE asset_id = ANY($1::uuid[]) AND kind='faces' AND source='real'`, [footage.map((f) => f.id)]) : [];
+  const faces = Object.fromEntries(faceRows.filter((r) => r.data?.center).map((r) => [r.asset_id, r.data.center!]));
 
   const res = await composeProductionTimeline(ec.ctx, ec.production.project_id, ec.production.created_by, {
-    scenario, scenes, visuals: visualItems, footage, footageSegments,
+    scenario, scenes, visuals: visualItems, footage, footageSegments, faces,
     cutaways: (Array.isArray(ec.upstream.broll?.items) ? ec.upstream.broll.items : []).filter((i: any) => Number.isFinite(i?.atSec) && i.assetId),
     sfxCues: (Array.isArray(ec.upstream.sound?.cues) ? ec.upstream.sound.cues : []).filter((c: any) => Number.isFinite(c?.atSec) && c.assetId),
     primaryAudio, audioIsSpeech, sync, voiceover, music, brand: await brandFor(ec.ctx, ec.production),
