@@ -1,12 +1,13 @@
 import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { clipEnd, frameSize, isAudioTrack, LOUDNESS_TARGETS, TimelineSchema, type ExportSettings, type ProjectSettings, type Timeline } from '@cutroom/shared';
+import { ASPECT_PRESETS, clipEnd, DELIVERY_PROFILES, frameSize, isAudioTrack, LOUDNESS_TARGETS, TimelineSchema, type Aspect, type ExportSettings, type ProjectSettings, type Timeline } from '@cutroom/shared';
 import { FONTS_DIR } from '../ai/design';
 import { gradeFilter } from './grade';
 import type { AssetRow, Ctx } from '../http';
 import { PermanentError, type Handler } from '../jobs';
 import { classify, detectQuality, ffmpeg, filterScriptArgs, measureLoudnessR128, probe, SAFE_INPUT } from '../media/ffmpeg';
+import { retarget } from './framing';
 import { buildRenderPlan, QUALITY, type RenderAsset } from './plan';
 import { audible, limiterLevel, loudnessScore, masteringGainDb, needsMastering, onTarget } from './revise';
 import { exportKey } from '../storage';
@@ -36,11 +37,22 @@ export function uncovered(tl: Timeline): { start: number; end: number }[] {
 /** Renders the timeline snapshot stored in the job payload, then validates the file it produced. */
 export const renderHandler: Handler = async (jc) => {
   const { exportId, settings, timeline } = jc.job.payload as { exportId: string; settings: ExportSettings; timeline: unknown };
-  const tl = TimelineSchema.parse(timeline);
-  const [project] = await jc.db.query<{ settings: { aspect: '16:9'; resolution: '1080p'; style?: ProjectSettings['style']; grade?: ProjectSettings['grade'] } }>('SELECT settings FROM projects WHERE id=$1', [jc.job.project_id]);
+  let tl = TimelineSchema.parse(timeline);
+  const [project] = await jc.db.query<{ settings: { aspect: Aspect; resolution: '1080p'; style?: ProjectSettings['style']; grade?: ProjectSettings['grade'] } }>('SELECT settings FROM projects WHERE id=$1', [jc.job.project_id]);
   if (!project) throw new PermanentError('Project deleted');
   const grade = gradeFilter(project.settings.grade ?? 'auto', project.settings.style ?? 'clean', !settings.preview);
-  let { width, height } = frameSize({ aspect: project.settings.aspect, resolution: settings.resolution });
+  // A delivery profile can ask for another shape: the timeline is retargeted to it (footage reframed around the speaker).
+  const profile = DELIVERY_PROFILES[settings.profile ?? 'project'];
+  const aspect = profile.aspect ?? project.settings.aspect;
+  if (aspect !== project.settings.aspect) {
+    const videos = await jc.db.query<AssetRow>(`SELECT * FROM assets WHERE project_id=$1 AND deleted_at IS NULL AND status='ready' AND kind='video'`, [jc.job.project_id]);
+    const faces = await jc.db.query<{ asset_id: string; data: { center: { x: number; y: number } | null } }>(
+      `SELECT asset_id, data FROM analysis_results WHERE kind='faces' AND source='real' AND asset_id = ANY($1::uuid[])`, [videos.map((v) => v.id)]);
+    const shape = ASPECT_PRESETS[aspect];
+    tl = retarget(tl, shape.width / shape.height, new Map(videos.map((v) => [v.id, v])), Object.fromEntries(faces.filter((f) => f.data?.center).map((f) => [f.asset_id, f.data.center!])));
+    await jc.log(`Delivering for ${profile.label}: the ${project.settings.aspect} timeline retargeted to ${aspect}.`);
+  }
+  let { width, height } = frameSize({ aspect, resolution: settings.resolution });
   if (settings.preview) [width, height] = [Math.round((width * 540) / height / 2) * 2, 540];
   const fps = settings.fps ?? tl.fps;
   const assets = await renderAssets(jc, jc.job.project_id);
@@ -72,6 +84,7 @@ export const renderHandler: Handler = async (jc) => {
       { id: 'audio', ok: meta.hasAudio, detail: meta.hasAudio ? `${meta.audioChannels} ch ${meta.sampleRate} Hz` : 'missing' },
       { id: 'black_frames', ok: unexpectedBlack.length === 0, detail: unexpectedBlack.length ? unexpectedBlack.map((b) => `${b.start.toFixed(1)}-${b.end.toFixed(1)}s`).join(', ') : 'none unexpected' },
       { id: 'frozen_frames', ok: true, warn: quality.frozen.length > 0, detail: quality.frozen.length ? quality.frozen.map((b) => `${b.start.toFixed(1)}-${Math.min(b.end, planDuration).toFixed(1)}s`).join(', ') : 'none' },
+      ...(profile.maxSec ? [{ id: 'length', ok: true, warn: meta.duration > profile.maxSec, detail: `${meta.duration.toFixed(1)} s (${profile.label} takes up to ${profile.maxSec} s)` }] : []),
       {
         id: 'loudness', ok: true, warn: audible(loud) && !onTarget(loud, target),
         detail: audible(loud)

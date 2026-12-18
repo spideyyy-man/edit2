@@ -7,7 +7,7 @@ import { emptyTimeline, makeClip, type Timeline } from '@cutroom/shared';
 import type { AssetRow } from '../src/http';
 import { loadConfig } from '../src/config';
 import { faceCenter } from '../src/processing';
-import { coverFocus, frameFootage } from '../src/ai/production/compose';
+import { coverFocus, frameFootage, retarget } from '../src/render/framing';
 import { buildRenderPlan, type RenderAsset } from '../src/render/plan';
 
 // Footage framing: a landscape talking head cropped around the face for a vertical film, and punch-ins at jump cuts.
@@ -54,6 +54,17 @@ describe('footage framing', () => {
     expect(faced.map((c) => [c.transform.scale, c.focus?.x !== undefined])).toEqual([[1, true], [1.15, true]]);
     expect(faced[0]!.focus).toEqual(coverFocus({ w: 1920, h: 1080 }, { w: 1080, h: 1920 }, 1, { x: 0.7, y: 0.4 }));
     expect(videoClips(frameFootage(tl, clips, {})).every((c) => !c.focus && c.transform.scale === 1)).toBe(true);
+  });
+
+  it('retargets a 16:9 cut to a Reels delivery: same short side, cropped on the face, punch-ins kept', () => {
+    const clips = new Map([['a', asset('a', 1920, 1080)]]);
+    const wide = frameFootage(cut(1920, 1080, 'a', [[0, 2], [3, 2]]), clips, { a: { x: 0.7, y: 0.4 } });
+    const reels = retarget(wide, 9 / 16, clips, { a: { x: 0.7, y: 0.4 } });
+    expect([reels.width, reels.height]).toEqual([1080, 1920]);
+    expect(videoClips(reels).map((c) => c.transform.scale)).toEqual([1, 1.15]);
+    expect(videoClips(reels)[0]!.focus).toEqual(coverFocus({ w: 1920, h: 1080 }, { w: 1080, h: 1920 }, 1, { x: 0.7, y: 0.4 }));
+    expect(retarget(wide, 16 / 9, clips, {})).toBe(wide); // same shape: untouched
+    expect([retarget(wide, 4 / 5, clips, {}).width, retarget(wide, 4 / 5, clips, {}).height]).toEqual([1080, 1350]);
   });
 
   it('takes the face where it shows in at least a third of the frames', () => {
