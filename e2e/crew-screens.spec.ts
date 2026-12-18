@@ -57,8 +57,10 @@ test('crew approval screens: style frames, rhythm, scene note, edit at 1440x900 
   expect(images).toHaveLength(3);
 
   // ---- the stand-in crew production, at the points a person approves ----
+  // The storyboard was approved on its own in 'Show me' mode and is flagged for a look, so the top bar shows its review count.
+  const storyboard = { ...stage(3, 'storyboard', 'Storyboard', 'APPROVED'), approval_mode: 'review', needs_review: true };
   const stages = [
-    stage(1, 'concept', 'Concept', 'APPROVED'), stage(2, 'script', 'Script', 'APPROVED'), stage(3, 'storyboard', 'Storyboard', 'APPROVED'),
+    stage(1, 'concept', 'Concept', 'APPROVED'), stage(2, 'script', 'Script', 'APPROVED'), storyboard,
     stage(4, 'voiceover', 'Voiceover', 'APPROVED', null, 'technical'),
     stage(5, 'rhythm', 'Rhythm & score', 'AWAITING_APPROVAL', { bpm: 96, scoreSource: 'synth', reason: 'No instrument samples are installed, so the score is synthesised.' }),
     stage(6, 'design', 'Design', 'AWAITING_APPROVAL', { styleFrames: images.map((assetId) => ({ assetId })) }),
@@ -71,7 +73,7 @@ test('crew approval screens: style frames, rhythm, scene note, edit at 1440x900 
   const view = {
     production: { id: PID, title: 'Crew screens', scenario: 'idea_only', status: 'active', pause_reason: null, resume_at: null, config: { engine: 'crew' }, inputs: { idea: 'Why coffee tastes better fresh' },
       current_stage: 'rhythm', project_id: projectId, created_at: now, updated_at: now, approval_preset: 'approval' },
-    client: null, workspaceId: null, stages, reviewCount: 4, events: [], producedAssets: [], approvals: [], capabilities: [],
+    client: null, workspaceId: null, stages, reviewCount: 1, events: [], producedAssets: [], approvals: [], capabilities: [],
   };
   await page.route(`**/api/productions/${PID}`, (route) => route.fulfill({ json: view }));
 
@@ -83,6 +85,7 @@ test('crew approval screens: style frames, rhythm, scene note, edit at 1440x900 
     await page.goto(`/ai/${PID}`);
     // The top bar's items stay inside it (at 390 px the review count and Cancel used to spill onto Team and Settings).
     const header = page.locator('header').first();
+    await expect(header.getByRole('button', { name: '1 to review' })).toBeVisible();
     const cancel = (await header.getByRole('button', { name: 'Cancel', exact: true }).boundingBox())!;
     const team = (await header.getByRole('link', { name: 'Team', exact: true }).boundingBox())!;
     expect(cancel.x + cancel.width, 'Cancel overlaps Team').toBeLessThanOrEqual(team.x + 0.5);
