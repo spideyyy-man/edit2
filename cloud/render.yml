@@ -1,0 +1,36 @@
+# EDIT2 cloud render. `npm run cloud:setup -- owner/name` puts this file in YOUR PRIVATE repository; it does not run here.
+# EDIT2 uploads one render's files as a release, starts this with its tag, downloads out.mp4 and deletes the release.
+name: render
+run-name: ${{ inputs.tag }}
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        required: true
+        type: string
+permissions:
+  contents: write
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+      - name: Get the files
+        run: |
+          mkdir -p job/fonts
+          gh release download "$TAG" -D job
+          find job -maxdepth 1 -name 'font-*' -exec mv -t job/fonts {} +
+      - name: Render
+        working-directory: job
+        run: |
+          node -e 'const a = JSON.parse(require("fs").readFileSync("args.json", "utf8")); process.exit(require("child_process").spawnSync("ffmpeg", a, { stdio: "inherit" }).status ?? 1)'
+      - name: Send the film back
+        run: gh release upload "$TAG" job/out.mp4

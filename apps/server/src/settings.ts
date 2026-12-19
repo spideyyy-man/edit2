@@ -8,6 +8,7 @@ import type { Config } from './config';
 import { audit, HttpError, parse, requireUser, type Ctx } from './http';
 import { detectProviders, type Providers } from './providers';
 import { run } from './media/ffmpeg';
+import { cloudStatus, REPO_NAME } from './render/cloud';
 
 // Instance settings editable in the UI by admins. Values override environment variables at runtime;
 // API keys are encrypted at rest (AES-256-GCM) and never returned to the browser.
@@ -21,6 +22,7 @@ const SettingsSchema = z.object({
   // Must point at a Python interpreter; the worker executes it for local transcription.
   whisperPython: z.string().trim().max(500).refine((p) => /(^|[\\/])python[\d.]*(\.exe)?$/i.test(p), 'Must be a path to a python executable'),
   whisperModel: z.enum(['tiny', 'base', 'small', 'medium', 'large-v3']),
+  cloudRenderRepo: z.string().trim().max(140).refine((r) => !r || REPO_NAME.test(r), 'Must be in the form owner/name'),
 });
 type Settings = z.infer<typeof SettingsSchema>;
 const SECRET_KEYS = ['openaiApiKey', 'anthropicApiKey'] as const;
@@ -28,7 +30,7 @@ type SecretKey = (typeof SECRET_KEYS)[number];
 
 const ENV: Record<keyof Settings | SecretKey, string> = {
   brandName: 'BRAND_NAME', maxUploadMb: 'MAX_UPLOAD_MB', maxFilesPerUpload: 'MAX_FILES_PER_UPLOAD', maxAssetsPerProject: 'MAX_ASSETS_PER_PROJECT',
-  anthropicModel: 'ANTHROPIC_MODEL', whisperPython: 'WHISPER_PYTHON', whisperModel: 'WHISPER_MODEL', openaiApiKey: 'OPENAI_API_KEY', anthropicApiKey: 'ANTHROPIC_API_KEY',
+  anthropicModel: 'ANTHROPIC_MODEL', whisperPython: 'WHISPER_PYTHON', whisperModel: 'WHISPER_MODEL', cloudRenderRepo: 'CLOUD_RENDER_REPO', openaiApiKey: 'OPENAI_API_KEY', anthropicApiKey: 'ANTHROPIC_API_KEY',
 };
 
 const UpdateSchema = z.object({
@@ -109,6 +111,7 @@ export class SettingsService {
       anthropicModel: d.anthropicModel ?? this.base.anthropicModel,
       whisperPython: d.whisperPython ?? this.base.whisperPython,
       whisperModel: d.whisperModel ?? this.base.whisperModel,
+      cloudRenderRepo: d.cloudRenderRepo ?? this.base.cloudRenderRepo,
       openaiApiKey: this.secretSet.openaiApiKey ?? this.base.openaiApiKey,
       anthropicApiKey: this.secretSet.anthropicApiKey ?? this.base.anthropicApiKey,
     } satisfies Partial<Config>);
@@ -126,6 +129,7 @@ export class SettingsService {
     const effective: Settings = {
       brandName: c.brandName, maxUploadMb: Math.round(c.maxUploadBytes / 1048576), maxFilesPerUpload: c.maxFilesPerUpload,
       maxAssetsPerProject: c.maxAssetsPerProject, anthropicModel: c.anthropicModel, whisperPython: c.whisperPython, whisperModel: c.whisperModel as Settings['whisperModel'],
+      cloudRenderRepo: c.cloudRenderRepo,
     };
     const settings = Object.fromEntries((Object.keys(effective) as (keyof Settings)[]).map((k) => [k, { value: effective[k], source: this.source(k) }]));
     const secrets = Object.fromEntries(SECRET_KEYS.map((k) => {
@@ -206,6 +210,10 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: Ctx, settings:
     if (body.settings.whisperPython) {
       const st = await fs.promises.stat(body.settings.whisperPython).catch(() => null);
       if (!st?.isFile()) throw new HttpError(400, 'Python executable not found at that path', 'validation');
+    }
+    if (body.settings.cloudRenderRepo) {
+      const cloud = await cloudStatus({ ...ctx.cfg, cloudRenderRepo: body.settings.cloudRenderRepo });
+      if (!cloud.ready) throw new HttpError(400, cloud.reason, 'validation');
     }
     await settings.update(user.id, body);
     return settings.view();

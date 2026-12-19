@@ -7,6 +7,7 @@ import { useProject, useProjectId, useTimeline } from '../../hooks';
 import { toast, useEditor } from '../../store';
 import { Badge, Button, Empty, ErrorNote, Field, Panel, Progress, Select } from '../../ui';
 import { fmtAgo, fmtBytes, fmtDur } from '../../ui';
+import { CloudChoice } from '../CloudChoice';
 import { StageHeader } from '../Workspace';
 
 export default function Export() {
@@ -36,7 +37,7 @@ export default function Export() {
       await api.post(`/api/projects/${projectId}/exports`, { ...s, preview: false });
       void qc.invalidateQueries({ queryKey: ['exports', projectId] });
       void qc.invalidateQueries({ queryKey: ['jobs', projectId] });
-      toast('ok', 'Export started. It renders in the background; you can keep working.');
+      toast('ok', `Export started. It renders ${s.where === 'cloud' ? 'in the cloud' : 'in the background'}; you can keep working.`);
     } catch (e) { setError(e); } finally { setBusy(false); }
   };
   const finals = (exports.data ?? []).filter((e) => !e.settings.preview);
@@ -66,6 +67,7 @@ export default function Export() {
             </Field>
             <label className="flex items-center gap-2"><input type="checkbox" checked={s.burnCaptions} onChange={(e) => setS({ ...s, burnCaptions: e.target.checked })} />Burn captions into the picture</label>
             {!s.burnCaptions && <p className="text-[11px] text-faint">Download SRT/VTT from Captions to upload them separately.</p>}
+            <CloudChoice value={s.where === 'cloud'} onChange={(c) => setS({ ...s, where: c ? 'cloud' : 'local' })} />
             <div className="text-[12px] text-dim border-t border-line pt-3">Duration {fmtDur(dur)} · about {fmtBytes(Math.round(((mbps * 0.6 * 1e6) / 8) * dur))}–{fmtBytes(Math.round(((mbps * 1.4 * 1e6) / 8) * dur))}</div>
             <ErrorNote error={error} />
             <Button variant="primary" busy={busy} onClick={() => void start()} disabled={!dur}><Film size={14} />Export MP4</Button>
@@ -79,7 +81,7 @@ export default function Export() {
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-medium">{e.settings.profile && e.settings.profile !== 'project' ? `${DELIVERY_PROFILES[e.settings.profile as DeliveryProfile]?.label ?? e.settings.profile} · ` : ''}{e.settings.resolution} · {e.settings.quality}</span>
                     <Badge tone={e.status === 'succeeded' ? 'ok' : e.status === 'failed' ? 'bad' : 'accent'}>{e.status}</Badge>
-                    <span className="text-[12px] text-faint">revision {e.timeline_revision} · {fmtAgo(e.created_at)}</span>
+                    <span className="text-[12px] text-faint">{e.settings.where === 'cloud' && 'in the cloud · '}revision {e.timeline_revision} · {fmtAgo(e.created_at)}</span>
                     <span className="flex-1" />
                     {e.status === 'succeeded' && <a href={`/api/exports/${e.id}/file?download=1`} className="inline-flex items-center gap-1 h-7 px-2.5 rounded-[var(--radius-md)] bg-accent text-accent-fg font-medium"><Download size={13} />Download {e.size ? fmtBytes(e.size) : ''}</a>}
                     {e.status === 'failed' && e.job_id && <Button size="sm" onClick={() => void api.post(`/api/jobs/${e.job_id}/retry`).then(() => qc.invalidateQueries({ queryKey: ['exports', projectId] })).catch((er) => toast('error', er.message))}>Retry</Button>}

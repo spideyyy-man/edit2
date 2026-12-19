@@ -28,6 +28,8 @@ export const ProjectSettingsSchema = z.object({
   audience: z.string().max(500).default(''),
   mustInclude: z.string().max(1000).default(''),
   avoid: z.string().max(1000).default(''),
+  /** Where an AI production renders its final video; 'cloud' is the person's consent to send this project's media there. */
+  renderIn: z.enum(['local', 'cloud']).default('local'),
 });
 export type ProjectSettings = z.infer<typeof ProjectSettingsSchema>;
 
@@ -213,6 +215,8 @@ export const ExportSettingsSchema = z.object({
   burnCaptions: z.boolean().default(true),
   loudness: z.enum(['web', 'speech', 'broadcast']).default('web'),
   preview: z.boolean().default(false),
+  /** 'cloud' is the person's consent to send this export's media to the cloud render repository. */
+  where: z.enum(['local', 'cloud']).default('local'),
 });
 export type ExportSettings = z.infer<typeof ExportSettingsSchema>;
 

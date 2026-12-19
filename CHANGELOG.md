@@ -1,6 +1,9 @@
 # Changelog
 
 ## 0.10.0 (unreleased): a studio that delivers
+- **Approve one thing at a time.** Each B-roll cutaway, music track and sound effect can be approved, swapped, redone or removed on its own; approved ones are kept when the rest is redone.
+- **Clips.** One long video (an upload, a YouTube link or a direct video link) becomes captioned vertical reels of its best moments.
+- **Cloud rendering, as an option.** An export, a production's final video or a reel can render on GitHub Actions in your own private repository. Off until it is set up; see the README.
 - **Footage is edited like a pro's cut.** Retakes keep only the last take; a greeting before the first real line is cut so the film opens on the hook; recorded speech gets rumble, noise and sibilance cleanup with gentle levelling; a landscape speaker in a vertical or square film is cropped around their face (OpenCV, in the Whisper venv) and jump cuts alternate wide and a 1.15× punch-in. Footage films with no uploaded music get an original score kept under the voice (up to 5 minutes).
 - **3D models in idea films.** Scene workers can build a model with Sculta 0.4.7 (a separate GPL program, pinned and checksum-checked; `SCULTA_PATH`) and animate it with an offline three.js.
 - **Delivery profiles.** An export can target Reels/TikTok/Shorts (9:16), YouTube (16:9), a square or a portrait feed. The edit is retargeted to that shape, footage reframed on the speaker, and the file checked against the platform's length.
