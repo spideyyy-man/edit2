@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
   CreateProjectSchema, emptyTimeline, frameSize, ProjectSettingsSchema, rescaleTimeline, TimelineSchema,
-  timelineDuration, UpdateProjectSchema, validateTimeline, type Timeline,
+  timelineDuration, UpdateProjectSchema, validateTimeline, type Timeline, type ProjectSettings,
 } from '@cutroom/shared';
 import { audit, HttpError, parse, requireProject, requireUser, uuidParam, type Ctx } from '../http';
 
@@ -10,6 +10,25 @@ export async function loadTimeline(ctx: Ctx, projectId: string): Promise<{ revis
   const [row] = await ctx.db.query<{ revision: number; data: Timeline }>('SELECT revision, data FROM timelines WHERE project_id=$1', [projectId]);
   if (!row) throw new HttpError(404, 'Timeline not found', 'not_found');
   return { revision: row.revision, data: TimelineSchema.parse(row.data) };
+}
+
+/** A project with its empty timeline, in the user's own workspace unless another one they can edit is named. */
+export async function createProject(ctx: Ctx, userId: string, body: { name: string; settings: ProjectSettings }, workspaceId?: string): Promise<{ id: string }> {
+  const [ws] = await ctx.db.query<{ workspace_id: string }>(
+    `SELECT m.workspace_id FROM workspace_members m JOIN workspaces w ON w.id = m.workspace_id
+      WHERE m.user_id=$1 AND m.role IN ('owner','editor') AND ($2::uuid IS NULL OR m.workspace_id = $2)
+      ORDER BY (w.owner_id = $1) DESC, w.created_at LIMIT 1`, [userId, workspaceId ?? null]);
+  if (!ws) throw new HttpError(403, 'No writable workspace', 'forbidden');
+  const { width, height } = frameSize(body.settings);
+  const project = await ctx.db.tx(async (t) => {
+    const [p] = await t.query<{ id: string }>(`INSERT INTO projects(workspace_id, name, settings) VALUES ($1,$2,$3) RETURNING *`, [
+      ws.workspace_id, body.name, JSON.stringify(body.settings),
+    ]);
+    await t.query('INSERT INTO timelines(project_id, data) VALUES ($1,$2)', [p!.id, JSON.stringify(emptyTimeline(body.settings.fps, width, height))]);
+    return p!;
+  });
+  await audit(ctx, userId, project.id, 'project.create');
+  return project;
 }
 
 /**
@@ -65,22 +84,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: Ctx) {
     const user = requireUser(req);
     const body = parse(CreateProjectSchema, req.body);
     const { workspaceId } = parse(z.object({ workspaceId: z.string().uuid().optional() }).passthrough(), req.body);
-    // Default to the user's own workspace; an explicit workspace must be one they can edit.
-    const [ws] = await ctx.db.query<{ workspace_id: string }>(
-      `SELECT m.workspace_id FROM workspace_members m JOIN workspaces w ON w.id = m.workspace_id
-        WHERE m.user_id=$1 AND m.role IN ('owner','editor') AND ($2::uuid IS NULL OR m.workspace_id = $2)
-        ORDER BY (w.owner_id = $1) DESC, w.created_at LIMIT 1`, [user.id, workspaceId ?? null]);
-    if (!ws) throw new HttpError(403, 'No writable workspace', 'forbidden');
-    const { width, height } = frameSize(body.settings);
-    const project = await ctx.db.tx(async (t) => {
-      const [p] = await t.query<{ id: string }>(`INSERT INTO projects(workspace_id, name, settings) VALUES ($1,$2,$3) RETURNING *`, [
-        ws.workspace_id, body.name, JSON.stringify(body.settings),
-      ]);
-      await t.query('INSERT INTO timelines(project_id, data) VALUES ($1,$2)', [p!.id, JSON.stringify(emptyTimeline(body.settings.fps, width, height))]);
-      return p!;
-    });
-    await audit(ctx, user.id, project.id, 'project.create');
-    return project;
+    return createProject(ctx, user.id, body, workspaceId);
   });
 
   app.get('/api/projects/:id', async (req) => {

@@ -31,7 +31,7 @@ export function frameFootage(tl: Timeline, clips: Map<string, AssetRow>, faces: 
       if (!a) return c;
       const turned = Math.abs(Number(a.metadata.rotation ?? 0)) % 180 === 90;
       const w = Number((turned ? a.metadata.height : a.metadata.width) ?? 0), h = Number((turned ? a.metadata.width : a.metadata.height) ?? 0);
-      const face = faces[a.id];
+      const face = faces[c.id] ?? faces[a.id]; // a clip's own face first: a recording with several speakers has one per shot
       const reshaped = Math.abs(w / h - tl.width / tl.height) > 0.15 * (tl.width / tl.height);
       const fills = w > 0 && h > 0 && (!reshaped || !!face);
       if (prev?.assetId !== c.assetId) tight = false;

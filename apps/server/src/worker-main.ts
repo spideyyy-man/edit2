@@ -4,6 +4,7 @@ import { migrate, openDb } from './db';
 import { makeStorage } from './storage';
 import { Worker } from './jobs';
 import { buildHandlers } from './processing';
+import { clipsHandler } from './ai/clips/job';
 import { renderHandler } from './render/render';
 import { detectProviders } from './providers';
 import { SettingsService } from './settings';
@@ -16,7 +17,7 @@ const ctx = { cfg, db, storage: makeStorage(cfg) };
 const providers = await detectProviders(cfg);
 const settings = new SettingsService(ctx, providers);
 await settings.refresh(true);
-const worker = new Worker(ctx, buildHandlers(providers, { render: renderHandler }), cfg.workerConcurrency, () => settings.refresh());
+const worker = new Worker(ctx, buildHandlers(providers, { render: renderHandler, clips: clipsHandler(providers) }), cfg.workerConcurrency, () => settings.refresh());
 await worker.start();
 console.log(`worker ${worker.id} started, concurrency ${cfg.workerConcurrency}`);
 for (const sig of ['SIGINT', 'SIGTERM'] as const)

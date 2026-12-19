@@ -21,6 +21,8 @@ import { registerSettingsRoutes, SettingsService } from './settings';
 import { registerAiRoutes } from './routes/ai';
 import { registerProductionRoutes } from './routes/production';
 import { registerReviewRoutes } from './routes/review';
+import { registerClipRoutes } from './routes/clips';
+import { clipsHandler } from './ai/clips/job';
 import { registerClientRoutes } from './routes/clients';
 import { registerTemplateRoutes } from './routes/templates';
 import { Worker } from './jobs';
@@ -102,6 +104,7 @@ export async function buildApp(cfg: Config, opts: { startWorker?: boolean } = {}
   registerTemplateRoutes(app, ctx);
   registerProductionRoutes(app, ctx, providers);
   registerReviewRoutes(app, ctx);
+  registerClipRoutes(app, ctx, providers);
 
   // SPA fallback for client-side routes.
   app.setNotFoundHandler((req, reply) => {
@@ -112,7 +115,7 @@ export async function buildApp(cfg: Config, opts: { startWorker?: boolean } = {}
 
   let worker: Worker | null = null;
   if (opts.startWorker ?? cfg.inlineWorker) {
-    worker = new Worker(ctx, buildHandlers(providers, { render: renderHandler, production_stage: buildProductionHandler(providers), production_resume: buildProductionResumeHandler(providers) }), cfg.workerConcurrency, () => settings.refresh());
+    worker = new Worker(ctx, buildHandlers(providers, { render: renderHandler, clips: clipsHandler(providers), production_stage: buildProductionHandler(providers), production_resume: buildProductionResumeHandler(providers) }), cfg.workerConcurrency, () => settings.refresh());
     await worker.start({ recoverAll: db.kind === 'pglite' });
     (app as unknown as { worker: Worker }).worker = worker;
   }

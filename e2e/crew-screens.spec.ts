@@ -239,6 +239,80 @@ test('item approvals: one cutaway, track and effect at a time, at 1440x900 and 3
   }
 });
 
+test('clips: start from a link, then approve, change, dismiss and make reels, at 1440x900 and 390x844', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'No account? Create one' }).click();
+  await page.getByLabel('Email').fill('e2e-clips@example.com');
+  await page.getByLabel('Password').fill('a-long-test-password');
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await page.getByRole('button', { name: 'New project' }).click();
+  await page.getByPlaceholder('Untitled edit').fill('Clip screens');
+  await page.getByRole('button', { name: 'Create and import media' }).click();
+  await expect(page).toHaveURL(/\/p\/[0-9a-f-]{36}\/import$/);
+  const projectId = page.url().split('/')[4]!;
+  await page.locator('input[type=file]').setInputFiles([fx.video]);
+  await expect(page.getByText('Ready', { exact: true })).toHaveCount(1, { timeout: 120_000 });
+  const { assets } = (await (await page.request.get(`/api/projects/${projectId}/assets`)).json()) as { assets: { id: string; metadata: { duration: number } }[] };
+  const asset = { id: assets[0]!.id, name: 'interview', status: 'ready', duration: assets[0]!.metadata.duration };
+
+  const id = '00000000-0000-4000-8000-00000000c11b', reel = '00000000-0000-4000-8000-00000000c11e';
+  const clip = (n: number, title: string, more: object = {}) => ({ id: `00000000-0000-4000-8000-00000000c1${n}0`, start_sec: n, end_sec: n + 4, title, hook: 'Hard part first', show_hook: true, reason: 'It opens on a claim most viewers will want to argue with.', score: 90 - n, status: 'proposed', export: null, ...more });
+  const run = { id, project_id: projectId, name: 'A long talk about finishing things', source_url: 'https://www.youtube.com/watch?v=aqz-KE-bpKQ', status: 'ready', method: 'claude', note: 'Chosen by local Claude Code (stand-in).', error: null, created_at: new Date().toISOString() };
+  const view = { run, asset, clips: [
+    clip(1, 'Why nobody finishes a project'), clip(2, 'The 40 team experiment', { status: 'approved' }),
+    clip(3, 'Already made', { status: 'approved', export: { id: reel, status: 'succeeded', error: null, size: 1000, progress: 1 } }), clip(4, 'Not this one', { status: 'dismissed' }),
+  ] };
+  const ok = { available: true, reason: '' };
+  const sent: [string, string, unknown][] = [];
+  await page.route('**/api/clips', (route) => {
+    if (route.request().method() === 'POST') { sent.push(['POST', '', route.request().postDataJSON()]); return route.fulfill({ status: 201, json: view }); }
+    return route.fulfill({ json: { runs: [{ ...run, clips: 3, reels: 1 }], can: { youtube: ok, transcribe: ok, claude: ok } } });
+  });
+  await page.route(`**/api/clips/${id}`, (route) => route.fulfill({ json: view }));
+  await page.route(`**/api/clips/${id}/clips/**`, (route) => {
+    sent.push([route.request().method(), new URL(route.request().url()).pathname.split('/clips/')[2]!, route.request().postDataJSON()]);
+    return route.fulfill({ json: view });
+  });
+  await page.route(`**/api/exports/${reel}/file*`, (route) => route.fulfill({ path: fx.video, contentType: 'video/mp4' }));
+
+  for (const [w, h, size] of [[1440, 900, 'desktop'], [390, 844, 'phone']] as const) {
+    sent.length = 0;
+    await page.setViewportSize({ width: w, height: h });
+    await page.goto('/ai');
+    await page.getByRole('navigation', { name: 'Sections' }).getByRole('link', { name: 'Clips' }).click();
+    await expect(page.getByRole('heading', { name: 'Clips', exact: true })).toBeVisible();
+    await page.getByLabel(/Link to a video/).fill('https://youtu.be/aqz-KE-bpKQ');
+    await expect(page.getByRole('button', { name: 'Find clips' })).toBeDisabled(); // not before the rights line is confirmed
+    await page.getByLabel(/I have permission to use it/).check();
+    await shoot(page, `clips-start-${size}`);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth), 'the start page fits').toBeLessThanOrEqual(w);
+    await page.getByRole('button', { name: 'Find clips' }).click();
+
+    await expect(page).toHaveURL(new RegExp(`/clips/${id}$`));
+    await expect(page.getByRole('list', { name: 'Clips' }).getByRole('listitem')).toHaveCount(3);
+    await shoot(page, `clips-run-${size}`);
+    await page.getByRole('button', { name: 'Approve Why nobody finishes a project' }).click();
+    await page.getByRole('button', { name: 'Change Why nobody finishes a project' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Change this clip' });
+    await dialog.getByLabel(/^End/).fill('2');
+    await expect(dialog.getByRole('alert')).toContainText('between 3 and 180 seconds');
+    await expect(dialog.getByRole('button', { name: 'Save' })).toBeDisabled();
+    await dialog.getByLabel(/^End/).fill('5.5');
+    await shoot(page, `clips-change-${size}`);
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    await page.getByRole('button', { name: 'Show 1 dismissed' }).click();
+    await page.getByRole('button', { name: 'Bring back Not this one' }).click();
+    await page.getByRole('button', { name: 'Make 1 approved reel' }).click();
+    const key = (n: number) => `00000000-0000-4000-8000-00000000c1${n}0`;
+    await expect.poll(() => sent).toEqual([
+      ['POST', '', { rights: true, url: 'https://youtu.be/aqz-KE-bpKQ' }], ['PATCH', key(1), { status: 'approved' }],
+      ['PATCH', key(1), { title: 'Why nobody finishes a project', hook: 'Hard part first', showHook: true, startSec: 1, endSec: 5.5 }],
+      ['PATCH', key(4), { status: 'proposed' }], ['POST', `${key(2)}/make`, {}],
+    ]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth), 'nothing runs off the side').toBeLessThanOrEqual(w);
+  }
+});
+
 test('the client review page: watch the film, then approve or ask for changes, at 1440x900 and 390x844', async ({ page }) => {
   const token = 'e2e-review-token-0123456789abcdef';
   let decision: object | null = null;

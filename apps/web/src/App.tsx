@@ -13,6 +13,7 @@ import { SettingsPage } from './pages/Settings';
 import { ClientPage, ClientsPage } from './pages/Clients';
 import { NewProduction, ProductionsDashboard, ProductionWorkspace } from './pages/Production';
 import { ReviewPage } from './pages/Review';
+import { ClipRunPage, ClipsPage } from './pages/Clips';
 
 export interface Me { id: string; email: string; brand: string; isAdmin: boolean }
 
@@ -77,6 +78,8 @@ export function App() {
             <Route path="/ai" element={<ProductionsDashboard />} />
             <Route path="/ai/new" element={<NewProduction />} />
             <Route path="/ai/:pid" element={<ProductionWorkspace />} />
+            <Route path="/clips" element={<ClipsPage />} />
+            <Route path="/clips/:id" element={<ClipRunPage />} />
             <Route path="/clients" element={<ClientsPage />} />
             <Route path="/clients/:id" element={<ClientPage />} />
             <Route path="/team" element={<TeamPage />} />

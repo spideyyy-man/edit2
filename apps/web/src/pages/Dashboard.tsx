@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { Archive, ArchiveRestore, Briefcase, Copy, Film, LogOut, MoreHorizontal, Pencil, Plus, RotateCcw, Search, Settings, Sparkles, Trash2, Users } from 'lucide-react';
+import { Archive, ArchiveRestore, Briefcase, Copy, Film, LogOut, MoreHorizontal, Pencil, Plus, RotateCcw, Scissors, Search, Settings, Sparkles, Trash2, Users } from 'lucide-react';
 import { api, fileUrl, type Project } from '../api';
 import { useLogout, useMe } from '../App';
 import { toast } from '../store';
@@ -31,6 +31,7 @@ export function TopBar({ children }: { children?: React.ReactNode }) {
 /** Top-level sections. Productions (AI-led) and Projects (manual editor) share one shell. */
 const SECTIONS = [
   { to: '/ai', label: 'Productions', icon: Sparkles, match: (p: string) => p.startsWith('/ai') },
+  { to: '/clips', label: 'Clips', icon: Scissors, match: (p: string) => p.startsWith('/clips') },
   { to: '/clients', label: 'Clients', icon: Briefcase, match: (p: string) => p.startsWith('/clients') },
   { to: '/', label: 'Projects', icon: Film, match: (p: string) => p === '/' || p === '/new' || p.startsWith('/p/') },
 ];
@@ -43,9 +44,9 @@ function SectionNav() {
         const active = match(pathname);
         return (
           <Link key={to} to={to} aria-current={active ? 'page' : undefined} aria-label={label}
-            className={cx('inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[var(--radius-md)] font-medium text-[12px]',
+            className={cx('inline-flex items-center gap-1.5 h-7 px-1.5 sm:px-2.5 rounded-[var(--radius-md)] font-medium text-[12px]',
               active ? 'bg-raised text-fg' : 'text-dim hover:text-fg hover:bg-hover')}>
-            <Icon size={14} /><span className="hidden lg:inline">{label}</span>
+            <Icon size={14} /><span className="hidden xl:inline">{label}</span>
           </Link>
         );
       })}

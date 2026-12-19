@@ -32,7 +32,7 @@ async function loadUpload(ctx: Ctx, req: FastifyRequest): Promise<UploadRow> {
   return u;
 }
 
-async function sha256File(file: string): Promise<string> {
+export async function sha256File(file: string): Promise<string> {
   const h = crypto.createHash('sha256');
   await pipeline(fs.createReadStream(file), new Transform({ transform(c, _e, cb) { h.update(c); cb(); } }));
   return h.digest('hex');
