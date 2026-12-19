@@ -440,4 +440,36 @@ CREATE TABLE review_links (
 CREATE INDEX review_links_production_idx ON review_links(production_id, created_at DESC);
 ALTER TABLE productions ADD COLUMN delivered jsonb;
 `,
+  // 13: clips (spec 2026-12-19 §2): a long video and the moments of it proposed as reels. Both go with their project.
+  `
+CREATE TABLE clip_runs (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  project_id uuid NOT NULL UNIQUE REFERENCES projects(id) ON DELETE CASCADE,
+  source_url text,
+  asset_id uuid REFERENCES assets(id) ON DELETE SET NULL,
+  status text NOT NULL CHECK (status IN ('waiting','importing','transcribing','finding','ready','failed')),
+  method text CHECK (method IN ('claude','rules')),
+  note text,
+  error text,
+  created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE clips (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  run_id uuid NOT NULL REFERENCES clip_runs(id) ON DELETE CASCADE,
+  start_sec double precision NOT NULL CHECK (start_sec >= 0),
+  end_sec double precision NOT NULL,
+  title text NOT NULL,
+  hook text NOT NULL DEFAULT '',
+  show_hook boolean NOT NULL DEFAULT true,
+  reason text NOT NULL DEFAULT '',
+  score int NOT NULL DEFAULT 0,
+  status text NOT NULL DEFAULT 'proposed' CHECK (status IN ('proposed','approved','dismissed')),
+  export_id uuid REFERENCES exports(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  CHECK (end_sec > start_sec)
+);
+CREATE INDEX clips_run_idx ON clips(run_id);
+`,
 ];

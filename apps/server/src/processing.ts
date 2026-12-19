@@ -28,8 +28,8 @@ async function loadAsset(jc: JobContext, id = jc.job.asset_id): Promise<AssetRow
   return a;
 }
 
-async function withTmp<T>(jc: JobContext, fn: (dir: string) => Promise<T>): Promise<T> {
-  const dir = path.join(jc.cfg.tmpDir, `job-${jc.job.id}-${crypto.randomBytes(3).toString('hex')}`);
+async function withTmp<T>(jc: Pick<JobContext, 'cfg'> & { job?: { id: string } }, fn: (dir: string) => Promise<T>): Promise<T> {
+  const dir = path.join(jc.cfg.tmpDir, `job-${jc.job?.id ?? 'none'}-${crypto.randomBytes(3).toString('hex')}`);
   await fsp.mkdir(dir, { recursive: true });
   try {
     return await fn(dir);
@@ -113,6 +113,21 @@ const probeHandler: Handler = async (jc) => {
   return meta;
 };
 
+/** The largest face in the frame at each of `times` (seconds), or null where there is none. Needs OpenCV in the Python venv. */
+export async function detectFaces(jc: Pick<JobContext, 'cfg' | 'signal'>, file: string, times: number[]): Promise<([number, number, number, number] | null)[]> {
+  return withTmp(jc, async (dir) => {
+    const frames: string[] = [];
+    for (const [i, t] of times.entries()) {
+      const f = path.join(dir, `face${i}.jpg`);
+      await ffmpeg(jc.cfg, ['-ss', t.toFixed(2), ...SAFE_INPUT, '-i', file, '-frames:v', '1', '-vf', 'scale=640:-2', f], { signal: jc.signal, timeoutMs: 60_000 });
+      frames.push(f);
+    }
+    const r = await run(jc.cfg.whisperPython, ['-I', FACES_SCRIPT, ...frames], { signal: jc.signal, timeoutMs: 120_000 });
+    if (r.code !== 0) throw new Error(r.stderr.trim().split('\n').pop() || `faces.py exited ${r.code}`);
+    return JSON.parse(r.stdout) as ([number, number, number, number] | null)[];
+  });
+}
+
 /** Scenes, silence, black/frozen frames, loudness; plus AI shot descriptions when a vision provider exists. */
 export const analyzeHandler = (providers: Providers): Handler => async (jc) => {
   const a = await loadAsset(jc);
@@ -159,18 +174,8 @@ export const analyzeHandler = (providers: Providers): Handler => async (jc) => {
     if (!jc.cfg.whisperPython) await saveResult(jc, a.id, 'faces', 'none', 'none', 'unavailable', { reason: 'No Python venv (WHISPER_PYTHON) for OpenCV.' });
     else {
       try {
-        const dets = await withTmp(jc, async (dir) => {
-          const n = Math.min(12, Math.max(3, Math.round(m.duration / 3)));
-          const frames: string[] = [];
-          for (let i = 0; i < n; i++) {
-            const f = path.join(dir, `face${i}.jpg`);
-            await ffmpeg(jc.cfg, ['-ss', ((m.duration * (i + 0.5)) / n).toFixed(2), ...SAFE_INPUT, '-i', file, '-frames:v', '1', '-vf', 'scale=640:-2', f], { signal: jc.signal, timeoutMs: 60_000 });
-            frames.push(f);
-          }
-          const r = await run(jc.cfg.whisperPython, ['-I', FACES_SCRIPT, ...frames], { signal: jc.signal, timeoutMs: 120_000 });
-          if (r.code !== 0) throw new Error(r.stderr.trim().split('\n').pop() || `faces.py exited ${r.code}`);
-          return JSON.parse(r.stdout) as ([number, number, number, number] | null)[];
-        });
+        const n = Math.min(12, Math.max(3, Math.round(m.duration / 3)));
+        const dets = await detectFaces(jc, file, Array.from({ length: n }, (_, i) => (m.duration * (i + 0.5)) / n));
         const center = faceCenter(dets);
         await saveResult(jc, a.id, 'faces', 'OpenCV Haar frontal face, largest per frame', 'opencv', 'real', { frames: dets.length, found: dets.filter(Boolean).length, center, dets });
         summary.face = center;

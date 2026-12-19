@@ -158,6 +158,8 @@ export interface Config {
   kokoroVoice: string;
   /** Sculta executable that scene workers use to build 3D models (the model3d helper verb). Empty = off. Auto-detected under `.sculta`. */
   scultaPath: string;
+  /** yt-dlp, for YouTube links in Clips. Empty = look for it on PATH, then as a Python module; 'off' = never. */
+  ytDlpPath: string;
   /** Pexels API key — enables genuine stock photo + video search/retrieval. Empty = unavailable. */
   pexelsApiKey: string;
   /** Jamendo client id — enables Creative-Commons music search/retrieval. Empty = unavailable. */
@@ -234,6 +236,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     kokoroPython: detectKokoroPython(),
     kokoroVoice: process.env.KOKORO_VOICE || 'am_michael',
     scultaPath: detectSculta(),
+    ytDlpPath: process.env.YT_DLP_PATH ?? (env === 'test' ? 'off' : ''),
     pexelsApiKey: process.env.PEXELS_API_KEY ?? '',
     jamendoClientId: process.env.JAMENDO_CLIENT_ID ?? '',
     visualEngine: (process.env.VISUAL_ENGINE ?? 'auto').toLowerCase(),

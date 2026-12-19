@@ -66,9 +66,13 @@ export const UpdateAssetSchema = z.object({
   tags: z.array(z.string().trim().min(1).max(40)).max(30).optional(),
 });
 
-export const JOB_TYPES = ['probe', 'analyze', 'transcribe', 'sync', 'render', 'qc', 'production_stage', 'production_resume'] as const;
+export const JOB_TYPES = ['probe', 'analyze', 'transcribe', 'sync', 'render', 'qc', 'production_stage', 'production_resume', 'clips'] as const;
 export type JobType = (typeof JOB_TYPES)[number];
 export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+
+/** How long a proposed clip may be. A person can trim one outside this, up to the Reels limit. */
+export const CLIP_MIN_SEC = 15;
+export const CLIP_MAX_SEC = 90;
 
 // ---------- AI Production workflow (shared vocabulary) ----------
 

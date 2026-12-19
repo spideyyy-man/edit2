@@ -35,8 +35,8 @@ A new top-level section, `/clips`.
 2. **Import:** YouTube goes through `yt-dlp`, run as a separate program, restricted to its YouTube extractors, with no config file, no playlist, and caps on length and size. Direct links use the same per-hop private-address check as stock downloads. Without `yt-dlp` the link option says so; uploads still work.
 3. **Find moments:** the source is transcribed, then Claude proposes clips from the timed transcript. Code checks each one: inside the source, 15 to 90 s, snapped to sentence edges, no overlaps. Without Claude a rule-based scorer proposes them, labelled as such.
 4. **Choose:** each proposal shows its title, hook, reason, score and a preview of that span. The person approves, dismisses, or changes the start and end.
-5. **Make the reel:** silences and fillers are cut, the frame follows the speaker's face in 9:16, word-by-word captions and an optional hook title are added, and it renders with the `reels` delivery profile. The render job carries the clip's own timeline, so the project's timeline is never touched.
-6. **Open in editor:** copies a clip's timeline to its own project for hand editing.
+5. **Make the reel:** silences and fillers are cut, each shot is framed on the face found in it in 9:16, word-by-word captions and an optional hook title are added, and it renders with the `reels` delivery profile. The render job carries the clip's own timeline, so the project's timeline is never touched.
+6. **Open in editor:** puts a clip on the timeline of the video's own project for hand editing. What was there stays in the timeline's history. A copy of the project would also copy the source video, which can be gigabytes.
 
 Data: `clip_runs` (one per source) and `clips` (one per proposal), both removed with their project. Access goes through the project, as everywhere else.
 
