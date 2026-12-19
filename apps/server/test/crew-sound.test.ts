@@ -26,7 +26,7 @@ vi.mock('../src/routes/projects', () => ({
   loadTimeline: async () => ({ revision: 3, data: {} }),
   saveTimeline: async (_ctx: unknown, _project: string, data: unknown) => { saved = data; return { revision: 4 }; },
 }));
-import { crewSound } from '../src/ai/crew/sound';
+import { crewSound, remixCrewSound } from '../src/ai/crew/sound';
 import { mixStems, referenceMiss } from '../src/ai/crew/mixer';
 import { filmDir } from '../src/ai/crew/film';
 
@@ -53,7 +53,8 @@ afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 const film = () => filmDir(cfg, 'p1');
 const put = (to: string, from: string) => { fs.mkdirSync(path.dirname(path.join(film(), to)), { recursive: true }); fs.copyFileSync(from, path.join(film(), to)); };
 const inserted: unknown[][] = [];
-const assets = new Map<string, { id: string; metadata: unknown }>(); // sha256 -> asset
+const assets = new Map<string, { id: string; metadata: unknown; storage_key: string }>(); // sha256 -> asset
+const stored = new Map<string, string>(); // storage key -> local file
 beforeEach(() => { // the film folder as the director, the voice, the rhythm, the visuals and the edit stage leave it
   fs.rmSync(film(), { recursive: true, force: true });
   for (const [to, from] of [['brief/blueprint.json', 'director/brief/blueprint.json'], ['timeline.json', 'rhythm/timeline.json'], ['timing/words.json', 'voice/timing/words.json'], ['cues.json', 'editor/cues.json']] as const) put(to, path.join(DEFAULT, from));
@@ -63,19 +64,20 @@ beforeEach(() => { // the film folder as the director, the voice, the rhythm, th
   fs.writeFileSync(path.join(film(), 'assets/scene-1/events.json'), '[]');
   put('audio/voice/line-0.wav', path.join(src, 'voice.wav'));
   put('audio/score.wav', path.join(src, 'score.wav'));
-  briefs.length = 0; inserted.length = 0; assets.clear(); saved = null;
+  briefs.length = 0; inserted.length = 0; assets.clear(); stored.clear(); saved = null;
 });
 
 function execCtx(claude?: ClaudeController) {
   const db = { query: async (sql: string, params: unknown[] = []) => {
     if (sql.includes('FROM projects')) return [{ settings: { fps: 30 } }];
-    if (sql.includes('INSERT INTO assets')) { assets.set(String(params[8]), { id: String(params[0]), metadata: JSON.parse(String(params[10])) }); inserted.push(params); return []; }
+    if (sql.includes('INSERT INTO assets')) { assets.set(String(params[8]), { id: String(params[0]), metadata: JSON.parse(String(params[10])), storage_key: String(params[6]) }); inserted.push(params); return []; }
+    if (sql.includes('storage_key FROM assets')) return [...assets.values()].filter((a) => (params[0] as string[]).includes(a.id));
     if (sql.includes('metadata FROM assets')) return [{ id: 'pic', metadata: { duration: 8 } }, ...[...assets.values()]];
     if (sql.includes('FROM assets WHERE project_id')) { const a = assets.get(String(params[1])); return a ? [{ id: a.id }] : []; } // ingestion dedupes by sha
     return [];
   } };
   return {
-    ctx: { cfg, db, storage: { putFile: async () => {} } }, providers: { claude }, production: { id: 'p1', project_id: 'proj', client_id: null, scenario: 'idea_only', created_by: 'u1' },
+    ctx: { cfg, db, storage: { putFile: async (key: string, from: string) => { stored.set(key, from); }, ensureLocal: async (key: string) => stored.get(key)! } }, providers: { claude }, production: { id: 'p1', project_id: 'proj', client_id: null, scenario: 'idea_only', created_by: 'u1' },
     stage: { id: 's1', stage_key: 'sound' }, signal: new AbortController().signal, log: async () => {}, progress: async () => {},
     upstream: { edit: { filmAssetId: 'pic' } },
   } as unknown as ExecCtx;
@@ -136,7 +138,7 @@ describe.skipIf(!real.whisperPython)('crewSound', () => {
     expect(audio.map((t: any) => t.clips[0].duration)).toEqual([240, 240, 240]); // 8 s at 30 fps
 
     // 'crew-stem', never 'broll'.
-    expect(inserted.map((p) => [p[2], p[3]])).toEqual([['audio', 'crew-stem'], ['audio', 'crew-stem'], ['audio', 'crew-stem']]);
+    expect(inserted.map((p) => [p[2], p[3]])).toEqual([...Array(5).fill(['audio', 'sfx']), ...Array(3).fill(['audio', 'crew-stem'])]);
     expect(o.files.map((f: any) => f.path)).toEqual(expect.arrayContaining(['audio/sound.json', 'audio/sfx/room.wav', 'audio/sfx/bell.wav', 'audio/stems/voice.wav', 'audio/stems/music.wav', 'audio/stems/sfx.wav', 'audio/mix.wav']));
     for (const f of ['room', 'tap', 'swell', 'next', 'bell']) expect(fs.existsSync(path.join(film(), `audio/sfx/${f}.wav`)), f).toBe(true);
     expect(fs.existsSync(path.join(film(), '.store', o.files.find((f: any) => f.path === 'audio/mix.wav').sha256))).toBe(true);
@@ -147,6 +149,42 @@ describe.skipIf(!real.whisperPython)('crewSound', () => {
     expect(briefs[0]).toMatchObject({ role: 'sound', durationSec: 8 });
     expect(briefs[0]!.events[0]).toEqual({ scene: 0, events: [{ t: 1.8, what: 'the waterline lifts on breathes', material: 'water' }] });
   }, 180_000);
+
+  it('lists each effect as an item, and mixes again without Claude when one is removed or swapped', async () => {
+    const ec = execCtx();
+    const first = (await crewSound(ec, { where: 'fake' })).outputs as any;
+    expect(first.cues.map((c: any) => [c.id, c.atSec, c.kind])).toEqual([['room', 0, 'rumble'], ['tap', 1.8, 'click'], ['swell', 3.3, 'thump'], ['next', 3.7, 'whoosh'], ['bell', 7.5, 'ding']]);
+    expect(new Set(first.cues.map((c: any) => c.assetId)).size).toBe(5);
+    const stem = () => fs.readFileSync(path.join(film(), 'audio/stems/sfx.wav'));
+    const before = stem();
+
+    const without = first.cues.map((c: any) => (c.id === 'bell' ? { ...c, decision: 'removed' } : c));
+    const again = await remixCrewSound(ec.ctx, ec.production, without, 'pic', ec.signal);
+    expect(stem().equals(before)).toBe(false);
+    expect(again.stems.sfx).not.toBe(first.stems.sfx);
+    expect(again.stems.voice).toBe(first.stems.voice); // the same voice: no new asset
+    expect(saved.tracks.find((t: any) => t.kind === 'sfx').clips[0].assetId).toBe(again.stems.sfx);
+    expect(briefs).toHaveLength(1); // the designer ran once
+    // All five again gives the first stem back, bit for bit.
+    expect((await remixCrewSound(ec.ctx, ec.production, first.cues, 'pic', ec.signal)).stems.sfx).toBe(first.stems.sfx);
+
+    // A change that cannot be mixed leaves the film's stems as they were.
+    put('audio/voice/line-0.wav', path.join(src, 'quiet.wav'));
+    await expect(remixCrewSound(ec.ctx, ec.production, without, 'pic', ec.signal)).rejects.toThrow(/can't sit 7 to 13 dB/);
+    expect(stem().equals(before)).toBe(true);
+  }, 240_000);
+
+  it('a re-run keeps what the person approved or removed, and tells the designer', async () => {
+    const ec = execCtx();
+    const first = (await crewSound(ec, { where: 'fake' })).outputs as any;
+    const cues = first.cues.map((c: any) => (c.id === 'tap' ? { ...c, decision: 'approved', label: 'my tap', gainDb: -3 } : c.id === 'bell' ? { ...c, decision: 'removed' } : c));
+    ec.stage.outputs = { ...first, cues };
+    const second = (await crewSound(ec, { where: 'fake' })).outputs as any;
+    expect(second.cues.map((c: any) => [c.id, c.decision ?? 'pending'])).toEqual([['room', 'pending'], ['tap', 'approved'], ['swell', 'pending'], ['next', 'pending'], ['bell', 'removed']]);
+    expect(second.cues[1]).toMatchObject({ label: 'my tap', gainDb: -3 });
+    expect(briefs[0]!.decided).toBeUndefined();
+    expect(briefs[1]!.decided.effects.map((e: any) => [e.effect, e.decision])).toEqual([['my tap', 'approved'], ['ding', 'removed']]);
+  }, 240_000);
 
   it('gives deps.critique to the first take, as the final check does', async () => {
     await crewSound(execCtx(), { where: 'fake', critique: 'the hush before the bell is too long' });

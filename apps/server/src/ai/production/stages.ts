@@ -22,6 +22,7 @@ import { ideaVisuals } from './ideaVisuals';
 import { recipeFor } from './recipes';
 import { linesOnCut, placeOwnBroll, planCutaways, sourceCutaways } from './broll';
 import { planSfxCues, type CueShot } from './sfxCues';
+import { decidedItems, liveItems, mergeItems, openSlots, readItems } from '@cutroom/shared';
 import { synthSfx } from '../../media/sfxSynth';
 import { adoptedGrade } from '../../render/grade';
 import { renderPreview } from './preview';
@@ -39,7 +40,7 @@ import { ideaShotTimings, timingTotal } from './ideaTiming';
 import { filmDir } from '../crew/film';
 import { alignVoiced, finishVoice, isCrew, resetVoiceDir, syncBlueprint } from '../crew/voice';
 import type { WordsFile } from '../crew/timeline';
-import { renderScore, sanitizeScore } from '../../media/scoreSynth';
+import { renderScore, sanitizeScore, varyScore } from '../../media/scoreSynth';
 import { composeProductionTimeline, ingestGenerated, projectFrame, type ComposeScene, type VisualItem } from './compose';
 import { getStages, invalidateStages, logEvent, upstreamOutputs, type ExecCtx, type ProductionRow, type StageDef, type StageExecutor, type StageOutcome, type StageRow } from './engine';
 
@@ -66,7 +67,7 @@ const META: Record<string, Meta> = {
   edit: { title: 'Edit', kind: 'creative', approval: true },
   graphics: { title: 'Motion graphics', kind: 'creative', approval: true },
   captions: { title: 'Captions', kind: 'creative', approval: true },
-  sound: { title: 'Sound design', kind: 'technical', approval: false },
+  sound: { title: 'Sound design', kind: 'technical', approval: true },
   compose: { title: 'Composition', kind: 'technical', approval: false },
   qc: { title: 'Quality check', kind: 'technical', approval: true },
   export: { title: 'Export', kind: 'technical', approval: false },
@@ -747,7 +748,7 @@ async function voiceIdeaLines(ec: ExecCtx, tts: NonNullable<ReturnType<typeof se
  * by the offline synthesiser, with an energy curve that follows the shots' planned intensity on the
  * edit's real timings, so the music builds into the reveal and settles on the ending.
  */
-async function scoreIdea(ec: ExecCtx, shots: any[]): Promise<StageOutcome> {
+async function scoreIdea(ec: ExecCtx, shots: any[], take = 0): Promise<StageOutcome> {
   const timings = ideaShotTimings(
     shots.map((x, i) => ({ index: Number.isFinite(x.index) ? x.index : i, durationSec: Number(x.durationSec) || 4, transition: x.transition })),
     Array.isArray(ec.upstream.voiceover?.lines) ? ec.upstream.voiceover.lines : [],
@@ -755,12 +756,12 @@ async function scoreIdea(ec: ExecCtx, shots: any[]): Promise<StageOutcome> {
   const total = timingTotal(timings) + 1;
   const energy = timings.map((t, i) => ({ at: t.start + t.length / 2, level: typeof shots[i]?.energy === 'number' ? shots[i].energy : 0.5 }));
   const spec = sanitizeScore({ ...(ec.upstream.concept?.score ?? {}), energy: [{ at: 0, level: energy[0]?.level ?? 0.3 }, ...energy] }, total);
-  return synthesisedScore(ec, spec, total, "following the shots' energy");
+  return synthesisedScore(ec, varyScore(spec, take), total, "following the shots' energy");
 }
 
 /** The person's own footage with no music uploaded: a quiet score as long as the cut (compose sits it low and ducks it under the voice). */
 const SCORE_MAX_SEC = 300;
-async function scoreFootage(ec: ExecCtx, list: AssetRow[]): Promise<StageOutcome> {
+async function scoreFootage(ec: ExecCtx, list: AssetRow[], take = 0): Promise<StageOutcome> {
   const ranges = cutRanges(ec.upstream.roughcut) ?? arollClips(list).map((v) => ({ assetId: v.id, start: 0, end: Number(v.metadata?.duration ?? 0) }));
   const cutSec = ranges.reduce((t, r) => t + Math.max(0, r.end - r.start), 0);
   if (cutSec <= 0) return { outputs: { source: 'unavailable' }, reasoning: 'No footage to score.', skip: true, skipReason: 'No footage to score.' };
@@ -770,7 +771,22 @@ async function scoreFootage(ec: ExecCtx, list: AssetRow[]): Promise<StageOutcome
   };
   const total = cutSec + 1;
   const spec = sanitizeScore({ mode: 'major', tempo: 84, ...(ec.upstream.concept?.score ?? {}), energy: [{ at: 0, level: 0.3 }, { at: total * 0.6, level: 0.5 }, { at: total, level: 0.3 }] }, total);
-  return synthesisedScore(ec, spec, total, 'as long as the cut, kept low under the voice');
+  return synthesisedScore(ec, varyScore(spec, take), total, 'as long as the cut, kept low under the voice');
+}
+
+/** Another take of a production's synthesised score (a redo of its music item). */
+export async function scoreTake(ec: ExecCtx, take: number): Promise<StageOutcome> {
+  const shots = (ec.upstream.storyboard?.scenes ?? []) as any[];
+  if (ec.production.scenario !== 'idea_only') return scoreFootage(ec, await assets(ec.ctx, ec.production.project_id), take);
+  if (!shots.some((x) => x?.shot)) return { outputs: {}, reasoning: '', skip: true, skipReason: 'This music bed has only one version; swap it for a track instead.' };
+  return scoreIdea(ec, shots, take);
+}
+
+/** What this production's own stages made: a re-run must not take it for the person's uploads. Stock they picked themselves is theirs. */
+async function madeByStages(ec: ExecCtx): Promise<Set<string>> {
+  const rows = await ec.ctx.db.query<{ asset_id: string }>(
+    `SELECT asset_id FROM production_assets WHERE production_id=$1 AND stage_key<>'stock' AND asset_id IS NOT NULL`, [ec.production.id]);
+  return new Set(rows.map((r) => r.asset_id));
 }
 
 async function synthesisedScore(ec: ExecCtx, spec: ReturnType<typeof sanitizeScore>, total: number, how: string): Promise<StageOutcome> {
@@ -791,7 +807,11 @@ async function synthesisedScore(ec: ExecCtx, spec: ReturnType<typeof sanitizeSco
 
 const music: StageExecutor = async (ec) => {
   const list = await assets(ec.ctx, ec.production.project_id);
-  const track = list.find((a) => a.kind === 'audio' && isMusicAsset(a));
+  const [kept] = decidedItems('music', ec.stage.outputs);
+  if (kept?.decision === 'removed') return { outputs: ec.stage.outputs!, reasoning: 'No music, as you chose.' };
+  if (kept && list.some((a) => a.id === kept.assetId)) return { outputs: ec.stage.outputs!, reasoning: 'Kept the track you approved.' };
+  const made = await madeByStages(ec);
+  const track = list.find((a) => a.kind === 'audio' && isMusicAsset(a) && !made.has(a.id));
   if (track) return { outputs: { assetId: track.id, source: 'uploaded' }, reasoning: `Using uploaded music "${track.name}".` };
   // Keyless ambient bed so an otherwise-silent GENERATED video (idea-only) is scored instead of mute.
   // Genuinely-synthesised audio (labelled 'rule', not a licensed track); the loudness QC pass levels it.
@@ -832,26 +852,33 @@ const broll: StageExecutor = async (ec) => {
   const lines = linesOnCut(await transcriptsFor(ec.ctx, pid), ranges);
   // The person's own B-roll comes first, placed on the lines it matches; stock is only searched when they uploaded none.
   const mainIds = new Set(main.map((v) => v.id));
+  const made = await madeByStages(ec);
+  // The cutaways the person approved or removed stay as they are; only the rest is made again.
+  const decided = decidedItems('broll', ec.stage.outputs);
+  const keepDecided = (why: string): StageOutcome => ({ outputs: { items: decided }, reasoning: `Kept the ${decided.length} cutaway(s) you decided on. ${why}` });
   const own = (await ec.ctx.db.query<AssetRow & { vision: { summary?: string; tags?: string[] } | null }>(
     `SELECT a.*, v.data AS vision FROM assets a LEFT JOIN analysis_results v ON v.asset_id=a.id AND v.kind='vision' AND v.source='real'
       WHERE a.project_id=$1 AND a.deleted_at IS NULL AND a.status='ready' AND a.kind IN ('video','image') AND a.role='broll' ORDER BY a.created_at`, [pid]))
-    .filter((a) => !mainIds.has(a.id));
+    .filter((a) => !mainIds.has(a.id) && !made.has(a.id));
   if (own.length) {
     const cutSec = ranges.reduce((t, r) => t + (r.end - r.start), 0);
-    const items = placeOwnBroll(lines, own.map((a) => ({
+    const items = openSlots(decided, placeOwnBroll(lines, own.filter((a) => !decided.some((d) => d.assetId === a.id)).map((a) => ({
       id: a.id, name: a.name, kind: a.kind as 'video' | 'image', duration: Number(a.metadata?.duration ?? 0),
       text: [a.description ?? '', (a.tags ?? []).join(' '), a.vision?.summary ?? '', (a.vision?.tags ?? []).join(' ')].join(' '),
-    })), cutSec);
+    })), cutSec));
     const name = new Map(own.map((a) => [a.id, a.name]));
+    if (!items.length && decided.length) return keepDecided('None of your other uploads fits the rest of the cut.');
     if (!items.length) return { outputs: { items: [] }, reasoning: `${own.length} B-roll upload(s), but the cut is too short to place any.`, skip: true, skipReason: 'The cut is too short for a cutaway.' };
     return {
-      outputs: { items: items.map((i) => ({ ...i, provider: 'uploaded', title: name.get(i.assetId) })) },
-      reasoning: `Placed ${items.length} cutaway(s) from your ${own.length} B-roll upload(s)${lines.length ? ' on the spoken lines' : ', spaced through the cut (no spoken lines to match)'}.`,
+      outputs: { items: mergeItems(decided, items.map((i) => ({ ...i, provider: 'uploaded', title: name.get(i.assetId) }))) },
+      reasoning: `${decided.length ? `Kept the ${decided.length} cutaway(s) you decided on. ` : ''}Placed ${items.length} cutaway(s) from your ${own.length} B-roll upload(s)${lines.length ? ' on the spoken lines' : ', spaced through the cut (no spoken lines to match)'}.`,
     };
   }
   const providers = stockProviders(ec.ctx.cfg).filter((p) => p.kinds.includes('video') || p.kinds.includes('image'));
+  if (!providers.length && decided.length) return keepDecided('No stock source is on to look for others.');
   if (!providers.length) return { outputs: { items: [] }, reasoning: 'No B-roll uploaded and no stock source is on.', skip: true, skipReason: 'No B-roll: upload some, or turn on stock (PEXELS_API_KEY or MEDIA_REMOTE_ENABLED=true).' };
-  const cuts = planCutaways(lines);
+  const cuts = openSlots(decided, planCutaways(lines));
+  if (!cuts.length && decided.length) return keepDecided('There was no other line to cut away on.');
   if (!cuts.length) return { outputs: { items: [] }, reasoning: 'No spoken lines to cut away on.', skip: true, skipReason: 'No transcript lines to place B-roll on.' };
   const { width, height, settings } = await projectFrame(ec.ctx, ec.production.project_id);
   const dir = path.join(ec.ctx.cfg.tmpDir, `broll-${crypto.randomBytes(4).toString('hex')}`);
@@ -859,10 +886,11 @@ const broll: StageExecutor = async (ec) => {
   try {
     const r = await sourceCutaways({ cfg: ec.ctx.cfg, ctl: ec.providers.claude, providers, frame: { width, height, fps: settings.fps }, dir, signal: ec.signal }, cuts,
       async (file, name) => (await ingestGenerated(ec.ctx, ec.production.project_id, file, name, 'broll')).assetId);
+    if (!r.items.length && decided.length) return { ...keepDecided(`Nothing else fit: ${r.misses[0] ?? 'no results'}.`), outputs: { items: decided, misses: r.misses } };
     if (!r.items.length) return { outputs: { items: [], misses: r.misses }, reasoning: `No usable B-roll found: ${r.misses[0] ?? 'no results'}.`, skip: true, skipReason: `No usable B-roll found (${(r.misses[0] ?? 'no results').slice(0, 200)}).` };
     return {
-      outputs: { items: r.items, misses: r.misses },
-      reasoning: `Placed ${r.items.length} stock cutaway(s) from ${[...new Set(r.items.map((i) => i.provider))].join(', ')}${r.misses.length ? `; ${r.misses.length} line(s) had nothing that fit` : ''}.`,
+      outputs: { items: mergeItems(decided, r.items), misses: r.misses },
+      reasoning: `${decided.length ? `Kept the ${decided.length} cutaway(s) you decided on. ` : ''}Placed ${r.items.length} stock cutaway(s) from ${[...new Set(r.items.map((i) => i.provider))].join(', ')}${r.misses.length ? `; ${r.misses.length} line(s) had nothing that fit` : ''}.`,
       producedAssets: r.items.map((i) => ({ assetId: i.assetId, provider: i.provider, source: 'real' as const, meta: { kind: 'broll', title: i.title, author: i.author, sourceUrl: i.sourceUrl, license: i.licence, atSec: i.atSec } })),
     };
   } finally {
@@ -900,12 +928,14 @@ const sound: StageExecutor = async (ec) => {
       Array.isArray(ec.upstream.voiceover?.lines) ? ec.upstream.voiceover.lines : []);
     shots = sb.map((s, i) => ({ start: timings[i]?.start ?? 0, length: timings[i]?.length ?? 4, textRole: s.textRole, purpose: s.purpose, transition: s.transition, sfx: s.sfx }));
   } else {
-    const items = (Array.isArray(ec.upstream.broll?.items) ? ec.upstream.broll.items : []).filter((i: any) => Number.isFinite(i?.atSec));
+    const items = liveItems('broll', ec.upstream.broll).filter((i) => Number.isFinite(i.atSec));
     shots = [{ start: 0, length: items[0]?.atSec ?? 0 }, ...items.map((i: any) => ({ start: Number(i.atSec), length: Number(i.durationSec) || 2 }))];
     const ranges = cutRanges(ec.upstream.roughcut);
     if (ranges?.length) durationSec = ranges.reduce((t, k) => t + (k.end - k.start), 0);
   }
-  const cues = planSfxCues(shots, { maxPerMin: (recipeFor(scenario)?.engagement.minSfxPerMin ?? 2) * 2, durationSec });
+  const decided = decidedItems('sound', ec.stage.outputs); // effects the person approved or removed stay as they are
+  const cues = openSlots(decided, planSfxCues(shots, { maxPerMin: (recipeFor(scenario)?.engagement.minSfxPerMin ?? 2) * 2, durationSec }));
+  if (!cues.length && decided.length) return { outputs: { ...base, cues: decided }, reasoning: `${layout} Kept the ${decided.length} sound effect(s) you decided on.` };
   if (!cues.length) return { outputs: { ...base, cues: [] }, reasoning: `${layout} No cut points to cue effects on.` };
 
   const dir = path.join(cfg.tmpDir, `sfx-${crypto.randomBytes(4).toString('hex')}`);
@@ -946,7 +976,7 @@ const sound: StageExecutor = async (ec) => {
     await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
   }
   return {
-    outputs: { ...base, cues: placed, notes },
+    outputs: { ...base, cues: mergeItems(decided, placed), notes },
     reasoning: `${layout} ${placed.length} sound effect(s) cued on the cut at -6 dB${notes.length ? `; ${notes.length} cue(s) skipped` : ''}.`,
     producedAssets: produced,
   };
@@ -968,7 +998,12 @@ const compose: StageExecutor = async (ec) => {
     ...(s.transition ? { transition: String(s.transition) } : {}),
   }));
   const footage = scenario === 'video_plus_audio' ? [syncedClip(list)].filter((c): c is AssetRow => !!c) : arollClips(list);
-  const music = list.find((a) => a.kind === 'audio' && isMusicAsset(a) && a.status === 'ready') ?? null;
+  // The music stage's choice. Only a recipe with no music stage, or a stage that found none, falls back to the first track uploaded.
+  const [chosen] = readItems('music', ec.upstream.music);
+  const music = chosen?.decision === 'removed' ? null
+    : list.find((a) => a.id === chosen?.assetId && a.status === 'ready') ?? list.find((a) => a.kind === 'audio' && isMusicAsset(a) && a.status === 'ready') ?? null;
+  // A clip swapped in may be shorter than its slot; it then ends early instead of freezing.
+  const clipSec = new Map(list.filter((a) => a.kind === 'video').map((a) => [a.id, Number(a.metadata.duration) || Infinity]));
   const transcripts = await transcriptsFor(ec.ctx, ec.production.project_id);
   const captionsFrom = ec.upstream.captions?.from ?? 'none';
   // The approved art direction's grade becomes the project's, unless the person picked one.
@@ -1014,8 +1049,10 @@ const compose: StageExecutor = async (ec) => {
 
   const res = await composeProductionTimeline(ec.ctx, ec.production.project_id, ec.production.created_by, {
     scenario, scenes, visuals: visualItems, footage, footageSegments, faces,
-    cutaways: (Array.isArray(ec.upstream.broll?.items) ? ec.upstream.broll.items : []).filter((i: any) => Number.isFinite(i?.atSec) && i.assetId),
-    sfxCues: (Array.isArray(ec.upstream.sound?.cues) ? ec.upstream.sound.cues : []).filter((c: any) => Number.isFinite(c?.atSec) && c.assetId),
+    cutaways: liveItems('broll', ec.upstream.broll).filter((i) => Number.isFinite(i.atSec) && i.assetId)
+      .map((i) => ({ assetId: i.assetId, atSec: i.atSec!, durationSec: Math.min(i.durationSec ?? 2.5, clipSec.get(i.assetId) ?? Infinity) })),
+    sfxCues: liveItems('sound', ec.upstream.sound).filter((c) => Number.isFinite(c.atSec) && c.assetId)
+      .map((c) => ({ assetId: c.assetId, atSec: c.atSec!, durationSec: c.durationSec ?? 1, gainDb: Number(c.gainDb ?? -6), label: c.label })),
     primaryAudio, audioIsSpeech, sync, voiceover, music, brand: await brandFor(ec.ctx, ec.production),
     transcripts, wantCaptions: captionsFrom !== 'none', addCaptionsFromNarration: captionsFrom === 'narration',
     ...(scenario === 'idea_only' ? {
@@ -1161,7 +1198,7 @@ export async function intakeForProject(
 }
 
 /** Productions with a scene being re-made in this process: the re-make rewrites the film folder, so only one runs at a time. */
-const remaking = new Set<string>();
+export const remaking = new Set<string>();
 /** Whether a person's scene re-make is rewriting this production's film; the stage routes refuse to run, decide or review meanwhile. */
 export const sceneBeingRemade = (productionId: string): boolean => remaking.has(productionId);
 

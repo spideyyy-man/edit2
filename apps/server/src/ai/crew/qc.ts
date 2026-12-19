@@ -12,6 +12,7 @@ import { crewEdit, type EditDeps } from './edit';
 import { filmDir } from './film';
 import { runRole, type RoleCheck, type RunnerDeps } from './runner';
 import { crewSound, type SoundDeps } from './sound';
+import { liveItems } from '@cutroom/shared';
 import { crewVisuals, type VisualsDeps } from './visuals';
 
 /**
@@ -90,8 +91,8 @@ export async function crewQc(ec: ExecCtx, deps: QcDeps): Promise<StageOutcome> {
     await fs.promises.mkdir(path.join(film, 'review'), { recursive: true });
     await fs.promises.copyFile(preview.file, path.join(film, PREVIEW));
     const eng = await measureEngagement(cfg, preview.file, tl.data, recipe.engagement.hookSec, ec.signal);
-    // A crew timeline carries every effect in one stem clip, so the rate comes from the effects the sound table places.
-    const effects = (() => { try { return (JSON.parse(fs.readFileSync(path.join(film, 'audio/sound.json'), 'utf8')).rows as { source?: unknown }[]).filter((r) => r?.source === 'synth' || r?.source === 'found').length; } catch { return null; } })();
+    // A crew timeline carries every effect in one stem clip, so the rate comes from the effects the sound stage placed.
+    const effects = Array.isArray(upstream.sound?.cues) ? liveItems('sound', upstream.sound).length : (() => { try { return (JSON.parse(fs.readFileSync(path.join(film, 'audio/sound.json'), 'utf8')).rows as { source?: unknown }[]).filter((r) => r?.source === 'synth' || r?.source === 'found').length; } catch { return null; } })();
     if (effects !== null && preview.duration > 0) eng.sfxPerMin = effects / (preview.duration / 60);
     const inputs = ['out/film.mp4', PREVIEW, 'timeline.json', 'cues.json', 'audio/sound.json', 'brief/blueprint.json'].filter((f) => fs.existsSync(path.join(film, f)));
     const brief = { durationSec: preview.duration, targetSec: target, renderChecks: preview.checks, engagement: eng };
@@ -168,7 +169,7 @@ export async function crewQc(ec: ExecCtx, deps: QcDeps): Promise<StageOutcome> {
   if (soundFindings.length || fixed.length) {
     const critique = soundFindings.map((f) => f.note).join('\n');
     const out = await attempt(soundFindings, 'making the sound again', () => sound({ ...ec, upstream }, critique ? { critique } : {}));
-    if (out) await keep('sound', out.outputs);
+    if (out) { upstream = { ...upstream, sound: out.outputs }; await keep('sound', out.outputs); }
   }
 
   // The film is checked again, in full, only when something was tried: otherwise it is the film already reviewed.

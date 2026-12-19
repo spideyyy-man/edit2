@@ -17,12 +17,18 @@ import { stillToMotion } from '../shotDirector';
  */
 
 export interface Cutaway { atSec: number; durationSec: number; line: string; query: string }
-export interface BrollItem { assetId: string; atSec: number; durationSec: number; provider: string; licence: string; sourceUrl: string; author?: string; title?: string }
+export interface BrollItem {
+  assetId: string; atSec: number; durationSec: number; provider: string; licence: string; sourceUrl: string; author?: string; title?: string;
+  /** What it was chosen for, so the one cutaway can be searched again. */
+  line?: string; query?: string;
+}
 export interface BrollDeps {
   cfg: Config; ctl: ClaudeController | null; providers: StockProvider[];
   frame: { width: number; height: number; fps: number }; dir: string; signal: AbortSignal;
   /** The model that picks among candidates; the controller's default when absent. */
   model?: string;
+  /** Source pages already turned down, so a new search does not bring them back. */
+  exclude?: string[];
 }
 export interface FoundClip { file: string; candidate: StockCandidate }
 
@@ -140,7 +146,7 @@ export async function findMedia(d: BrollDeps, query: string, line: string, dir: 
     const cands: StockCandidate[] = [];
     for (const p of d.providers.filter((x) => x.kinds.includes(kind))) {
       try {
-        cands.push(...(await p.search(query, kind, d.signal, 4)).filter((c) => isAllowedLicence(c.license)));
+        cands.push(...(await p.search(query, kind, d.signal, 4)).filter((c) => isAllowedLicence(c.license) && !d.exclude?.includes(c.sourceUrl)));
       } catch (e) {
         if (d.signal.aborted) throw e;
         misses.push(`${p.name}: ${(e as Error).message}`);
@@ -189,7 +195,7 @@ export async function sourceCutaways(d: BrollDeps, cuts: Cutaway[], ingest: (fil
     if (!r.clip) { misses.push(`${c.atSec.toFixed(1)} s: ${r.reason}`); continue; }
     const k = r.clip.candidate;
     const assetId = await ingest(out, `B-roll ${i + 1} — ${k.title ?? k.provider}`.slice(0, 120));
-    items.push({ assetId, atSec: c.atSec, durationSec: c.durationSec, provider: k.provider, licence: k.license, sourceUrl: k.sourceUrl, ...(k.author ? { author: k.author } : {}), ...(k.title ? { title: k.title } : {}) });
+    items.push({ assetId, atSec: c.atSec, durationSec: c.durationSec, line: c.line, query: c.query, provider: k.provider, licence: k.license, sourceUrl: k.sourceUrl, ...(k.author ? { author: k.author } : {}), ...(k.title ? { title: k.title } : {}) });
   }
   return { items, misses };
 }

@@ -160,6 +160,85 @@ test('crew approval screens: style frames, rhythm, scene note, edit at 1440x900 
   }
 });
 
+test('item approvals: one cutaway, track and effect at a time, at 1440x900 and 390x844', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'No account? Create one' }).click();
+  await page.getByLabel('Email').fill('e2e-items@example.com');
+  await page.getByLabel('Password').fill('a-long-test-password');
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await page.getByRole('button', { name: 'New project' }).click();
+  await page.getByPlaceholder('Untitled edit').fill('Item screens');
+  await page.getByRole('button', { name: 'Create and import media' }).click();
+  await expect(page).toHaveURL(/\/p\/[0-9a-f-]{36}\/import$/);
+  const projectId = page.url().split('/')[4]!;
+  await page.locator('input[type=file]').setInputFiles([fx.broll, fx.clean, frames()[0]!]);
+  await expect(page.getByText('Ready', { exact: true })).toHaveCount(3, { timeout: 120_000 });
+  const { assets } = (await (await page.request.get(`/api/projects/${projectId}/assets`)).json()) as { assets: { id: string; kind: string }[] };
+  const [clip, sound, still] = ['video', 'audio', 'image'].map((k) => assets.find((a) => a.kind === k)!.id) as [string, string, string];
+  for (const [id, role] of [[clip, 'broll'], [still, 'broll'], [sound, 'sfx']]) await page.request.patch(`/api/assets/${id}`, { data: { role }, headers: { 'x-requested-with': 'cutroom' } });
+
+  const pid = '00000000-0000-4000-8000-00000000c4e8';
+  const stages = [
+    stage(1, 'roughcut', 'Rough cut', 'APPROVED'),
+    stage(2, 'music', 'Music', 'APPROVED', { assetId: sound, source: 'local:score-synth', spec: { key: 'C', mode: 'major', tempo: 84, progression: ['I', 'V'], instruments: ['pad'] } }),
+    stage(3, 'broll', 'B-roll', 'AWAITING_APPROVAL', { items: [
+      { id: 'one', assetId: clip, atSec: 2, durationSec: 2.5, provider: 'pexels', licence: 'Pexels License', author: 'Ada', title: 'Coffee beans', line: 'It starts with the beans.', query: 'coffee beans', alternates: [{ assetId: still, provider: 'uploaded', title: 'Style frame' }] },
+      { id: 'two', assetId: still, atSec: 9, durationSec: 2.5, provider: 'uploaded', title: 'A still', decision: 'removed' },
+    ] }),
+    stage(4, 'sound', 'Sound design', 'AWAITING_APPROVAL', { cues: [{ id: 'hit', assetId: sound, atSec: 5, durationSec: 1, kind: 'impact', label: 'SFX impact', gainDb: -6, decision: 'approved', provider: 'local:sfx-synth' }] }),
+    stage(5, 'compose', 'Composition', 'NOT_STARTED', null, 'technical'),
+  ];
+  const now = new Date().toISOString();
+  const cap = (kind: string) => ({ kind, available: true, provider: 'stand-in', source: 'real', remote: true, reason: '' });
+  const view = {
+    production: { id: pid, title: 'Item screens', scenario: 'video_only', status: 'active', pause_reason: null, resume_at: null, config: {}, inputs: {}, current_stage: 'broll', project_id: projectId, created_at: now, updated_at: now, approval_preset: 'approval' },
+    client: null, workspaceId: null, stages, reviewCount: 0, events: [], producedAssets: [], approvals: [], capabilities: [cap('stock'), cap('music')],
+  };
+  await page.route(`**/api/productions/${pid}`, (route) => route.fulfill({ json: view }));
+  await page.route(`**/api/productions/${pid}/review`, (route) => route.fulfill({ json: { finalExportId: null, delivered: null, links: [] } }));
+  const sent: [string, unknown][] = [];
+  await page.route(`**/api/productions/${pid}/stages/*/items/*`, (route) => {
+    sent.push([new URL(route.request().url()).pathname.split('/stages/')[1]!, route.request().postDataJSON()]);
+    return route.fulfill({ json: view });
+  });
+  const open = (title: string) => page.getByRole('navigation', { name: 'Production stages' }).getByRole('button', { name: new RegExp(`^${title}`) }).click();
+
+  for (const [w, h, size] of [[1440, 900, 'desktop'], [390, 844, 'phone']] as const) {
+    sent.length = 0;
+    await page.setViewportSize({ width: w, height: h });
+    await page.goto(`/ai/${pid}`);
+    await open('B-roll');
+    await expect(page.getByText('1 cutaway in the film, 0 approved, 1 left out.')).toBeVisible();
+    await expect(page.getByText('“It starts with the beans.”')).toBeVisible();
+    await expect.poll(() => page.getByLabel('Coffee beans at 0:02.0', { exact: true }).evaluate((el: HTMLVideoElement) => el.readyState)).toBeGreaterThan(0);
+    await shoot(page, `items-broll-${size}`);
+    await page.getByRole('button', { name: /^Approve Coffee beans/ }).click();
+    await page.getByRole('button', { name: /^Put back A still/ }).click();
+    await page.getByRole('button', { name: /^Find another for Coffee beans/ }).click();
+    const find = page.getByRole('dialog', { name: 'Find another clip' });
+    await expect(find.getByLabel(/What should it show/)).toHaveValue('coffee beans');
+    await find.getByLabel(/What should it show/).fill('steam from a cup');
+    await find.getByRole('button', { name: 'Search' }).click();
+    await page.getByRole('button', { name: /^Swap Coffee beans/ }).click();
+    const swap = page.getByRole('dialog', { name: 'Swap Coffee beans' });
+    await expect(swap.getByText('Earlier choices')).toBeVisible();
+    await shoot(page, `items-swap-${size}`);
+    await swap.getByRole('button', { name: 'Use Style frame' }).click();
+
+    await open('Sound design');
+    await shoot(page, `items-sound-${size}`);
+    await page.getByRole('button', { name: /^Swap SFX impact/ }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'whoosh' }).click();
+    await open('Music');
+    await page.getByRole('button', { name: 'Another take' }).click();
+    await expect.poll(() => sent).toEqual([
+      ['broll/items/one', { action: 'approve' }], ['broll/items/two', { action: 'restore' }], ['broll/items/one', { action: 'redo', query: 'steam from a cup' }],
+      ['broll/items/one', { action: 'swap', assetId: still }], ['sound/items/hit', { action: 'swap', effect: 'whoosh' }], ['music/items/track', { action: 'redo' }],
+    ]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth), 'nothing runs off the side').toBeLessThanOrEqual(w);
+  }
+});
+
 test('the client review page: watch the film, then approve or ask for changes, at 1440x900 and 390x844', async ({ page }) => {
   const token = 'e2e-review-token-0123456789abcdef';
   let decision: object | null = null;

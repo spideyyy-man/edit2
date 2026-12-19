@@ -11,6 +11,8 @@ import {
   getStages, invalidateStages, isDepartment, maybeAdvance, resetFrom, restoreStageVersion, resumeProduction, reviewStage, setStageMode, stageVersions, type ProductionRow, type StageRow,
 } from '../ai/production/engine';
 import { intakeForProject, planProductionStages, regenerateSceneVisual, sceneBeingRemade } from '../ai/production/stages';
+import { changeItem, type ItemChange } from '../ai/production/itemActions';
+import { SFX_KINDS } from '../media/sfxSynth';
 import { aspectForFootage } from '../ai/intake';
 import { ingestGenerated } from '../ai/production/compose';
 import { signStockRef, stockSignKey, verifyStockRef } from '../ai/production/stocktoken';
@@ -24,6 +26,14 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 
 type Params = { pid: string; key?: string };
+
+const ItemChangeSchema = z.union([
+  z.object({ action: z.enum(['approve', 'remove', 'restore']) }).strict(),
+  z.object({ action: z.literal('swap'), assetId: z.string().uuid() }).strict(),
+  z.object({ action: z.literal('swap'), ref: z.string().max(8192) }).strict(),
+  z.object({ action: z.literal('swap'), effect: z.enum(SFX_KINDS) }).strict(),
+  z.object({ action: z.literal('redo'), query: z.string().trim().min(1).max(200).optional() }).strict(),
+]);
 
 export async function requireProduction(ctx: Ctx, req: FastifyRequest, pid: string, mode: 'read' | 'write'): Promise<ProductionRow> {
   const production = await getProduction(ctx, uuidParam(pid, 'production'));
@@ -157,7 +167,7 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
   app.post('/api/productions/:pid/stages/:key/run', async (req) => {
     const params = req.params as Params;
     const production = await requireProduction(ctx, req, params.pid, 'write');
-    if (sceneBeingRemade(production.id)) throw new HttpError(409, 'A scene is being re-made for this production; wait for it to finish.', 'conflict');
+    if (sceneBeingRemade(production.id)) throw new HttpError(409, 'Something in this production is being re-made; wait for it to finish.', 'conflict');
     const res = await enqueueStage(ctx, production, String(params.key));
     if (!res.ok) throw new HttpError(409, res.reason ?? 'Cannot run this stage', 'conflict');
     return productionView(ctx, providers, (await getProduction(ctx, production.id))!);
@@ -167,7 +177,7 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
   app.post('/api/productions/:pid/stages/:key/decision', async (req) => {
     const params = req.params as Params;
     const production = await requireProduction(ctx, req, params.pid, 'write');
-    if (sceneBeingRemade(production.id)) throw new HttpError(409, 'A scene is being re-made for this production; wait for it to finish.', 'conflict');
+    if (sceneBeingRemade(production.id)) throw new HttpError(409, 'Something in this production is being re-made; wait for it to finish.', 'conflict');
     const body = parse(ApprovalSchema, req.body);
     const res = await decideStage(ctx, providers, production.id, String(params.key), body.decision, body.feedback, req.user!.id, body.remember);
     if (!res.ok) throw new HttpError(409, res.reason ?? 'Cannot record decision', 'conflict');
@@ -190,7 +200,7 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
   app.post('/api/productions/:pid/stages/:key/review', async (req) => {
     const params = req.params as Params;
     const production = await requireProduction(ctx, req, params.pid, 'write');
-    if (sceneBeingRemade(production.id)) throw new HttpError(409, 'A scene is being re-made for this production; wait for it to finish.', 'conflict');
+    if (sceneBeingRemade(production.id)) throw new HttpError(409, 'Something in this production is being re-made; wait for it to finish.', 'conflict');
     const body = parse(StageReviewSchema, req.body);
     const res = await reviewStage(ctx, providers, production.id, String(params.key), body.decision, body.feedback, req.user!.id, body.remember);
     if (!res.ok) throw new HttpError(409, res.reason ?? 'Cannot review this stage', 'conflict');
@@ -210,7 +220,7 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
   app.post('/api/productions/:pid/stages/:key/versions/:version/restore', async (req) => {
     const params = req.params as Params & { version: string };
     const production = await requireProduction(ctx, req, params.pid, 'write');
-    if (sceneBeingRemade(production.id)) throw new HttpError(409, 'A scene is being re-made for this production; wait for it to finish.', 'conflict');
+    if (sceneBeingRemade(production.id)) throw new HttpError(409, 'Something in this production is being re-made; wait for it to finish.', 'conflict');
     const version = Number(params.version);
     if (!Number.isInteger(version) || version < 1) throw new HttpError(400, 'Invalid version', 'validation');
     const res = await restoreStageVersion(ctx, providers, production.id, String(params.key), version, req.user!.id);
@@ -237,6 +247,23 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
   });
 
   // ----- Stock-media sourcing (genuine search + licence-tracked retrieval) -----
+
+  // One cutaway, music track or sound effect: approve, remove, put back, swap or make again.
+  app.post('/api/productions/:pid/stages/:key/items/:item', { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (req) => {
+    const params = req.params as Params & { item: string };
+    const production = await requireProduction(ctx, req, params.pid, 'write');
+    const body = parse(ItemChangeSchema, req.body);
+    let change = body as ItemChange;
+    if ('ref' in body) {
+      const ref = verifyStockRef(stockKey, body.ref);
+      if (!ref) throw new HttpError(409, 'This selection is invalid or has expired — search again.', 'bad_ref');
+      change = { action: 'swap', ref };
+    }
+    const res = await changeItem(ctx, providers, production, String(params.key), String(params.item), change);
+    if (!res.ok) throw new HttpError(409, res.reason, 'conflict');
+    await audit(ctx, req.user!.id, production.project_id, 'production.item', { productionId: production.id, stage: params.key, item: params.item, action: body.action });
+    return productionView(ctx, providers, (await getProduction(ctx, production.id))!);
+  });
 
   app.get('/api/media/stock/capabilities', async (req) => {
     requireUser(req);

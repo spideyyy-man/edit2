@@ -2,14 +2,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Config } from '../../config';
+import type { Ctx } from '../../http';
 import { soundTable } from '../../../studio/checks.mjs';
 import { classify, probe, run, tail } from '../../media/ffmpeg';
 import { downloadStock, isAllowedLicence, stockProviders, type StockProvider } from '../../providers/stock';
 import { composeCrewTimeline, ingestGenerated, projectFrame } from '../production/compose';
-import type { ExecCtx, StageOutcome } from '../production/engine';
+import type { ExecCtx, ProductionRow, StageOutcome } from '../production/engine';
+import { decidedItems, mergeItems, openSlots, type StageItem } from '@cutroom/shared';
 import { stageFeedback } from '../production/stages';
 import { filmDir, ownedFiles, storeFiles } from './film';
-import { mixStems, SFX_DIR, sfxFile, type SoundRow, type SoundTable } from './mixer';
+import { mixStems, SFX_DIR, sfxFile, type Mix, type SoundTable } from './mixer';
 import { runRole, type RoleCheck, type RunnerDeps } from './runner';
 import { parseTimeline, type FilmTimeline } from './timeline';
 
@@ -127,15 +129,88 @@ async function fetchFound(cfg: Config, o: { stock: StockProvider[]; download: ty
   return null;
 }
 
+interface Effect { item: StageItem; file: string }
+
+function readTimeline(film: string): FilmTimeline {
+  const parsed = parseTimeline(JSON.parse(fs.readFileSync(path.join(film, 'timeline.json'), 'utf8')));
+  if (!parsed.timeline) throw new Error(`The film's timeline.json is not valid: ${parsed.problems.join(' ')}`);
+  return parsed.timeline;
+}
+
+/** The table's effects as items (spec 2026-12-19 §1), without the ones that would sit on an effect of the same layer the person already decided on. */
+function tableEffects(film: string, sound: SoundTable, decided: StageItem[]): Effect[] {
+  const taken = new Set(decided.map((d) => d.id));
+  return sound.rows.filter((r) => r.layer !== 'silence' && (r.source === 'synth' || r.source === 'found')).flatMap((r) => {
+    const label = String(r.synth ?? r.query ?? r.id);
+    let id = r.id;
+    while (taken.has(id)) id += 'x';
+    const item: StageItem = {
+      id, assetId: '', atSec: r.t, durationSec: r.dur, gainDb: r.gainDb, pan: r.pan, layer: r.layer, label, provider: `crew:${r.source}`, ...(r.synth ? { kind: r.synth } : {}),
+    };
+    if (!openSlots(decided.filter((d) => d.layer === r.layer), [item]).length) return [];
+    taken.add(id);
+    return [{ item, file: path.join(film, sfxFile(film, r.id)!) }];
+  });
+}
+
+/** The live items with their files, from the assets that hold them. */
+async function itemEffects(ctx: Ctx, projectId: string, items: StageItem[]): Promise<Effect[]> {
+  const live = items.filter((i) => i.decision !== 'removed');
+  const rows = live.length ? await ctx.db.query<{ id: string; storage_key: string }>('SELECT id, storage_key FROM assets WHERE id = ANY($1::uuid[]) AND project_id=$2', [live.map((i) => i.assetId), projectId]) : [];
+  const key = new Map(rows.map((r) => [r.id, r.storage_key]));
+  return Promise.all(live.map(async (item) => {
+    const k = key.get(item.assetId);
+    if (!k) throw new Error(`The file of the effect "${item.label ?? item.id}" is gone.`);
+    return { item, file: await ctx.storage.ensureLocal(k) };
+  }));
+}
+
+/** Mixes in a folder of its own, and only then replaces the film's stems: a mix that fails leaves them as they were. */
+async function mixEffects(cfg: Config, film: string, tl: FilmTimeline, effects: Effect[], signal: AbortSignal): Promise<Mix> {
+  await fs.promises.mkdir(cfg.tmpDir, { recursive: true });
+  const work = await fs.promises.mkdtemp(path.join(cfg.tmpDir, 'sound-'));
+  try {
+    await fs.promises.mkdir(path.join(work, SFX_DIR), { recursive: true });
+    for (const f of ['audio/voice', 'audio/score.wav']) if (fs.existsSync(path.join(film, f))) await fs.promises.cp(path.join(film, f), path.join(work, f), { recursive: true });
+    for (const { item, file } of effects) await fs.promises.copyFile(file, path.join(work, SFX_DIR, `${item.id}${path.extname(file)}`));
+    const rows = effects.map(({ item: i }) => ({ id: i.id, layer: 'foley' as const, t: i.atSec!, dur: i.durationSec!, source: 'found' as const, gainDb: Number(i.gainDb ?? 0), pan: Number(i.pan ?? 0) }));
+    const mix = await mixStems(cfg, work, { rows }, tl, signal);
+    for (const f of [...Object.values(mix.stems), mix.reference]) {
+      await fs.promises.mkdir(path.dirname(path.join(film, f)), { recursive: true });
+      await fs.promises.copyFile(path.join(work, f), path.join(film, f));
+    }
+    return mix;
+  } finally {
+    await fs.promises.rm(work, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/** Keeps the mix as assets, saves the editable timeline with it under the picture, and returns what the stage's outputs say about it. */
+async function publishMix(ctx: Ctx, production: ProductionRow, film: string, mix: Mix, pictureAssetId: string) {
+  const files = [...await ownedFiles(film, 'sound'), ...await ownedFiles(film, 'mixer')];
+  await storeFiles(film, files);
+  const stemAsset = async (name: 'voice' | 'music' | 'sfx', label: string) => (await ingestGenerated(ctx, production.project_id, path.join(film, mix.stems[name]), label, 'crew-stem', true)).assetId;
+  const stems = { voice: await stemAsset('voice', 'Voice stem'), music: await stemAsset('music', 'Music stem'), sfx: await stemAsset('sfx', 'Effects stem') };
+  const { timelineVersion } = await composeCrewTimeline(ctx, production.project_id, production.created_by ?? null, { pictureAssetId, stems, gains: mix.gains });
+  return { stems, reference: mix.reference, measures: mix.measures, gains: mix.gains, timelineVersion, files };
+}
+
+/** The sound mixed again from its items, after the person removed, put back or swapped one. No Claude. */
+export async function remixCrewSound(ctx: Ctx, production: ProductionRow, items: StageItem[], pictureAssetId: string, signal: AbortSignal) {
+  const film = filmDir(ctx.cfg, production.id);
+  const mix = await mixEffects(ctx.cfg, film, readTimeline(film), await itemEffects(ctx, production.project_id, items), signal);
+  return publishMix(ctx, production, film, mix, pictureAssetId);
+}
+
 /** Runs the sound stage. A failed role (after its one retake) fails the stage, as does a mix outside the voice-over-music band; a usage limit propagates. */
 export async function crewSound(ec: ExecCtx, deps: SoundDeps = {}): Promise<StageOutcome> {
   const { stock, download = downloadStock, critique, ...runner } = deps;
   const cfg = ec.ctx.cfg;
   const film = filmDir(cfg, ec.production.id);
   const { width, height } = await projectFrame(ec.ctx, ec.production.project_id);
-  const parsed = parseTimeline(JSON.parse(fs.readFileSync(path.join(film, 'timeline.json'), 'utf8')));
-  if (!parsed.timeline) throw new Error(`The film's timeline.json is not valid: ${parsed.problems.join(' ')}`);
-  const tl = parsed.timeline;
+  const tl = readTimeline(film);
+  // Effects the person approved or removed stay so, also when the final check sends the sound back.
+  const decided = decidedItems('sound', ec.stage.stage_key === 'sound' ? ec.stage.outputs : ec.upstream.sound);
   const pictureAssetId = ec.upstream.edit?.filmAssetId;
   if (typeof pictureAssetId !== 'string' || !pictureAssetId) throw new Error('The edit stage made no film, so there is no picture to put the sound under.');
 
@@ -147,7 +222,11 @@ export async function crewSound(ec: ExecCtx, deps: SoundDeps = {}): Promise<Stag
     try { const e = JSON.parse(fs.readFileSync(path.join(film, `assets/scene-${scene}/events.json`), 'utf8')); return { scene, events: Array.isArray(e) ? e : [] }; } catch { return { scene, events: [] }; }
   });
   const inputs = ['timeline.json', 'timing/words.json', 'audio/score.wav', ...sceneFiles.map((n) => `assets/scene-${n}/events.json`), 'cues.json'].filter((f) => fs.existsSync(path.join(film, f)));
-  const brief = { durationSec: tl.durationSec, fps: tl.fps, events, feedback: await stageFeedback(ec) };
+  const brief = { durationSec: tl.durationSec, fps: tl.fps, events, feedback: await stageFeedback(ec),
+    ...(decided.length ? { decided: {
+      note: 'The person already decided on these effects. The approved ones are kept for you: design around them and do not repeat them. Do not bring back the removed ones.',
+      effects: decided.map((d) => ({ decision: d.decision, effect: d.label, layer: d.layer, t: d.atSec, dur: d.durationSec })),
+    } } : {}) };
   const check = soundCheck(ec, { tl, stock: (stock ?? stockProviders(cfg)).filter((p) => p.kinds.includes('sfx')), download });
 
   const res = await runRole(ec, { role: 'sound', brief, inputs, ...(critique ? { critique } : {}), width, height }, check, runner);
@@ -156,17 +235,15 @@ export async function crewSound(ec: ExecCtx, deps: SoundDeps = {}): Promise<Stag
   if (!res.ok) throw new Error(res.reason ?? 'The sound designer failed its checks.');
 
   const sound = JSON.parse(fs.readFileSync(path.join(film, SOUND), 'utf8')) as SoundTable;
-  const mix = await mixStems(cfg, film, sound, tl, ec.signal);
-  const files = [...await ownedFiles(film, 'sound'), ...await ownedFiles(film, 'mixer')];
-  await storeFiles(film, files);
-
-  const stemAsset = async (name: 'voice' | 'music' | 'sfx', label: string) => (await ingestGenerated(ec.ctx, ec.production.project_id, path.join(film, mix.stems[name]), label, 'crew-stem', true)).assetId;
-  const stems = { voice: await stemAsset('voice', 'Voice stem'), music: await stemAsset('music', 'Music stem'), sfx: await stemAsset('sfx', 'Effects stem') };
-  const { timelineVersion } = await composeCrewTimeline(ec.ctx, ec.production.project_id, ec.production.created_by ?? null, { pictureAssetId, stems, gains: mix.gains });
+  const made = tableEffects(film, sound, decided);
+  const mix = await mixEffects(cfg, film, tl, [...await itemEffects(ec.ctx, ec.production.project_id, decided), ...made], ec.signal);
+  // Each effect is kept as an asset too, so it can be heard, approved and swapped on its own.
+  for (const { item, file } of made) item.assetId = (await ingestGenerated(ec.ctx, ec.production.project_id, file, `SFX — ${item.label}`.slice(0, 120), 'sfx', true)).assetId;
+  const mixed = await publishMix(ec.ctx, ec.production, film, mix, pictureAssetId);
 
   return {
-    outputs: { stems, reference: mix.reference, measures: mix.measures, gains: mix.gains, timelineVersion, files, costUsd: res.costUsd ?? 0 },
-    reasoning: `Sound: ${res.manifest?.summary ?? 'sound table written'} (${res.takes} take${res.takes === 1 ? '' : 's'}). Reference mix ${mix.measures.lufs.toFixed(1)} LUFS, ${mix.measures.truePeak.toFixed(1)} dBTP; the voice sits ${mix.measures.voiceOverMusicDb} dB over the music. Saved as timeline revision ${timelineVersion}.`,
-    producedAssets: (['voice', 'music', 'sfx'] as const).map((k) => ({ assetId: stems[k], provider: 'crew-mixer', source: 'real' as const, meta: { role: 'crew-stem', stem: k } })),
+    outputs: { ...mixed, cues: mergeItems(decided, made.map((e) => e.item)), costUsd: res.costUsd ?? 0 },
+    reasoning: `Sound: ${res.manifest?.summary ?? 'sound table written'} (${res.takes} take${res.takes === 1 ? '' : 's'}). Reference mix ${mixed.measures.lufs.toFixed(1)} LUFS, ${mixed.measures.truePeak.toFixed(1)} dBTP; the voice sits ${mixed.measures.voiceOverMusicDb} dB over the music. Saved as timeline revision ${mixed.timelineVersion}.`,
+    producedAssets: (['voice', 'music', 'sfx'] as const).map((k) => ({ assetId: mixed.stems[k], provider: 'crew-mixer', source: 'real' as const, meta: { role: 'crew-stem', stem: k } })),
   };
 }
