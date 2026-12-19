@@ -42,9 +42,9 @@ Data: `clip_runs` (one per source) and `clips` (one per proposal), both removed 
 
 ## 3. Cloud rendering
 
-- An export has `where: 'local' | 'cloud'`, default `local`. Choosing cloud on an export is the consent for that export's media.
+- An export has `where: 'local' | 'cloud'`, default `local`. Choosing cloud on an export is the consent for that export's media. An AI production starts its own final render, so it has the same choice on its Final video panel (`renderIn` in the project's settings). QC previews always render here.
 - The cloud is GitHub Actions in a **private** repository named by `CLOUD_RENDER_REPO`. The server checks visibility before every upload and refuses a public one. Empty: the option is shown as not set up.
-- Only the files the timeline uses are sent, with the timeline and the export settings. They are deleted from the repository after the result is downloaded, and on failure.
+- This computer works out the ffmpeg command; only the files it reads are sent, with the command, the caption file and the fonts. They are deleted from the repository after the result is downloaded, and on failure.
 - The returned file passes the same checks as a local render before it is accepted. A cloud failure is reported and never silently replaced by a local render.
 
 ## 4. Testing

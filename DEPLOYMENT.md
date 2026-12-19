@@ -50,6 +50,8 @@ API keys, local Whisper, vision model, product name and upload limits can be set
 | `SETTINGS_KEY` | prod | key file in DATA_DIR | 32-byte base64 key that encrypts API keys saved on the Settings page (`node -e "console.log(crypto.randomBytes(32).toString('base64'))"`). Keep it out of the DB backups |
 | `OPENAI_API_KEY` | optional | — | enables Whisper transcription |
 | `WHISPER_PYTHON`, `WHISPER_MODEL` | optional | —, base | local faster-whisper instead of OpenAI. That interpreter also runs the film crew's audio tools, which need `scipy` and `soxr` (`pip install scipy soxr`), and the face check that keeps the speaker in frame in vertical and square cuts, which needs `opencv-python-headless` (without it framing stays centred) |
+| `YT_DLP_PATH` | no | `yt-dlp` on PATH, then `python -m yt_dlp` | imports YouTube links in Clips; `off` disables them |
+| `CLOUD_RENDER_REPO` | no | — | private GitHub repository (`owner/name`) for cloud renders, prepared with `npm run cloud:setup`. The server needs the GitHub CLI (`gh`), signed in with access to it |
 | `SAMPLES_DIR` | no | DATA_DIR/samples | instrument sample banks for the composer (about 1.4 GB, CC0/CC-BY); fill it with `npx tsx apps/server/scripts/fetch-samples.mts all` |
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | optional | —, claude-sonnet-5-5 | enables shot descriptions (or run keyless via the local Claude Code CLI) |
 | `PIPER_PATH`, `PIPER_VOICE` | optional | auto-detect `.piper/` | local, keyless TTS for generated narration (Piper binary + `.onnx` voice); used when no `OPENAI_API_KEY` |

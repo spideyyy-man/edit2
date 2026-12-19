@@ -5,6 +5,7 @@ import { ArrowLeft, Check, Clapperboard, Download, Link2, Pencil, RefreshCw, Rot
 import { CLIP_MAX_SEC, CLIP_MIN_SEC, DELIVERY_PROFILES } from '@cutroom/shared';
 import { api, fileUrl, uploadResumable } from '../api';
 import { toast } from '../store';
+import { CloudChoice } from './CloudChoice';
 import { TopBar } from './Dashboard';
 import { Badge, Button, cx, Dialog, Empty, ErrorNote, Field, fmtDur, Input, Panel, Progress, Spinner } from '../ui';
 
@@ -122,6 +123,7 @@ export function ClipRunPage() {
   const [sent, setSent] = useState<number | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [away, setAway] = useState(false);
+  const [cloud, setCloud] = useState(false);
   const key = ['clip-run', id];
   const q = useQuery({
     queryKey: key, queryFn: () => api.get<RunView>(`/api/clips/${id}`),
@@ -143,7 +145,7 @@ export function ClipRunPage() {
   const { run, asset, clips } = q.data!;
   const url = (c: Clip) => `/api/clips/${id}/clips/${c.id}`;
   const patch = (c: Clip, body: object) => act.mutate(() => api.patch<RunView>(url(c), body));
-  const make = (list: Clip[]) => act.mutate(async () => { let v!: RunView; for (const c of list) v = await api.post<RunView>(`${url(c)}/make`, {}); return v; });
+  const make = (list: Clip[]) => act.mutate(async () => { let v!: RunView; for (const c of list) v = await api.post<RunView>(`${url(c)}/make`, { where: cloud ? 'cloud' : 'local' }); return v; });
   const shown = clips.filter((c) => c.status !== 'dismissed');
   const dismissed = clips.filter((c) => c.status === 'dismissed');
   const toMake = shown.filter((c) => c.status === 'approved' && !working(c) && c.export?.status !== 'succeeded');
@@ -175,6 +177,7 @@ export function ClipRunPage() {
           )}
           {run.note && run.status === 'ready' && <p className={cx('text-[12px]', run.method === 'rules' ? 'text-warn' : 'text-dim')}>{run.note}</p>}
 
+          {asset && shown.length > 0 && <CloudChoice value={cloud} onChange={setCloud} />}
           {asset && shown.length > 0 && (
             <ul aria-label="Clips" className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {shown.map((c) => <ClipCard key={c.id} clip={c} assetId={asset.id} busy={act.isPending || open.isPending} onPatch={(b) => patch(c, b)} onMake={() => make([c])} onEdit={() => setEditing(c.id)} onOpen={() => open.mutate(c)} />)}

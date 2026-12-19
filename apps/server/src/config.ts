@@ -160,6 +160,8 @@ export interface Config {
   scultaPath: string;
   /** yt-dlp, for YouTube links in Clips. Empty = look for it on PATH, then as a Python module; 'off' = never. */
   ytDlpPath: string;
+  /** Private GitHub repository (owner/name) cloud renders run in; '' = cloud rendering is not set up. */
+  cloudRenderRepo: string;
   /** Pexels API key — enables genuine stock photo + video search/retrieval. Empty = unavailable. */
   pexelsApiKey: string;
   /** Jamendo client id — enables Creative-Commons music search/retrieval. Empty = unavailable. */
@@ -237,6 +239,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     kokoroVoice: process.env.KOKORO_VOICE || 'am_michael',
     scultaPath: detectSculta(),
     ytDlpPath: process.env.YT_DLP_PATH ?? (env === 'test' ? 'off' : ''),
+    cloudRenderRepo: env === 'test' ? '' : process.env.CLOUD_RENDER_REPO ?? '',
     pexelsApiKey: process.env.PEXELS_API_KEY ?? '',
     jamendoClientId: process.env.JAMENDO_CLIENT_ID ?? '',
     visualEngine: (process.env.VISUAL_ENGINE ?? 'auto').toLowerCase(),

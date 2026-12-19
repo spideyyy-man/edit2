@@ -11,6 +11,8 @@ import { TopBar } from './Dashboard';
 import { useClients } from './Clients';
 import { StageItems, type ItemEditing } from './StageItems';
 import { Badge, Button, cx, Dialog, Empty, ErrorNote, Field, Input, Panel, Select, Spinner, Textarea, fmtAgo, fmtDur } from '../ui';
+import { useProject } from '../hooks';
+import { CloudChoice } from './CloudChoice';
 
 interface IntakePreview {
   scenario: string; selected?: boolean; detectedScenario?: string; summary: string; reasons: string[]; needsInput: boolean;
@@ -983,11 +985,18 @@ function ExportPanel({ projectId, stages }: { projectId: string; stages: Product
     enabled: !!active,
     refetchInterval: (query) => ((query.state.data ?? []).some((e) => e.status === 'queued' || e.status === 'rendering') ? 2000 : false),
   });
-  if (!active) return null;
+  const qc = useQueryClient();
+  const project = useProject(projectId);
+  const where = useMutation({
+    mutationFn: (cloud: boolean) => api.patch(`/api/projects/${projectId}`, { settings: { renderIn: cloud ? 'cloud' : 'local' } }),
+    onSettled: () => qc.invalidateQueries({ queryKey: ['project', projectId] }),
+    onError: (e) => toast('error', (e as Error).message),
+  });
+  if (!exportStage || exportStage.status === 'SKIPPED') return null;
   const latest = exports.data?.[0];
   return (
-    <Panel title="Final video">
-      {!latest ? <Spinner label="Preparing render" /> : latest.status === 'succeeded' ? (
+    <Panel title="Final video" bodyClass="p-3 flex flex-col gap-3">
+      {active && (!latest ? <Spinner label="Preparing render" /> : latest.status === 'succeeded' ? (
         <div className="flex flex-col gap-2">
           <video src={`/api/exports/${latest.id}/file`} controls className="w-full rounded-[var(--radius-sm)] bg-black max-h-80" />
           <div className="flex items-center gap-2">
@@ -997,7 +1006,8 @@ function ExportPanel({ projectId, stages }: { projectId: string; stages: Product
           </div>
         </div>
       ) : latest.status === 'failed' ? <ErrorNote error={new Error(latest.error ?? 'Render failed')} />
-        : <div className="flex items-center gap-2 text-dim"><Loader2 size={14} className="animate-spin" />Rendering… ({Math.round((latest.progress ?? 0) * 100)}%)</div>}
+        : <div className="flex items-center gap-2 text-dim"><Loader2 size={14} className="animate-spin" />Rendering{latest.settings.where === 'cloud' && ' in the cloud'}… ({Math.round((latest.progress ?? 0) * 100)}%)</div>)}
+      <CloudChoice value={project.data?.settings.renderIn === 'cloud'} disabled={!project.data || where.isPending} onChange={(c) => where.mutate(c)} />
     </Panel>
   );
 }
@@ -1011,13 +1021,14 @@ function RevisePanel({ projectId, stages }: { projectId: string; stages: Product
   const [result, setResult] = useState<RevisionResult | null>(null);
   const exportStage = stages.find((s) => s.stage_key === 'export');
   const exports = useQuery({ queryKey: ['exports', projectId], queryFn: () => api.get<ExportRow[]>(`/api/projects/${projectId}/exports`), enabled: !!exportStage });
+  const project = useProject(projectId);
   const revise = useMutation({
     mutationFn: () => api.post<RevisionResult>(`/api/projects/${projectId}/revise`, { instruction: instruction.trim() }),
     onSuccess: (r) => { setResult(r); if (r.changed) setInstruction(''); },
     onError: (e) => toast('error', (e as Error).message),
   });
   const render = useMutation({
-    mutationFn: () => api.post(`/api/projects/${projectId}/exports`, exports.data?.[0]?.settings ?? {}),
+    mutationFn: () => api.post(`/api/projects/${projectId}/exports`, { ...exports.data?.[0]?.settings, where: project.data?.settings.renderIn ?? 'local' }),
     onSuccess: () => { setResult(null); void qc.invalidateQueries({ queryKey: ['exports', projectId] }); toast('ok', 'Rendering the new version.'); },
     onError: (e) => toast('error', (e as Error).message),
   });

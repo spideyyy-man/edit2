@@ -7,6 +7,7 @@ import { gradeFilter } from './grade';
 import type { AssetRow, Ctx } from '../http';
 import { PermanentError, type Handler } from '../jobs';
 import { classify, detectQuality, ffmpeg, filterScriptArgs, measureLoudnessR128, probe, SAFE_INPUT } from '../media/ffmpeg';
+import { cloudRender } from './cloud';
 import { retarget } from './framing';
 import { buildRenderPlan, QUALITY, type RenderAsset } from './plan';
 import { audible, limiterLevel, loudnessScore, masteringGainDb, needsMastering, onTarget } from './revise';
@@ -99,11 +100,10 @@ export const renderHandler: Handler = async (jc) => {
   /** Renders the timeline once and verifies the file it produced. */
   async function renderPass(outName: string) {
     const rel = `${workRel}/${outName}`;
-    const plan = buildRenderPlan(tl, assets, {
-      width, height, fps, ...q, audioKbps: settings.audioBitrateKbps, burnCaptions: settings.burnCaptions,
-      assPath: `${workRel}/overlay.ass`, fontsDir: path.join(FONTS_DIR, 'ttf'), output: rel, grade,
-    });
+    const look = { width, height, fps, ...q, audioKbps: settings.audioBitrateKbps, burnCaptions: settings.burnCaptions, grade };
+    const plan = buildRenderPlan(tl, assets, { ...look, assPath: `${workRel}/overlay.ass`, fontsDir: path.join(FONTS_DIR, 'ttf'), output: rel });
     planDuration = plan.duration;
+    if (settings.where === 'cloud') return verify(jc.storage.pathFor(rel), await cloudRender(jc, tl, assets, look, jc.storage.pathFor(rel)));
     await fsp.writeFile(path.join(workAbs, 'overlay.ass'), plan.ass, 'utf8');
     await fsp.writeFile(path.join(workAbs, 'graph.txt'), plan.filter, 'utf8');
     await ffmpeg(jc.cfg, ['-protocol_whitelist', 'file', ...plan.inputs, ...(await filterScriptArgs(jc.cfg, `${workRel}/graph.txt`)), '-progress', 'pipe:1', '-nostats', ...plan.outputArgs], {

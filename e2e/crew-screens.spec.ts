@@ -268,6 +268,7 @@ test('clips: start from a link, then approve, change, dismiss and make reels, at
     if (route.request().method() === 'POST') { sent.push(['POST', '', route.request().postDataJSON()]); return route.fulfill({ status: 201, json: view }); }
     return route.fulfill({ json: { runs: [{ ...run, clips: 3, reels: 1 }], can: { youtube: ok, transcribe: ok, claude: ok } } });
   });
+  await page.route('**/api/cloud-render', (route) => route.fulfill({ json: { ready: true, reason: '' } }));
   await page.route(`**/api/clips/${id}`, (route) => route.fulfill({ json: view }));
   await page.route(`**/api/clips/${id}/clips/**`, (route) => {
     sent.push([route.request().method(), new URL(route.request().url()).pathname.split('/clips/')[2]!, route.request().postDataJSON()]);
@@ -302,12 +303,13 @@ test('clips: start from a link, then approve, change, dismiss and make reels, at
     await dialog.getByRole('button', { name: 'Save' }).click();
     await page.getByRole('button', { name: 'Show 1 dismissed' }).click();
     await page.getByRole('button', { name: 'Bring back Not this one' }).click();
+    await page.getByLabel('Render in the cloud').check();
     await page.getByRole('button', { name: 'Make 1 approved reel' }).click();
     const key = (n: number) => `00000000-0000-4000-8000-00000000c1${n}0`;
     await expect.poll(() => sent).toEqual([
       ['POST', '', { rights: true, url: 'https://youtu.be/aqz-KE-bpKQ' }], ['PATCH', key(1), { status: 'approved' }],
       ['PATCH', key(1), { title: 'Why nobody finishes a project', hook: 'Hard part first', showHook: true, startSec: 1, endSec: 5.5 }],
-      ['PATCH', key(4), { status: 'proposed' }], ['POST', `${key(2)}/make`, {}],
+      ['PATCH', key(4), { status: 'proposed' }], ['POST', `${key(2)}/make`, { where: 'cloud' }],
     ]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth), 'nothing runs off the side').toBeLessThanOrEqual(w);
   }

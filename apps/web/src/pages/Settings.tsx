@@ -9,7 +9,7 @@ import { TopBar } from './Dashboard';
 
 type Source = 'app' | 'environment' | 'default';
 interface SettingsView {
-  settings: Record<'brandName' | 'maxUploadMb' | 'maxFilesPerUpload' | 'maxAssetsPerProject' | 'anthropicModel' | 'whisperPython' | 'whisperModel', { value: string | number; source: Source }>;
+  settings: Record<'brandName' | 'maxUploadMb' | 'maxFilesPerUpload' | 'maxAssetsPerProject' | 'anthropicModel' | 'whisperPython' | 'whisperModel' | 'cloudRenderRepo', { value: string | number; source: Source }>;
   secrets: Record<'openaiApiKey' | 'anthropicApiKey', { set: boolean; hint: string | null; source: Source }>;
   providers: ProviderStatus;
 }
@@ -78,7 +78,7 @@ export function SettingsPage() {
   useEffect(() => {
     const s = view.data?.settings;
     if (!s) return;
-    setGeneral({ brandName: String(s.brandName.value), maxUploadMb: String(s.maxUploadMb.value), maxFilesPerUpload: String(s.maxFilesPerUpload.value), maxAssetsPerProject: String(s.maxAssetsPerProject.value) });
+    setGeneral({ brandName: String(s.brandName.value), maxUploadMb: String(s.maxUploadMb.value), maxFilesPerUpload: String(s.maxFilesPerUpload.value), maxAssetsPerProject: String(s.maxAssetsPerProject.value), cloudRenderRepo: String(s.cloudRenderRepo.value) });
     setWhisper({ python: String(s.whisperPython.value ?? ''), model: String(s.whisperModel.value) });
     setAnthropicModel(String(s.anthropicModel.value));
   }, [view.data]);
@@ -162,15 +162,19 @@ export function SettingsPage() {
               <Panel title="General">
                 <form className="grid gap-4 sm:grid-cols-2" onSubmit={(e) => {
                   e.preventDefault();
-                  void save({ settings: { brandName: general.brandName?.trim(), maxUploadMb: Number(general.maxUploadMb), maxFilesPerUpload: Number(general.maxFilesPerUpload), maxAssetsPerProject: Number(general.maxAssetsPerProject) } });
+                  void save({ settings: { brandName: general.brandName?.trim(), maxUploadMb: Number(general.maxUploadMb), maxFilesPerUpload: Number(general.maxFilesPerUpload), maxAssetsPerProject: Number(general.maxAssetsPerProject),
+                    // Only when changed: the server asks GitHub about it, which must not stop the other settings from being saved.
+                    ...(general.cloudRenderRepo?.trim() !== v.settings.cloudRenderRepo.value ? { cloudRenderRepo: general.cloudRenderRepo?.trim() || null } : {}) } }).then(() => qc.invalidateQueries({ queryKey: ['cloud-render'] }));
                 }}>
                   <Field label="Product name" hint={<SourceTag source={v.settings.brandName.source} />}><Input maxLength={40} value={general.brandName ?? ''} onChange={(e) => setGeneral({ ...general, brandName: e.target.value })} /></Field>
                   <Field label="Max file size (MB)" hint={<SourceTag source={v.settings.maxUploadMb.source} />}><Input type="number" min={1} max={102400} value={general.maxUploadMb ?? ''} onChange={(e) => setGeneral({ ...general, maxUploadMb: e.target.value })} /></Field>
                   <Field label="Max files per upload" hint={<SourceTag source={v.settings.maxFilesPerUpload.source} />}><Input type="number" min={1} max={200} value={general.maxFilesPerUpload ?? ''} onChange={(e) => setGeneral({ ...general, maxFilesPerUpload: e.target.value })} /></Field>
                   <Field label="Max files per project" hint={<SourceTag source={v.settings.maxAssetsPerProject.source} />}><Input type="number" min={1} max={10000} value={general.maxAssetsPerProject ?? ''} onChange={(e) => setGeneral({ ...general, maxAssetsPerProject: e.target.value })} /></Field>
+                  <Field className="sm:col-span-2" label="Cloud render repository" hint={<>A private GitHub repository, as owner/name. Prepare it once on this computer with <code>npm run cloud:setup -- owner/name</code>. Videos go there only when someone chooses the cloud for a render. <SourceTag source={v.settings.cloudRenderRepo.source} /></>}>
+                    <Input maxLength={140} placeholder="owner/edit2-renders" value={general.cloudRenderRepo ?? ''} onChange={(e) => setGeneral({ ...general, cloudRenderRepo: e.target.value })} /></Field>
                   <div className="sm:col-span-2 flex gap-2">
                     <Button type="submit" variant="primary">Save</Button>
-                    <Button type="button" variant="ghost" onClick={() => void save({ settings: { brandName: null, maxUploadMb: null, maxFilesPerUpload: null, maxAssetsPerProject: null } }, 'Reset to defaults')}>Reset to defaults</Button>
+                    <Button type="button" variant="ghost" onClick={() => void save({ settings: { brandName: null, maxUploadMb: null, maxFilesPerUpload: null, maxAssetsPerProject: null, cloudRenderRepo: null } }, 'Reset to defaults')}>Reset to defaults</Button>
                   </div>
                 </form>
               </Panel>

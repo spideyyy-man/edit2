@@ -11,6 +11,7 @@
     "dev": "concurrently -n server,web -c blue,magenta \"npm run dev -w @cutroom/server\" \"npm run dev -w @cutroom/web\"",
     "build": "npm run build -w @cutroom/web",
     "start": "npm run start -w @cutroom/server",
+    "cloud:setup": "node cloud/setup.mjs",
     "test": "vitest run",
     "test:shard1": "vitest run --shard=1/3",
     "test:shard2": "vitest run --shard=2/3",

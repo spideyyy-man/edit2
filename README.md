@@ -25,6 +25,24 @@ npm run dev            # API on :8799, Vite on :5273 (proxies /api)
 
 With no `DATABASE_URL`, an embedded Postgres (PGlite) is created under `./data`. First start takes ~1 minute while it initialises. Internal package scope is `@cutroom/*`; brand is `BRAND_NAME` (default `EDIT2`).
 
+## Clips
+
+**Clips** turns one long video into captioned vertical reels. Upload a file, paste a YouTube link or a direct `https` link to a
+video. Claude picks the moments from the transcript (simple rules do it when Claude is not connected); you approve, change or
+dismiss each one and make the reels. It needs transcription, and YouTube links need `yt-dlp` (`pip install yt-dlp`, or set `YT_DLP_PATH`).
+
+## Cloud rendering (optional)
+
+Renders run on this computer unless someone ticks **Render in the cloud** for one. Those run on GitHub Actions in a **private**
+repository of yours; a public one is refused. Set it up once, with the GitHub CLI signed in (`gh auth login`):
+
+```bash
+npm run cloud:setup -- owner/edit2-renders   # makes the private repository if needed and adds the render workflow
+```
+
+Then enter `owner/edit2-renders` in **Settings → General → Cloud render repository** (or set `CLOUD_RENDER_REPO`). The media a film
+uses is uploaded there and deleted when the render ends. Private repositories use your GitHub plan's Actions minutes.
+
 ## Verify
 
 ```bash

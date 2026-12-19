@@ -1170,13 +1170,13 @@ const exportStage: StageExecutor = async (ec) => {
   // Export at the project's chosen resolution/fps (the renderer takes the aspect from the project and
   // the resolution from these settings) — honour the user's format instead of forcing 1080p.
   const { settings: ps } = await projectFrame(ec.ctx, ec.production.project_id);
-  const settings = { resolution: ps.resolution, fps: ps.fps, quality: 'standard', audioBitrateKbps: 192, burnCaptions: true, preview: false };
+  const settings = { resolution: ps.resolution, fps: ps.fps, quality: 'standard', audioBitrateKbps: 192, burnCaptions: true, preview: false, where: ps.renderIn };
   await ec.ctx.db.query('INSERT INTO exports(id, project_id, settings, timeline_revision) VALUES ($1,$2,$3,$4)', [
     exportId, ec.production.project_id, JSON.stringify(settings), tl.revision]);
   const job = await enqueue(ec.ctx, 'render', { projectId: ec.production.project_id, payload: { exportId, settings, timeline: tl.data }, maxAttempts: 2 });
   await ec.ctx.db.query('UPDATE exports SET job_id=$2 WHERE id=$1', [exportId, job.id]);
   await ec.ctx.db.query(`UPDATE projects SET stage='export' WHERE id=$1`, [ec.production.project_id]);
-  return { outputs: { exportId, jobId: job.id, revision: tl.revision }, reasoning: `Render queued (export ${exportId.slice(0, 8)}) at ${ps.resolution} ${ps.aspect}. The MP4 appears in the project exports when it finishes.` };
+  return { outputs: { exportId, jobId: job.id, revision: tl.revision }, reasoning: `Render queued ${ps.renderIn === 'cloud' ? 'in the cloud ' : ''}(export ${exportId.slice(0, 8)}) at ${ps.resolution} ${ps.aspect}. The MP4 appears in the project exports when it finishes.` };
 };
 
 /** A crew production's stage runs the crew executor; any other production keeps today's. */

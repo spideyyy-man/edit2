@@ -13,6 +13,7 @@ import { loadTimeline, saveTimeline } from './projects';
 import { projectQc } from '../qc';
 import { serveStored } from './assets';
 import type { Providers } from '../providers';
+import { cloudStatus } from '../render/cloud';
 import { applyRevision, describeTimeline, proposeRevision, protectedClipIds } from '../ai/timelineRevise';
 
 type P = { id: string };
@@ -336,6 +337,8 @@ export function registerEditingRoutes(app: FastifyInstance, ctx: Ctx, providers:
     const tl = await loadTimeline(ctx, p.id);
     return { revision: tl.revision, issues: await projectQc(ctx, p.id, tl.data) };
   });
+
+  app.get('/api/cloud-render', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) => { requireUser(req); const { ready, reason } = await cloudStatus(ctx.cfg); return { ready, reason }; });
 
   app.get('/api/projects/:id/exports', async (req) => {
     const p = await requireProject(ctx, req, (req.params as P).id, 'read');
