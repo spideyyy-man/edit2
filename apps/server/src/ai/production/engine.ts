@@ -442,6 +442,7 @@ export function firstApplicableStage(stages: StageRow[]): string | null {
 export function consumingStages(role: string): string[] {
   switch (role) {
     case 'music':
+      return ['music', 'compose', 'qc', 'export']; // the music stage picks the track, so a new one must reach it
     case 'sfx':
       return ['compose', 'qc', 'export'];
     case 'voiceover':
@@ -631,5 +632,5 @@ export async function cancelProduction(ctx: Ctx, app: { worker?: { cancel(id: st
   await logEvent(ctx, productionId, null, 'warn', 'Production cancelled by user.');
 }
 
-export { upstreamOutputs, depsSatisfied, getStage };
+export { upstreamOutputs, depsSatisfied, getStage, dependentKeys };
 export const randomId = () => crypto.randomUUID();

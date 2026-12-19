@@ -1,3 +1,4 @@
+import { SFX_KINDS, type SfxKind } from '@cutroom/shared';
 import type { Config } from '../config';
 import { ffmpeg } from './ffmpeg';
 
@@ -6,8 +7,7 @@ import { ffmpeg } from './ffmpeg';
  * deterministic, licence-free and needing no network. Stands in for a bundled CC0 set.
  */
 
-export const SFX_KINDS = ['whoosh', 'impact', 'riser', 'click', 'shimmer', 'swell'] as const;
-export type SfxKind = (typeof SFX_KINDS)[number];
+export { SFX_KINDS, type SfxKind };
 
 /** Natural length of each effect, seconds. */
 export const SFX_LENGTH: Record<SfxKind, number> = { whoosh: 0.7, impact: 1.0, riser: 2.0, click: 0.15, shimmer: 1.4, swell: 2.0 };

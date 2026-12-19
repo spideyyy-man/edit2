@@ -5,9 +5,11 @@ import {
   AlertTriangle, ArrowLeft, BookmarkPlus, Check, CheckCircle2, CircleDashed, Clock, Download, History, Loader2, Play, RefreshCw, Sparkles, Trash2, Upload, Wand2, X, XCircle,
 } from 'lucide-react';
 import { api, fileUrl, uploadFile, type ApprovalMode, type ApprovalPreset, type Asset, type ExportRow, type MediaCapability, type ProducedAsset, type ProductionStage, type ProductionSummary, type ProductionTemplate, type ProductionView, type StageState } from '../api';
+import { ITEM_STAGES } from '@cutroom/shared';
 import { toast } from '../store';
 import { TopBar } from './Dashboard';
 import { useClients } from './Clients';
+import { StageItems, type ItemEditing } from './StageItems';
 import { Badge, Button, cx, Dialog, Empty, ErrorNote, Field, Input, Panel, Select, Spinner, Textarea, fmtAgo, fmtDur } from '../ui';
 
 interface IntakePreview {
@@ -571,7 +573,11 @@ export function ProductionWorkspace() {
                 {current.error && <div className="mt-2"><ErrorNote error={new Error(current.error)} /></div>}
                 {current.stale && <p className="text-warn text-[12px] mt-2">An upstream decision changed — re-run this stage to bring it up to date.</p>}
 
-                <StageOutputs stage={current} busy={act.isPending}
+                <StageOutputs stage={current} busy={act.isPending} items={{
+                  pid, projectId: prod.project_id,
+                  stock: { footage: !!capabilities.find((c) => c.kind === 'stock')?.available, music: !!capabilities.find((c) => c.kind === 'music')?.available },
+                  change: (key, item, body) => act.mutate(() => api.post(`/api/productions/${pid}/stages/${key}/items/${item}`, body).finally(() => qc.invalidateQueries({ queryKey: ['prod-media', prod.project_id] }))),
+                }}
                   onRegenerate={(i) => {
                     if (prod.config?.engine === 'crew') { setRegenNote(''); setRegen(i); } // the crew re-makes only this scene, with the note
                     else act.mutate(() => api.post(`/api/productions/${pid}/scenes/${i}/regenerate`));
@@ -732,7 +738,7 @@ function ModeControl({ stage, busy, onChange }: { stage: ProductionStage; busy: 
 
 // ----- Stage output previews (scenario-aware) -----
 
-function StageOutputs(p: { stage: ProductionStage; busy: boolean; onRegenerate: (sceneIndex: number) => void }) {
+function StageOutputs(p: { stage: ProductionStage; busy: boolean; onRegenerate: (sceneIndex: number) => void; items?: ItemEditing }) {
   const c = p.stage.outputs?.critique;
   return <>{c && Array.isArray(c.critics) && <CritiqueBlock c={c} />}<StageOutputsBody {...p} /></>;
 }
@@ -765,8 +771,8 @@ function CritiqueBlock({ c }: { c: { critics: string[]; issues?: { critic: strin
   );
 }
 
-function StageOutputsBody({ stage, busy, onRegenerate }:
-  { stage: ProductionStage; busy: boolean; onRegenerate: (sceneIndex: number) => void }) {
+function StageOutputsBody({ stage, busy, onRegenerate, items: itemEditing }:
+  { stage: ProductionStage; busy: boolean; onRegenerate: (sceneIndex: number) => void; items?: ItemEditing }) {
   const o = stage.outputs ?? {};
   if (stage.stage_key === 'concept' && o.concept) {
     const a = o.analysis, d = o.direction;
@@ -793,9 +799,14 @@ function StageOutputsBody({ stage, busy, onRegenerate }:
       </div>
     );
   }
-  if (stage.stage_key === 'music' && o.spec) {
-    const s = o.spec;
-    return <p className="mt-3 text-[13px] text-dim">Synthesised score: {s.key} {s.mode}, {s.tempo} BPM, chords {s.progression.join(' – ')}, {s.instruments.join(', ')}.</p>;
+  if (ITEM_STAGES.includes(stage.stage_key)) {
+    const s = stage.stage_key === 'music' ? o.spec : null;
+    return (
+      <>
+        {s && <p className="mt-3 text-[13px] text-dim">Synthesised score: {s.key} {s.mode}, {s.tempo} BPM, chords {s.progression.join(' – ')}, {s.instruments.join(', ')}.</p>}
+        <StageItems key={stage.id} stage={stage} busy={busy} edit={itemEditing} />
+      </>
+    );
   }
   if (stage.stage_key === 'script' && o.fullScript) {
     return <Panel title="Script" className="mt-3"><pre className="whitespace-pre-wrap text-[13px] text-fg">{o.fullScript}</pre></Panel>;
@@ -1157,7 +1168,7 @@ function MediaPanel({ projectId, pid, onChanged }: { projectId: string; pid: str
   );
 }
 
-interface StockResult {
+export interface StockResult {
   provider: string; kind: 'image' | 'video' | 'music'; ref: string; hasPreview: boolean;
   title?: string; author?: string; authorUrl?: string; sourceUrl?: string; license: string; width?: number; height?: number; durationSec?: number;
 }

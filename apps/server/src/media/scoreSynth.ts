@@ -161,6 +161,23 @@ export async function renderScore(cfg: Config, spec: ScoreSpec, seconds: number,
 }
 
 /** Normalises a model-written score spec; anything missing gets a calm, neutral default. */
+const TAKES = {
+  bright: [['I', 'V', 'vi', 'IV'], ['vi', 'IV', 'I', 'V'], ['I', 'vi', 'IV', 'V'], ['IV', 'I', 'V', 'vi']],
+  dark: [['i', 'VI', 'III', 'VII'], ['i', 'iv', 'VI', 'v'], ['VI', 'VII', 'i', 'i'], ['i', 'III', 'VII', 'iv']],
+  instruments: [['pad', 'bass', 'pluck'], ['strings', 'bass', 'pulse'], ['pad', 'pluck'], ['strings', 'pad', 'bass'], ['pluck', 'pulse', 'bass']] as ScoreInstrument[][],
+  tempo: [0, 8, -8],
+};
+
+/** Another take of the same score: same key, mood and energy; other chords, instruments and pace. Take 0 is the score itself. */
+export function varyScore(spec: ScoreSpec, take: number): ScoreSpec {
+  if (take <= 0) return spec;
+  const chords = spec.mode === 'major' || spec.mode === 'lydian' ? TAKES.bright : TAKES.dark;
+  return {
+    ...spec, progression: chords[take % chords.length]!, instruments: TAKES.instruments[take % TAKES.instruments.length]!,
+    tempo: Math.max(50, Math.min(140, spec.tempo + TAKES.tempo[take % TAKES.tempo.length]!)),
+  };
+}
+
 export function sanitizeScore(raw: any, totalSec: number): ScoreSpec {
   const key = Object.keys(NOTE).includes(String(raw?.key)) ? String(raw.key) : 'A';
   const mode = (['major', 'minor', 'dorian', 'lydian'] as const).includes(raw?.mode) ? raw.mode : 'minor';
