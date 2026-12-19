@@ -154,7 +154,7 @@ describe('the clips section', () => {
     const file = path.join(A.ctx.cfg.tmpDir, 'talk.mp4');
     await ffmpeg(A.ctx.cfg, ['-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=30:d=52', '-f', 'lavfi', '-i', 'sine=f=220:d=52', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', file], { timeoutMs: 120_000 });
     const up = await resumableUpload(call, project_id, file, 8 * 1024 * 1024);
-    const started = await call('POST', `/api/clips/${id}/find`, { assetId: up.complete.body.id });
+    const started = await call('POST', `/api/clips/${id}/find`, { assetId: up.complete.body.result.id });
     expect(started.body.run.status, JSON.stringify(started.body)).toBe('importing');
     expect((await call('POST', `/api/clips/${id}/find`, {})).status).toBe(409); // once at a time
     await A.worker!.drain(240_000);
@@ -210,7 +210,7 @@ describe('the clips section', () => {
     const file = path.join(A.ctx.cfg.tmpDir, 'quiet.mp4');
     await ffmpeg(A.ctx.cfg, ['-f', 'lavfi', '-i', 'color=c=navy:s=320x180:r=30:d=4', '-f', 'lavfi', '-i', 'sine=f=100:d=4', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', file], { timeoutMs: 60_000 });
     const up = await resumableUpload(call, project_id, file, 8 * 1024 * 1024);
-    await call('POST', `/api/clips/${id}/find`, { assetId: up.complete.body.id });
+    await call('POST', `/api/clips/${id}/find`, { assetId: up.complete.body.result.id });
     await A.worker!.drain(120_000);
     expect((await call('GET', `/api/clips/${id}`)).body.run).toMatchObject({ status: 'failed', error: expect.stringContaining('No speech was heard') });
 
