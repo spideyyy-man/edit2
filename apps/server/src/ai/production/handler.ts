@@ -70,7 +70,8 @@ export function buildProductionHandler(providers: Providers, registry: StageRegi
       await failStage(jc, stageId, `No executor registered for stage "${stage.stage_key}"`);
       return { stage: stage.stage_key, failed: true };
     }
-    if (HEAVY_STAGES.has(stage.stage_key) || (stage.stage_key === 'sound' && isCrew(production))) {
+    const inCloud = stage.stage_key === 'export' && (await projectFrame(jc, production.project_id)).settings.renderIn === 'cloud';
+    if (!inCloud && (HEAVY_STAGES.has(stage.stage_key) || (stage.stage_key === 'sound' && isCrew(production)))) {
       const free = Math.floor(freeMemBytes() / 1024 / 1024);
       const floor = jc.cfg.stageMinFreeMb;
       if (free < floor) {

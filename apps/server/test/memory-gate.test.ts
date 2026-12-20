@@ -76,6 +76,20 @@ describe('the memory gate', () => {
     expect(jobs[0]!.run_after.getTime()).toBeLessThanOrEqual(Date.now() + 2 * 60_000);
   }, 60_000);
 
+  it('does not hold an export the cloud will render, only one this computer will', async () => {
+    freeMb = 300;
+    let ran = 0;
+    const reg: StageRegistry = { export: async () => { ran++; return { outputs: {}, reasoning: '' }; } };
+    for (const [renderIn, status, runs] of [['local', 'paused', 0], ['cloud', 'completed', 1]] as const) {
+      const prod = await newProduction([stage('export')]);
+      expect((await call('PATCH', `/api/projects/${prod.project_id}`, { settings: { renderIn } })).status).toBe(200);
+      await maybeAdvance(A.ctx, A.providers, prod);
+      await settle(workerFor(reg));
+      expect((await getProduction(A.ctx, prod.id))!.status, renderIn).toBe(status);
+      expect(ran).toBe(runs);
+    }
+  }, 60_000);
+
   it('does not gate a light stage', async () => {
     freeMb = 300;
     const reg: StageRegistry = { script: async () => ({ outputs: { lines: [] }, reasoning: '' }) };

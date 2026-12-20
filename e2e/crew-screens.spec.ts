@@ -291,6 +291,8 @@ test('clips: start from a link, then approve, change, dismiss and make reels, at
 
     await expect(page).toHaveURL(new RegExp(`/clips/${id}$`));
     await expect(page.getByRole('list', { name: 'Clips' }).getByRole('listitem')).toHaveCount(3);
+    // Each card shows a frame of its own moment: clip 1 starts at 1 s, clip 2 at 2 s.
+    await expect.poll(() => page.getByLabel(/^Preview: /).evaluateAll((els) => (els as HTMLVideoElement[]).map((v) => (v.readyState >= 2 ? Math.round(v.currentTime) : -1)))).toEqual([1, 2]);
     await shoot(page, `clips-run-${size}`);
     await page.getByRole('button', { name: 'Approve Why nobody finishes a project' }).click();
     await page.getByRole('button', { name: 'Change Why nobody finishes a project' }).click();

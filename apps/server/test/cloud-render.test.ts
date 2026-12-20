@@ -105,7 +105,7 @@ describe('cloud rendering', () => {
     expect([e.probe.width, e.probe.height, Math.round(e.probe.duration)]).toEqual([1280, 720, 2]);
     expect(e.qc.checks.find((c: any) => c.id === 'black_frames').ok).toBe(true);
     expect(fs.existsSync(A.ctx.storage.pathFor(e.storage_key))).toBe(true);
-    expect(uploads.filter((f) => !f.startsWith('font-')).sort()).toEqual(['args.json', 'graph.txt', 'in-0.mp4', 'overlay.ass'].sort()); // not private.mp4
+    expect(uploads.filter((f) => !f.startsWith('font-')).map((f) => f.replace(/^in-\d+\.\w+$/, 'media')).sort()).toEqual(['args.json', 'graph.txt', 'media', 'overlay.ass']); // one media file: not private.mp4
     expect(uploads.some((f) => f.startsWith('font-'))).toBe(true);
     const sent = fs.readFileSync(path.join(cloud, 'args.json'), 'utf8') + fs.readFileSync(path.join(cloud, 'graph.txt'), 'utf8');
     expect(sent).not.toContain(path.basename(A.ctx.cfg.dataDir)); // no path of this computer

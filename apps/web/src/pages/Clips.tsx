@@ -209,7 +209,7 @@ function ClipCard({ clip: c, assetId, busy, onPatch, onMake, onEdit, onOpen }: {
   return (
     <li className={cx('border rounded-[var(--radius-md)] bg-panel overflow-hidden flex flex-col', ok ? 'border-ok/50' : 'border-line')}>
       {made ? <video key={c.export!.id} controls playsInline preload="metadata" src={`/api/exports/${c.export!.id}/file`} aria-label={`Reel: ${c.title}`} className="w-full max-h-[480px] bg-black object-contain" />
-        : <video key={`${c.start_sec}-${c.end_sec}`} controls playsInline preload="none" poster={fileUrl(assetId, 'thumb')} src={`${fileUrl(assetId, 'preview')}#t=${c.start_sec},${c.end_sec}`} aria-label={`Preview: ${c.title}`} className="w-full aspect-video bg-black" />}
+        : <video key={`${c.start_sec}-${c.end_sec}`} controls playsInline preload="metadata" src={`${fileUrl(assetId, 'preview')}#t=${c.start_sec},${c.end_sec}`} aria-label={`Preview: ${c.title}`} className="w-full aspect-video bg-black" />}
       <div className="p-3 flex flex-col gap-2 flex-1">
         <div className="flex items-start gap-2">
           <h2 className="font-medium flex-1 min-w-0 break-words">{c.title}</h2>
