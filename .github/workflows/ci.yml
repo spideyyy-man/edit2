@@ -100,7 +100,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 5
 
-  # The crew film's approval screens in a real browser at 1440x900 and 390x844 (a stand-in production: no Claude).
+  # The crew film's approval screens and the "Your Claude" card in a real browser at desktop and phone widths (stand-ins: no Claude).
   browser:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -119,8 +119,8 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npx playwright install --with-deps chromium
       - run: npm run build
-      - name: Approval screens
-        run: npx playwright test e2e/crew-screens.spec.ts
+      - name: Approval screens and the Your Claude card
+        run: npx playwright test e2e/crew-screens.spec.ts e2e/own-claude.spec.ts
         env:
           E2E_CHANNEL: chromium
       - name: Screenshots

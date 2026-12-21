@@ -39,7 +39,9 @@ test('the "Your Claude" card: every state, a key, a refused key, signing in, at 
     await page.setViewportSize({ width: w, height: h });
     await page.goto('/settings');
     const panel = page.locator('section', { has: page.getByRole('heading', { name: 'Your Claude' }) });
-    await expect(panel.getByText('Not connected', { exact: true })).toBeVisible();
+    // The badge's own row: "Claude account" is also the heading of the account choice below it.
+    const badge = panel.getByText('Your edits run on', { exact: true }).locator('xpath=..');
+    await expect(badge.getByText('Not connected', { exact: true })).toBeVisible();
     await expect(panel.getByText("Uses your Pro, Max, Ultra or Team plan. You sign in on Anthropic's own page.")).toBeVisible();
     await expect(panel.getByText('Billed to your Claude Console account.')).toBeVisible();
     await shoot(page, `none-${size}`);
@@ -49,20 +51,20 @@ test('the "Your Claude" card: every state, a key, a refused key, signing in, at 
     await field.fill('sk-ant-bad-0000');
     await panel.getByRole('button', { name: 'Save key' }).click();
     await expect(panel.getByRole('status')).toHaveText(/The provider rejected this key/);
-    await expect(panel.getByText('Not connected', { exact: true })).toBeVisible();
+    await expect(badge.getByText('Not connected', { exact: true })).toBeVisible();
     await expect(field).toHaveValue('sk-ant-bad-0000');
 
     // A good key is saved, the field empties and the badge names it.
     await field.fill('sk-ant-good-1234');
     await panel.getByRole('button', { name: 'Save key' }).click();
-    await expect(panel.getByText('API key …1234')).toBeVisible();
+    await expect(badge.getByText('API key …1234')).toBeVisible();
     await expect(field).toHaveValue('');
     await shoot(page, `key-${size}`);
 
-    for (const [state, badge] of [[{ ...none, usesComputer: true }, "This computer's Claude"], [{ ...none, kind: 'account' }, 'Claude account']] as const) {
+    for (const [state, text] of [[{ ...none, usesComputer: true }, "This computer's Claude"], [{ ...none, kind: 'account' }, 'Claude account']] as const) {
       card = state;
       await page.reload();
-      await expect(panel.getByText(badge, { exact: true })).toBeVisible();
+      await expect(badge.getByText(text, { exact: true })).toBeVisible();
     }
 
     // Signing in: the card says where to finish, and asks again until the account is there.
@@ -72,7 +74,7 @@ test('the "Your Claude" card: every state, a key, a refused key, signing in, at 
     await expect(panel.getByText('Finish signing in in the browser window that opened.')).toBeVisible();
     await shoot(page, `signing-in-${size}`);
     card = { ...none, kind: 'account' };
-    await expect(panel.getByText('Claude account', { exact: true })).toBeVisible({ timeout: 10_000 });
+    await expect(badge.getByText('Claude account', { exact: true })).toBeVisible({ timeout: 10_000 });
     await expect(panel.getByText('Finish signing in in the browser window that opened.')).toHaveCount(0);
 
     // From another computer: no sign-in, and why.
