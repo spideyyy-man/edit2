@@ -6,6 +6,8 @@ export interface JobRow {
   id: string;
   project_id: string;
   asset_id: string | null;
+  /** Whose Claude the job uses. Null on jobs queued before people had their own. */
+  user_id: string | null;
   type: JobType;
   status: string;
   payload: Record<string, any>;
@@ -32,6 +34,8 @@ export class PermanentError extends Error {}
 export interface EnqueueOpts {
   projectId: string;
   assetId?: string | null;
+  /** The person the work is for. Left out inside a job, it is that job's person. */
+  userId?: string | null;
   payload?: object;
   /** While a job with this key is queued/running, enqueue returns the existing job instead of duplicating it. */
   dedupeKey?: string;
@@ -43,10 +47,11 @@ export interface EnqueueOpts {
 
 export async function enqueue(ctx: Ctx, type: JobType, o: EnqueueOpts): Promise<JobRow> {
   const rows = await ctx.db.query<JobRow>(
-    `INSERT INTO jobs(project_id, asset_id, type, payload, dedupe_key, max_attempts, timeout_ms, run_after)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,coalesce($8::timestamptz, now()))
+    `INSERT INTO jobs(project_id, asset_id, type, payload, dedupe_key, max_attempts, timeout_ms, run_after, user_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,coalesce($8::timestamptz, now()),$9)
      ON CONFLICT (dedupe_key) WHERE status IN ('queued','running') DO NOTHING RETURNING *`,
-    [o.projectId, o.assetId ?? null, type, JSON.stringify(o.payload ?? {}), o.dedupeKey ?? null, o.maxAttempts ?? 2, o.timeoutMs ?? ctx.cfg.jobTimeoutMs, o.runAfter?.toISOString() ?? null],
+    [o.projectId, o.assetId ?? null, type, JSON.stringify(o.payload ?? {}), o.dedupeKey ?? null, o.maxAttempts ?? 2, o.timeoutMs ?? ctx.cfg.jobTimeoutMs, o.runAfter?.toISOString() ?? null,
+      o.userId ?? (ctx as Partial<JobContext>).job?.user_id ?? null],
   );
   if (rows[0]) return rows[0];
   const [existing] = await ctx.db.query<JobRow>(`SELECT * FROM jobs WHERE dedupe_key = $1 AND status IN ('queued','running')`, [o.dedupeKey]);

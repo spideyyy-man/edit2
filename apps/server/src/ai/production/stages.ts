@@ -1260,6 +1260,7 @@ export async function regenerateSceneVisual(
   const stages = await getStages(ctx, production.id);
   const visualsStage = stages.find((s) => s.stage_key === 'visuals');
   if (!visualsStage || visualsStage.status === 'SKIPPED') return { ok: false, reason: 'This production has no visual-generation stage.' };
+  if (providers?.connect) return { ok: false, reason: providers.connect };
   if (isCrew(production)) return regenerateCrewScene(ctx, production, visualsStage, stages, sceneIndex, providers, note);
   const storyboard = (stages.find((s) => s.stage_key === 'storyboard')?.outputs?.scenes
     ?? stages.find((s) => s.stage_key === 'concept')?.outputs?.scenes ?? []) as any[];

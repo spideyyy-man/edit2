@@ -102,7 +102,7 @@ export async function ingestFile(
     [id, projectId, kind, assetRole, displayName.replace(/\.[^.]+$/, ''), displayName, key, size, sha, mime,
       kind === 'subtitle' ? 'ready' : 'processing', JSON.stringify(metadata), !role],
   );
-  if (kind !== 'subtitle') await enqueue(ctx, 'probe', { projectId, assetId: id, dedupeKey: `probe:${id}` });
+  if (kind !== 'subtitle') await enqueue(ctx, 'probe', { projectId, userId, assetId: id, dedupeKey: `probe:${id}` });
   await audit(ctx, userId, projectId, 'asset.upload', { assetId: id, kind, size });
   await ctx.db.query('UPDATE projects SET updated_at=now() WHERE id=$1', [projectId]);
   const { storage_key: _k, sha256: _s, ...safe } = row!;
@@ -209,7 +209,7 @@ export function registerAssetRoutes(app: FastifyInstance, ctx: Ctx) {
   app.post('/api/assets/:id/retry', async (req) => {
     const { asset, project } = await requireAsset(ctx, req, (req.params as { id: string }).id, 'write');
     await ctx.db.query(`UPDATE assets SET status='processing', error=NULL WHERE id=$1`, [asset.id]);
-    return enqueue(ctx, 'probe', { projectId: project.id, assetId: asset.id, dedupeKey: `probe:${asset.id}` });
+    return enqueue(ctx, 'probe', { projectId: project.id, userId: req.user!.id, assetId: asset.id, dedupeKey: `probe:${asset.id}` });
   });
 
   // Streams original or derived files, with HTTP Range support for seeking.
@@ -238,7 +238,7 @@ export function registerAssetRoutes(app: FastifyInstance, ctx: Ctx) {
     const { asset, project } = await requireAsset(ctx, req, (req.params as { id: string }).id, 'write');
     if (asset.kind !== 'video' && asset.kind !== 'audio') throw new HttpError(400, 'Only audio and video can be analyzed', 'validation');
     const body = parse(z.object({ sceneThreshold: z.number().min(0.05).max(0.9).default(0.3), noiseDb: z.number().min(-90).max(-10).nullable().default(null) }), req.body ?? {});
-    return enqueue(ctx, 'analyze', { projectId: project.id, assetId: asset.id, payload: body, dedupeKey: `analyze:${asset.id}` });
+    return enqueue(ctx, 'analyze', { projectId: project.id, userId: req.user!.id, assetId: asset.id, payload: body, dedupeKey: `analyze:${asset.id}` });
   });
 
   app.post('/api/assets/:id/transcribe', async (req) => {

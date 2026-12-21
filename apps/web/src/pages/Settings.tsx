@@ -65,6 +65,73 @@ function KeyField({ label, name, provider, view, onSave, help }: {
   );
 }
 
+interface MyClaude { kind: 'key' | 'account' | null; hint: string | null; usesComputer: boolean; canSignInHere: boolean; signingIn: boolean }
+const HERE_ONLY = 'Signing in with a Claude account works only on the computer EDIT2 runs on for now. Use an API key here.';
+
+/** Each person's own Claude, which does their editing: a Claude account they sign in to on Anthropic's page, or an API key. */
+function YourClaude() {
+  const qc = useQueryClient();
+  // While a sign-in is open in the browser, ask again every 2 seconds until it ends.
+  const q = useQuery({ queryKey: ['my-claude'], queryFn: () => api.get<MyClaude>('/api/me/claude'), refetchInterval: (query) => (query.state.data?.signingIn ? 2000 : false) });
+  const [key, setKey] = useState('');
+  const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [busy, setBusy] = useState<'key' | 'sign-in' | 'check' | 'remove' | null>(null);
+  const signedIn = q.data?.signingIn;
+  useEffect(() => { if (signedIn === false) void qc.invalidateQueries({ queryKey: ['providers'] }); }, [signedIn, qc]);
+  const act = async (what: NonNullable<typeof busy>, run: () => Promise<MyClaude | void>) => {
+    setBusy(what);
+    setResult(null);
+    try {
+      const v = await run();
+      if (v) qc.setQueryData(['my-claude'], v);
+      void qc.invalidateQueries({ queryKey: ['providers'] });
+    } catch (e) { setResult({ ok: false, message: (e as Error).message }); } finally { setBusy(null); }
+  };
+  if (q.isLoading) return <Spinner label="Loading your Claude" />;
+  if (q.isError || !q.data) return <ErrorNote error={q.error} />;
+  const c = q.data;
+  const badge = c.kind === 'key' ? <Badge tone="ok"><KeyRound size={11} />API key {c.hint}</Badge>
+    : c.kind === 'account' ? <Badge tone="ok">Claude account</Badge>
+      : c.usesComputer ? <Badge tone="info">This computer's Claude</Badge> : <Badge tone="warn">Not connected</Badge>;
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center gap-2"><span className="text-dim">Your edits run on</span>{badge}</div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div className="rounded-[var(--radius-sm)] border border-line px-3 py-3 flex flex-col gap-2">
+          <span className="font-medium">Claude account</span>
+          <p className="text-[12px] text-dim">Uses your Pro, Max, Ultra or Team plan. You sign in on Anthropic's own page.</p>
+          <div><Button busy={busy === 'sign-in'} disabled={!c.canSignInHere || c.signingIn}
+            onClick={() => void act('sign-in', () => api.post<MyClaude>('/api/me/claude/sign-in'))}>Sign in with Claude</Button></div>
+          {c.signingIn && <p className="text-[12px] text-info" role="status">Finish signing in in the browser window that opened.</p>}
+          {!c.canSignInHere && <p className="text-[12px] text-faint">{HERE_ONLY}</p>}
+        </div>
+        <div className="rounded-[var(--radius-sm)] border border-line px-3 py-3 flex flex-col gap-2">
+          <span className="font-medium">API key</span>
+          <p className="text-[12px] text-dim">Billed to your Claude Console account.</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <Input type="password" autoComplete="off" spellCheck={false} placeholder={c.kind === 'key' ? 'Paste a new key to replace it' : 'Paste API key'} value={key}
+              onChange={(e) => { setKey(e.target.value); setResult(null); }} className="flex-1 min-w-48 tc" aria-label="Claude API key" />
+            <Button variant="primary" busy={busy === 'key'} disabled={key.trim().length < 8}
+              onClick={() => void act('key', async () => { const v = await api.put<MyClaude>('/api/me/claude/key', { apiKey: key.trim() }); setKey(''); return v; })}>Save key</Button>
+          </div>
+        </div>
+      </div>
+      {(c.kind || c.usesComputer) && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button busy={busy === 'check'} onClick={() => void act('check', async () => {
+            const s = await api.post<{ available: boolean; authenticated: boolean; reason: string }>('/api/me/claude/check');
+            setResult({ ok: s.available && s.authenticated, message: s.reason });
+          })}>Check</Button>
+          {c.kind && <Button variant="ghost" busy={busy === 'remove'} onClick={() => {
+            if (confirm(c.kind === 'account' ? 'Sign your Claude account out of EDIT2?' : 'Remove your API key from EDIT2?')) void act('remove', () => api.del<MyClaude>('/api/me/claude'));
+          }}>Remove</Button>}
+        </div>
+      )}
+      <TestResult r={result} />
+    </div>
+  );
+}
+
 export function SettingsPage() {
   const me = useMe();
   const qc = useQueryClient();
@@ -192,6 +259,8 @@ export function SettingsPage() {
               </Panel>
             </>
           ))}
+
+          <Panel title="Your Claude"><YourClaude /></Panel>
 
           <Panel title="Your account">
             <div className="flex flex-col gap-4">

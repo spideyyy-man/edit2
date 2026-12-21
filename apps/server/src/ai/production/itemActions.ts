@@ -179,6 +179,7 @@ async function redo(
   if (stage.stage_key === 'broll') {
     const query = asked ?? (item.query as string | undefined);
     if (!query) throw new Refused('Say what to search for.');
+    if (providers.connect) throw new Refused(providers.connect);
     const stock = (deps.stock ?? stockProviders(ctx.cfg)).filter((p) => p.kinds.includes('video') || p.kinds.includes('image'));
     if (!stock.length) throw new Refused('No stock source is on (PEXELS_API_KEY or MEDIA_REMOTE_ENABLED=true). Swap in a clip of your own instead.');
     const { width, height, settings } = await projectFrame(ctx, production.project_id);

@@ -10,6 +10,7 @@
 - **Client review and delivery.** A review link (14 days, revocable, no account needed) shows the client the latest finished export; they approve or ask for changes under their name, and that answer lands in the production's history. *Mark delivered* records what went out, when and to whom.
 - **Revision history.** Each stage lists its earlier versions with their approvals; any one can be opened next to the current work and restored. Later stages built on the replaced version are redone.
 - **Security hardening** after a pre-release review: see `SECURITY.md`. A studio worker can no longer get the helper to load a file it wrote; workers no longer inherit the server's secrets.
+- **Each person's own Claude.** Settings has a *Your Claude* card: sign in with a Claude account (on Anthropic's own page, on the computer EDIT2 runs on) or save an API key. Productions, clips, shot descriptions and "revise by description" run on the Claude of the person whose work it is, also when a teammate approves a step; one person's usage limit pauses only their work.
 - **Rough edges**: the productions list shows a failed stage; the production header no longer overlaps between 768 and 1536 px; dialogs are named for screen readers; phone toasts no longer cover the buttons just pressed.
 
 **Upgrading**
@@ -19,6 +20,7 @@
 - Uploads must leave `MIN_FREE_DISK_MB` (2048) free and one person may have `MAX_OPEN_UPLOADS` (8) uploads in progress.
 - Claude Code workers no longer receive `ANTHROPIC_API_KEY` (or any server secret): they run on the signed-in subscription.
 - `/api/health` now reports only whether Claude Code is available, and `/api/providers` needs a signed-in user.
+- Only the administrator still uses this computer's Claude Code. Everyone else connects their own under *Your Claude* before AI steps run for them. Jobs record whose work they are (migration 14); older jobs and productions without a person keep using this computer's.
 
 ## 0.9.0 (unreleased): the film crew
 Design: `docs/superpowers/specs/2026-12-12-edit2-film-crew-design.md`, plan: `docs/superpowers/plans/2026-12-12-edit2-film-crew.md`.

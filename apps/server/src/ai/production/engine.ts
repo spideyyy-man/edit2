@@ -233,7 +233,7 @@ export async function enqueueStage(ctx: Ctx, production: ProductionRow, stageKey
   const wasApproved = stage.status === 'APPROVED';
   const nextVersion = stage.version + 1;
   const job = await enqueue(ctx, 'production_stage', {
-    projectId: production.project_id,
+    projectId: production.project_id, userId: production.created_by,
     payload: { productionId: production.id, stageId: stage.id, version: nextVersion },
     dedupeKey: `prodstage:${stage.id}:v${nextVersion}`,
     maxAttempts: 1,
@@ -358,7 +358,7 @@ async function park(ctx: Ctx, stageId: string, reason: string, resumeAt: Date, j
     [stage.production_id, reason, resumeAt.toISOString()]);
   if (!p) return false;
   await enqueue(ctx, 'production_resume', {
-    projectId: p.project_id, payload: { productionId: p.id }, dedupeKey: `prodresume:${p.id}:${jobAt.getTime()}`,
+    projectId: p.project_id, userId: p.created_by, payload: { productionId: p.id }, dedupeKey: `prodresume:${p.id}:${jobAt.getTime()}`,
     maxAttempts: 1, runAfter: jobAt,
   });
   await logEvent(ctx, p.id, stage.stage_key, 'warn', `${reason.replace(/\.$/, '')}. Stage "${stage.title}" will run again then.`);

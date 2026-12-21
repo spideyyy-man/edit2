@@ -4,7 +4,7 @@ import {
   StageModeSchema, StageReviewSchema, type ApprovalPreset, type ProductionScenario,
 } from '@cutroom/shared';
 import { audit, HttpError, parse, requireProject, requireUser, uuidParam, type Ctx } from '../http';
-import type { Providers } from '../providers';
+import { providersFor, type Providers } from '../providers';
 import { mediaCapabilities } from '../providers/media';
 import {
   cancelProduction, consumingStages, createProductionRecord, decideStage, enqueueStage, firstApplicableStage, getProduction,
@@ -55,7 +55,7 @@ async function productionView(ctx: Ctx, providers: Providers, production: Produc
   const [client] = production.client_id ? await ctx.db.query<{ id: string; name: string }>('SELECT id, name FROM clients WHERE id=$1', [production.client_id]) : [];
   const [proj] = await ctx.db.query<{ workspace_id: string }>('SELECT workspace_id FROM projects WHERE id=$1', [production.project_id]);
   return {
-    production, workspaceId: proj?.workspace_id ?? null, client: client ?? null, events, producedAssets, approvals, capabilities: await mediaCapabilities(ctx.cfg, providers),
+    production, workspaceId: proj?.workspace_id ?? null, client: client ?? null, events, producedAssets, approvals, capabilities: await mediaCapabilities(ctx.cfg, await providersFor(providers, production.created_by)),
     stages: stages.map((s) => ({ ...s, mode_locked: s.approval_mode !== null && !isDepartment(s) })),
     reviewCount: stages.filter((s) => s.needs_review).length,
   };
@@ -66,8 +66,7 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
   const stockKey = stockSignKey(loadKey(ctx.cfg.dataDir));
   // Media provider capability discovery (what can actually be generated/sourced, with setup help).
   app.get('/api/media/capabilities', async (req) => {
-    requireUser(req);
-    return await mediaCapabilities(ctx.cfg, providers);
+    return await mediaCapabilities(ctx.cfg, await providersFor(providers, requireUser(req).id));
   });
 
   // List the current user's productions (across every project they can access).
@@ -156,7 +155,7 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
   app.post('/api/productions/:pid/resume', async (req) => {
     const production = await requireProduction(ctx, req, (req.params as Params).pid, 'write');
     if (production.status === 'paused') {
-      providers.claude?.clearUsageLimit();
+      (await providersFor(providers, production.created_by)).claude?.clearUsageLimit();
       if (await resumeProduction(ctx, providers, production.id, 'by user'))
         await audit(ctx, req.user!.id, production.project_id, 'production.resume', { productionId: production.id });
     }
@@ -241,7 +240,7 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
     const production = await requireProduction(ctx, req, params.pid, 'write');
     const index = z.coerce.number().int().min(0).max(200).parse(params.index);
     const { note } = parse(z.object({ note: z.string().trim().min(1).max(500).optional() }), req.body ?? {});
-    const res = await regenerateSceneVisual(ctx, production, index, providers, note);
+    const res = await regenerateSceneVisual(ctx, production, index, await providersFor(providers, production.created_by), note);
     if (!res.ok) throw new HttpError(409, res.reason, 'conflict');
     return productionView(ctx, providers, (await getProduction(ctx, production.id))!);
   });
@@ -259,7 +258,7 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
       if (!ref) throw new HttpError(409, 'This selection is invalid or has expired — search again.', 'bad_ref');
       change = { action: 'swap', ref };
     }
-    const res = await changeItem(ctx, providers, production, String(params.key), String(params.item), change);
+    const res = await changeItem(ctx, await providersFor(providers, production.created_by), production, String(params.key), String(params.item), change);
     if (!res.ok) throw new HttpError(409, res.reason, 'conflict');
     await audit(ctx, req.user!.id, production.project_id, 'production.item', { productionId: production.id, stage: params.key, item: params.item, action: body.action });
     return productionView(ctx, providers, (await getProduction(ctx, production.id))!);

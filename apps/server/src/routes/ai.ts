@@ -1,8 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { ProductionScenarioSchema, ProjectSettingsSchema } from '@cutroom/shared';
-import { parse, requireProject, requireUser, type Ctx } from '../http';
-import type { Providers } from '../providers';
+import { HttpError, parse, requireProject, requireUser, type Ctx } from '../http';
+import { providersFor, type Providers } from '../providers';
 import { classifyIntake, type AssetSummary } from '../ai/intake';
 import { proposeConcept } from '../ai/creative';
 import { assetSummaries as buildSummaries, projectAssets } from '../ai/production/stages';
@@ -22,17 +22,14 @@ async function assetSummaries(ctx: Ctx, projectId: string): Promise<AssetSummary
  * All reasoning runs through the LOCAL Claude Code CLI (no API key); results degrade honestly.
  */
 export function registerAiRoutes(app: FastifyInstance, ctx: Ctx, providers: Providers) {
-  app.get('/api/claude/status', async (req) => {
-    requireUser(req);
-    return providers.status.claude;
-  });
+  app.get('/api/claude/status', async (req) => (await providersFor(providers, requireUser(req).id)).status.claude);
 
   // Runs a controlled, side-effect-free task against the local CLI to confirm auth. Costs a little.
   app.post('/api/claude/verify', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req) => {
-    requireUser(req);
-    if (!providers.claude) return providers.status.claude;
-    const s = await providers.claude.checkStatus({ probeTask: true });
-    providers.status.claude = s;
+    const mine = await providersFor(providers, requireUser(req).id);
+    if (!mine.claude) return mine.status.claude;
+    const s = await mine.claude.checkStatus({ probeTask: true });
+    if (mine.claude === providers.claude) providers.status.claude = s; // the computer's own
     return s;
   });
 
@@ -46,6 +43,8 @@ export function registerAiRoutes(app: FastifyInstance, ctx: Ctx, providers: Prov
 
   app.post('/api/projects/:id/creative/concept', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) => {
     const p = await requireProject(ctx, req, (req.params as P).id, 'write');
+    const { claude, connect } = await providersFor(providers, req.user!.id);
+    if (connect) throw new HttpError(409, connect, 'connect_claude');
     const settings = ProjectSettingsSchema.parse(p.settings ?? {});
     const summaries = await assetSummaries(ctx, p.id);
     const intake = classifyIntake({ assets: summaries, idea: settings.brief });
@@ -55,7 +54,7 @@ export function registerAiRoutes(app: FastifyInstance, ctx: Ctx, providers: Prov
     const transcriptExcerpt = tr?.segments?.length ? tr.segments.map((s) => s.text).join(' ').slice(0, 4000) : undefined;
     const descriptions = summaries.map((s) => `${s.kind}/${s.role}, ${Math.round(s.durationSec)}s`);
 
-    const creative = await proposeConcept(providers.claude, {
+    const creative = await proposeConcept(claude, {
       scenario: intake.scenario, settings, assetSummaries: descriptions, transcriptExcerpt,
     });
     return { intake, creative };

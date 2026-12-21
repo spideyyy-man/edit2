@@ -6,7 +6,8 @@ import { enqueue, PermanentError, type Handler, type JobContext } from '../../jo
 import type { TranscriptSeg } from '../../editing';
 import { MediaError } from '../../media/ffmpeg';
 import { detectFaces, faceCenter, transcribeHandler } from '../../processing';
-import type { Providers } from '../../providers';
+import { ClaudeRefusedError } from '../../claude/controller';
+import { providersFor, type Providers } from '../../providers';
 import { downloadLink, downloadYoutube, MAX_SOURCE_SEC, parseSource, SourceError } from '../../providers/sourceVideo';
 import { ingestFile } from '../../routes/assets';
 import { sha256File } from '../../routes/uploads';
@@ -23,8 +24,8 @@ export interface ClipRow {
   status: 'proposed' | 'approved' | 'dismissed'; export_id: string | null;
 }
 
-export const enqueueRun = (ctx: Ctx, run: Pick<ClipRun, 'id' | 'project_id' | 'asset_id'>, o: { runAfter?: Date; timeoutMs?: number; dedupeKey?: string } = {}) =>
-  enqueue(ctx, 'clips', { projectId: run.project_id, assetId: run.asset_id ?? undefined, payload: { runId: run.id }, ...o });
+export const enqueueRun = (ctx: Ctx, run: Pick<ClipRun, 'id' | 'project_id' | 'asset_id' | 'created_by'>, o: { runAfter?: Date; timeoutMs?: number; dedupeKey?: string } = {}) =>
+  enqueue(ctx, 'clips', { projectId: run.project_id, userId: run.created_by, assetId: run.asset_id ?? undefined, payload: { runId: run.id }, ...o });
 
 export const clipsHandler = (providers: Providers): Handler => async (jc) => {
   const { runId, clipId, exportId } = jc.job.payload as { runId?: string; clipId?: string; exportId?: string };
@@ -66,7 +67,8 @@ async function walkRun(jc: JobContext, providers: Providers, runId: string) {
     if (!segs?.length) throw new PermanentError('No speech was heard in that video. Clips are chosen from what is said.');
     await to('finding');
     await jc.progress(0.8);
-    const found = await findClips(providers.claude, segs, duration, jc.signal);
+    const { claude, connect } = await providersFor(providers, run.created_by);
+    const found = await findClips(claude, segs, duration, jc.signal, connect && 'Your Claude is not connected');
     if (!found.ideas.length) throw new PermanentError(`No stretch of speech is at least ${CLIP_MIN_SEC} seconds long.`);
     await jc.db.tx(async (t) => {
       // Finding again replaces only what nobody has decided on.
@@ -79,7 +81,7 @@ async function walkRun(jc: JobContext, providers: Providers, runId: string) {
     return { clips: found.ideas.length, method: found.method };
   } catch (e) {
     if (jc.signal.aborted) throw e; // a stopped server: the job runs again
-    const known = e instanceof PermanentError || e instanceof MediaError || e instanceof SourceError || e instanceof HttpError;
+    const known = e instanceof PermanentError || e instanceof MediaError || e instanceof SourceError || e instanceof HttpError || e instanceof ClaudeRefusedError;
     if (!known) await jc.log((e as Error).stack ?? String(e), 'error');
     await to('failed', { error: known ? (e as Error).message : 'Something went wrong while finding clips. The server log has the details.' });
     throw new PermanentError((e as Error).message);

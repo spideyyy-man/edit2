@@ -472,4 +472,19 @@ CREATE TABLE clips (
 );
 CREATE INDEX clips_run_idx ON clips(run_id);
 `,
+  // 14: each person's own Claude (design 2026-12-20, part 1): an encrypted API key, or a sign-in the claude program keeps in
+  // that person's folder. revision changes on every save, so a running server drops its old controller. A job belongs to the
+  // person whose Claude it uses; NULL on jobs queued before this.
+  `
+CREATE TABLE claude_connections (
+  user_id uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  kind text NOT NULL CHECK (kind IN ('key','account')),
+  secret text,
+  hint text,
+  revision uuid NOT NULL DEFAULT gen_random_uuid(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CHECK ((kind = 'key') = (secret IS NOT NULL))
+);
+ALTER TABLE jobs ADD COLUMN user_id uuid REFERENCES users(id) ON DELETE SET NULL;
+`,
 ];

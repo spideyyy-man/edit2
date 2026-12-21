@@ -191,6 +191,20 @@ export interface Providers {
   /** Test seam for the film crew's runner (fake worker, fixtures). Unset in production, so the crew runs on local Claude Code. */
   crewDeps?: RunnerDeps;
   status: ProviderStatus;
+  /** Swaps in one person's own Claude (claude/connections.ts). Call it through providersFor, where work starts. */
+  forUser?: (base: Providers, userId: string | null) => Promise<Providers>;
+  /** Set when this person must connect a Claude first, with the text that says so; `claude` is then null. */
+  connect?: string;
+}
+
+/** The providers to run this person's work with. */
+export async function providersFor(p: Providers, userId: string | null): Promise<Providers> {
+  return p.forUser ? p.forUser(p, userId) : p;
+}
+
+/** Vision: prefer the CLI (no key needed); fall back to an Anthropic key only if one is set. */
+export function visionFor(cfg: Config, claude: ClaudeController | null): VisionProvider | null {
+  return claude ? claudeCodeVision(cfg, claude) : cfg.anthropicApiKey ? anthropicVision(cfg) : null;
 }
 
 export async function detectProviders(cfg: Config): Promise<Providers> {
@@ -216,14 +230,11 @@ export async function detectProviders(cfg: Config): Promise<Providers> {
     if (!claudeStatus.available) claude = null;
   }
 
-  // Vision: prefer the local CLI (no key needed); fall back to an Anthropic key only if one is set.
-  let vision: VisionProvider | null = null;
+  const vision = visionFor(cfg, claude);
   let vReason: string;
-  if (claude && claudeStatus.available) {
-    vision = claudeCodeVision(cfg, claude);
+  if (claude) {
     vReason = 'Local Claude Code (subscription auth; no API key). Shot descriptions run on demand.';
   } else if (cfg.anthropicApiKey) {
-    vision = anthropicVision(cfg);
     vReason = 'Anthropic vision (API key configured; use Test in Settings to verify it)';
   } else {
     vReason = 'No vision provider. Install/sign in to Claude Code, or add an Anthropic key in Settings. Add descriptions and tags manually meanwhile.';

@@ -1,7 +1,7 @@
 import os from 'node:os';
 import { PermanentError, type Handler } from '../../jobs';
 import { rethrowIfLimit, UsageLimitError } from '../../claude/controller';
-import type { Providers } from '../../providers';
+import { providersFor, type Providers } from '../../providers';
 import {
   completeStage, failStage, getProduction, getStages, logEvent, pauseForMemory, pauseProduction, resumeProduction, upstreamOutputs,
   type ExecCtx, type StageExecutor, type StageOutcome, type StageRegistry, type StageRow,
@@ -70,6 +70,12 @@ export function buildProductionHandler(providers: Providers, registry: StageRegi
       await failStage(jc, stageId, `No executor registered for stage "${stage.stage_key}"`);
       return { stage: stage.stage_key, failed: true };
     }
+    // The creator's Claude, also when a teammate approved the step before. An export renders an approved film and needs none.
+    const mine = await providersFor(providers, production.created_by);
+    if (mine.connect && stage.stage_key !== 'export') {
+      await failStage(jc, stageId, mine.connect);
+      return { stage: stage.stage_key, failed: true };
+    }
     const inCloud = stage.stage_key === 'export' && (await projectFrame(jc, production.project_id)).settings.renderIn === 'cloud';
     if (!inCloud && (HEAVY_STAGES.has(stage.stage_key) || (stage.stage_key === 'sound' && isCrew(production)))) {
       const free = Math.floor(freeMemBytes() / 1024 / 1024);
@@ -90,7 +96,7 @@ export function buildProductionHandler(providers: Providers, registry: StageRegi
     if (!stage.paused_run) await jc.db.query('DELETE FROM production_shot_cache WHERE production_id=$1 AND stage_key=$2', [productionId, stage.stage_key]);
     const stages = await getStages(jc, productionId);
     const ec: ExecCtx = {
-      ctx: jc, providers, production, stage, signal: jc.signal,
+      ctx: jc, providers: mine, production, stage, signal: jc.signal,
       upstream: upstreamOutputs(stages),
       log: (m, l) => jc.log(m, l),
       progress: (f) => jc.progress(f),
@@ -99,7 +105,7 @@ export function buildProductionHandler(providers: Providers, registry: StageRegi
       let outcome = await exec(ec);
       const critics = stage.requires_approval && !outcome.skip ? recipeFor(production.scenario)?.critics?.[stage.stage_key] ?? [] : [];
       if (critics.length) outcome = await critiqueAndRevise(ec, exec, outcome, critics);
-      await completeStage(jc, providers, stageId, outcome);
+      await completeStage(jc, mine, stageId, outcome);
       return { stage: stage.stage_key, ok: true };
     } catch (e) {
       if (e instanceof UsageLimitError) {

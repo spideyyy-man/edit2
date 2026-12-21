@@ -1,7 +1,7 @@
 # EDIT2
 
 A unified professional video production app: a manual multitrack editor **and** an AI Production mode
-powered by your **local Claude Code** (no API key). Upload footage/audio — or just an idea — then sync,
+powered by **Claude Code**: this computer's, or each person's own Claude (see below). Upload footage/audio — or just an idea — then sync,
 cut, caption, add graphics, mix, check and export a real MP4. Every AI/rule decision is inspectable and
 editable. Built as an isolated fork of the proven `EDIT` engine; see **`EDIT2_HANDOFF.md`** for exactly
 what works, what is scaffolded, and what is blocked.
@@ -24,6 +24,19 @@ npm run dev            # API on :8799, Vite on :5273 (proxies /api)
 ```
 
 With no `DATABASE_URL`, an embedded Postgres (PGlite) is created under `./data`. First start takes ~1 minute while it initialises. Internal package scope is `@cutroom/*`; brand is `BRAND_NAME` (default `EDIT2`).
+
+## Your own Claude
+
+Each person connects their own Claude in **Settings → Your Claude**, and all their AI work (productions, clips, shot
+descriptions, "revise by description") runs on it:
+
+- **Claude account**: uses their Pro, Max, Ultra or Team plan. They sign in on Anthropic's own page, which opens in a
+  browser on the computer EDIT2 runs on, so for now this works only there. EDIT2 never sees the password or the sign-in.
+- **API key**: billed to their Claude Console account. The key is checked with Anthropic (free) and stored encrypted.
+
+The administrator's work uses this computer's signed-in Claude Code unless they connect their own. Everyone else needs
+their own: without it a step stops and asks them to connect (an export still renders, and Clips falls back to simple rules).
+Sign-ins are kept in `DATA_DIR/claude/<user id>`, one folder per person.
 
 ## Clips
 

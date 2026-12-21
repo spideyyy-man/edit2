@@ -5,7 +5,7 @@ import { DELIVERY_PROFILES, ExportSettingsSchema, ProjectSettingsSchema } from '
 import { clipTimeline, enqueueRun, type ClipRow, type ClipRun } from '../ai/clips/job';
 import { audit, HttpError, parse, requireAsset, requireProject, requireUser, uuidParam, type Ctx } from '../http';
 import { enqueue, PermanentError } from '../jobs';
-import type { Providers } from '../providers';
+import { providersFor, type Providers } from '../providers';
 import { parseSource, SourceError, ytDlpCommand } from '../providers/sourceVideo';
 import { ensureDiskRoom } from './assets';
 import { createProject, loadTimeline, saveTimeline } from './projects';
@@ -55,13 +55,14 @@ export function registerClipRoutes(app: FastifyInstance, ctx: Ctx, providers: Pr
       `${RUN.replace('SELECT r.*,', `SELECT r.*, (SELECT count(*)::int FROM clips c WHERE c.run_id=r.id AND c.status<>'dismissed') AS clips,
          (SELECT count(*)::int FROM clips c JOIN exports e ON e.id=c.export_id WHERE c.run_id=r.id AND e.status='succeeded') AS reels,`)}
        JOIN workspace_members m ON m.workspace_id=p.workspace_id AND m.user_id=$1 WHERE p.deleted_at IS NULL ORDER BY r.created_at DESC LIMIT 100`, [user.id]);
-    const s = providers.status;
+    const mine = await providersFor(providers, user.id);
+    const s = mine.status;
     return {
       runs: runs.map(shown),
       can: {
         youtube: { available: !!(await ytDlpCommand(ctx.cfg)), reason: 'YouTube links need yt-dlp on this computer. Uploads and direct video links work without it.' },
         transcribe: { available: !!providers.transcription, reason: s.transcription.reason },
-        claude: { available: !!providers.claude, reason: s.claude.reason },
+        claude: { available: !!mine.claude, reason: s.claude.reason },
       },
     };
   });
@@ -130,7 +131,7 @@ export function registerClipRoutes(app: FastifyInstance, ctx: Ctx, providers: Pr
       await t.query('INSERT INTO exports(id, project_id, settings, timeline_revision) VALUES ($1,$2,$3,$4)', [exportId, run.project_id, JSON.stringify(settings), revision]);
       await t.query(`UPDATE clips SET export_id=$2, status='approved' WHERE id=$1`, [clip.id, exportId]);
     });
-    const job = await enqueue(ctx, 'clips', { projectId: run.project_id, payload: { clipId: clip.id, exportId } });
+    const job = await enqueue(ctx, 'clips', { projectId: run.project_id, userId: run.created_by, payload: { clipId: clip.id, exportId } });
     await ctx.db.query('UPDATE exports SET job_id=$2 WHERE id=$1 AND job_id IS NULL', [exportId, job.id]);
     await audit(ctx, req.user!.id, run.project_id, 'clips.make', { clipId: clip.id, exportId });
     return view(run.id);

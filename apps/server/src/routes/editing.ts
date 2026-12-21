@@ -12,7 +12,7 @@ import { loudnessEnvelope } from '../media/ffmpeg';
 import { loadTimeline, saveTimeline } from './projects';
 import { projectQc } from '../qc';
 import { serveStored } from './assets';
-import type { Providers } from '../providers';
+import { providersFor, type Providers } from '../providers';
 import { cloudStatus } from '../render/cloud';
 import { applyRevision, describeTimeline, proposeRevision, protectedClipIds } from '../ai/timelineRevise';
 
@@ -25,18 +25,20 @@ async function transcriptsFor(ctx: Ctx, projectId: string): Promise<Map<string, 
 }
 
 export function registerEditingRoutes(app: FastifyInstance, ctx: Ctx, providers: Providers) {
-  app.get('/api/providers', async (req) => { requireUser(req); return providers.status; });
+  app.get('/api/providers', async (req) => (await providersFor(providers, requireUser(req).id)).status);
 
   // ----- Revise by description: Claude proposes operations, the server validates and applies them -----
   app.post('/api/projects/:id/revise', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) => {
     const p = await requireProject(ctx, req, (req.params as P).id, 'write');
     const { instruction } = parse(z.object({ instruction: z.string().trim().min(3).max(1000) }), req.body);
+    const { claude, connect } = await providersFor(providers, req.user!.id);
+    if (connect) throw new HttpError(409, connect, 'connect_claude');
     const tl = await loadTimeline(ctx, p.id);
     const assets = await ctx.db.query<{ id: string; name: string; kind: string; metadata: { hasAudio?: boolean } | null }>(
       'SELECT id, name, kind, metadata FROM assets WHERE project_id=$1', [p.id]);
     const names = new Map(assets.map((a) => [a.id, a.name]));
     const prot = protectedClipIds(tl.data, new Set(assets.filter((a) => a.kind === 'audio' || a.metadata?.hasAudio).map((a) => a.id)));
-    const proposal = await proposeRevision(providers.claude, {
+    const proposal = await proposeRevision(claude, {
       instruction, timeline: describeTimeline(tl.data, prot, names), settings: ProjectSettingsSchema.parse(p.settings ?? {}),
     });
     if (!proposal.ok) throw new HttpError(503, proposal.reason, 'claude_unavailable');
@@ -143,7 +145,7 @@ export function registerEditingRoutes(app: FastifyInstance, ctx: Ctx, providers:
     const want = b.noiseDb ?? null;
     const mismatch = want === null ? sil.data.auto !== true : sil.data.noiseDb === null || Math.abs(sil.data.noiseDb - want) > 0.01;
     if (mismatch) {
-      await enqueue(ctx, 'analyze', { projectId: p.id, assetId: speechAsset, payload: want === null ? {} : { noiseDb: want }, dedupeKey: `analyze:${speechAsset}` });
+      await enqueue(ctx, 'analyze', { projectId: p.id, userId: req.user!.id, assetId: speechAsset, payload: want === null ? {} : { noiseDb: want }, dedupeKey: `analyze:${speechAsset}` });
       throw new HttpError(409, `Re-analysing silence at ${want === null ? 'auto' : `${want} dB`}; try again when the analysis job finishes.`, 'analysis_pending');
     }
     const usedDb = sil.data.effectiveNoiseDb ?? sil.data.noiseDb;

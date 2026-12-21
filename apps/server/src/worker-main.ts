@@ -7,6 +7,7 @@ import { buildHandlers } from './processing';
 import { clipsHandler } from './ai/clips/job';
 import { renderHandler } from './render/render';
 import { detectProviders } from './providers';
+import { ClaudeConnections } from './claude/connections';
 import { SettingsService } from './settings';
 
 const cfg = loadConfig();
@@ -15,6 +16,8 @@ const db = await openDb(cfg.databaseUrl, cfg.dataDir);
 await migrate(db);
 const ctx = { cfg, db, storage: makeStorage(cfg) };
 const providers = await detectProviders(cfg);
+const connections = new ClaudeConnections(ctx);
+providers.forUser = (base, userId) => connections.forUser(base, userId);
 const settings = new SettingsService(ctx, providers);
 await settings.refresh(true);
 const worker = new Worker(ctx, buildHandlers(providers, { render: renderHandler, clips: clipsHandler(providers) }), cfg.workerConcurrency, () => settings.refresh());

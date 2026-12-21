@@ -113,10 +113,9 @@ export function clipPrompt(sents: Sentence[], max: number): string {
   ].join('\n');
 }
 
-export async function findClips(ctl: ClaudeController | null, segs: TranscriptSeg[], duration: number, signal?: AbortSignal): Promise<Found> {
+export async function findClips(ctl: ClaudeController | null, segs: TranscriptSeg[], duration: number, signal?: AbortSignal, why = 'Local Claude Code is not available'): Promise<Found> {
   const sents = sentences(segs);
   const max = wanted(duration);
-  let why = 'Local Claude Code is not available';
   if (ctl && sents.length) {
     try {
       const { data, result } = await ctl.runJson<{ clips?: unknown }>(clipPrompt(sents, max), { model: 'claude-sonnet-5-5', timeoutMs: 300_000, signal });

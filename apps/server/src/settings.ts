@@ -172,7 +172,7 @@ async function requireAdmin(ctx: Ctx, req: FastifyRequest) {
   return user;
 }
 
-async function probeProvider(kind: 'openai' | 'anthropic' | 'whisper', ctx: Ctx, key: string | undefined): Promise<{ ok: boolean; message: string }> {
+export async function probeProvider(kind: 'openai' | 'anthropic' | 'whisper', ctx: Ctx, key: string | undefined): Promise<{ ok: boolean; message: string }> {
   const timeout = AbortSignal.timeout(15_000);
   try {
     if (kind === 'whisper') {

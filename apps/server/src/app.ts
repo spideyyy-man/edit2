@@ -19,6 +19,7 @@ import { registerUploadRoutes } from './routes/uploads';
 import { registerTeamRoutes } from './routes/team';
 import { registerSettingsRoutes, SettingsService } from './settings';
 import { registerAiRoutes } from './routes/ai';
+import { registerOwnClaudeRoutes } from './routes/ownClaude';
 import { registerProductionRoutes } from './routes/production';
 import { registerReviewRoutes } from './routes/review';
 import { registerClipRoutes } from './routes/clips';
@@ -29,7 +30,8 @@ import { Worker } from './jobs';
 import { buildHandlers } from './processing';
 import { renderHandler } from './render/render';
 import { buildProductionHandler, buildProductionResumeHandler } from './ai/production/handler';
-import { UsageLimitError } from './claude/controller';
+import { ClaudeRefusedError, UsageLimitError } from './claude/controller';
+import { ClaudeConnections } from './claude/connections';
 import { detectProviders, type Providers } from './providers';
 
 export interface App {
@@ -37,6 +39,7 @@ export interface App {
   ctx: Ctx;
   worker: Worker | null;
   providers: Providers;
+  connections: ClaudeConnections;
   close(): Promise<void>;
 }
 
@@ -47,6 +50,8 @@ export async function buildApp(cfg: Config, opts: { startWorker?: boolean } = {}
   const storage = makeStorage(cfg);
   const ctx: Ctx = { cfg, db, storage };
   const providers = await detectProviders(cfg);
+  const connections = new ClaudeConnections(ctx);
+  providers.forUser = (base, userId) => connections.forUser(base, userId);
   const settings = new SettingsService(ctx, providers);
   await settings.refresh(true); // admin settings from the DB override environment variables
 
@@ -78,6 +83,7 @@ export async function buildApp(cfg: Config, opts: { startWorker?: boolean } = {}
     // Claude's usage limit: calls fail until it resets, so say when rather than 500.
     if (err instanceof UsageLimitError)
       return reply.status(429).header('Retry-After', Math.max(1, Math.ceil((err.resetsAt.getTime() - Date.now()) / 1000))).send({ error: err.message, code: 'usage_limit', resetsAt: err.resetsAt.toISOString() });
+    if (err instanceof ClaudeRefusedError) return reply.status(409).send({ error: err.message, code: 'claude_refused' });
     if (err instanceof ZodError) return reply.status(400).send({ error: err.issues.map((i) => i.message).join('; '), code: 'validation' });
     const status = (err as { statusCode?: number }).statusCode;
     if (status && status < 500) return reply.status(status).send({ error: (err as Error).message, code: (err as { code?: string }).code ?? 'error' });
@@ -100,6 +106,7 @@ export async function buildApp(cfg: Config, opts: { startWorker?: boolean } = {}
   registerTeamRoutes(app, ctx);
   registerSettingsRoutes(app, ctx, settings);
   registerAiRoutes(app, ctx, providers);
+  registerOwnClaudeRoutes(app, ctx, providers, connections);
   registerClientRoutes(app, ctx);
   registerTemplateRoutes(app, ctx);
   registerProductionRoutes(app, ctx, providers);
@@ -124,7 +131,7 @@ export async function buildApp(cfg: Config, opts: { startWorker?: boolean } = {}
   void maintenance(ctx).catch((e) => app.log.error(e));
 
   return {
-    app, ctx, worker, providers,
+    app, ctx, worker, providers, connections,
     async close() {
       clearInterval(sweep);
       await worker?.stop();

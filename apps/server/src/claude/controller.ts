@@ -4,8 +4,9 @@ import path from 'node:path';
 /**
  * Local Claude Code controller.
  *
- * EDIT2 drives its AI reasoning and vision through the user's *locally installed and
- * authenticated* Claude Code CLI (`claude`), not through an ANTHROPIC_API_KEY. This module:
+ * EDIT2 drives its AI reasoning and vision through the installed Claude Code CLI (`claude`). A plain
+ * controller uses the login this computer is signed in with; one with `ownEnv` runs as one person, on
+ * their API key or their own sign-in folder (claude/connections.ts). This module:
  *   - detects the executable (configurable, never hard-coded),
  *   - verifies it can run a controlled, non-interactive task (and is therefore authenticated),
  *   - runs structured, timeout-bounded, cancellable tasks in headless (`-p`) mode,
@@ -102,6 +103,8 @@ export class ClaudeController {
     private readonly defaultModel: string | null,
     /** Tests inject a fake CLI here. */
     private readonly spawner: ClaudeSpawner = spawnClaude,
+    /** One person's login as environment values. Set, the owner's own logins are kept from the program. */
+    private readonly ownEnv?: Record<string, string>,
   ) {}
 
   /** Lifts the latch, e.g. when the person resumes a paused production before the reset time. */
@@ -173,7 +176,16 @@ export class ClaudeController {
       });
     }
     // Controlled, side-effect-free task. Success => the local subscription is authenticated.
-    const res = await this.run('Reply with exactly the word READY and nothing else.', { timeoutMs: 60_000 });
+    let res: ClaudeRunResult;
+    try {
+      res = await this.run('Reply with exactly the word READY and nothing else.', { timeoutMs: 60_000 });
+    } catch (e) {
+      if (!this.ownEnv) throw e;
+      return (this.lastStatus = {
+        available: true, authenticated: e instanceof UsageLimitError, path: exe, version, model: null,
+        credentialExpiresAt: null, checkedAt, reason: (e as Error).message,
+      });
+    }
     const authed = res.ok && !res.isError && /READY/i.test(res.text);
     const raw = this.lastRaw;
     return (this.lastStatus = {
@@ -185,7 +197,7 @@ export class ClaudeController {
       credentialExpiresAt: raw?.credential_expires_at ?? null,
       checkedAt,
       reason: authed
-        ? `Local Claude Code ready (v${version ?? '?'}, model ${res.model ?? 'default'}). Using subscription auth; no API key needed.`
+        ? this.ownEnv ? `Your Claude is ready (model ${res.model ?? 'default'}).` : `Local Claude Code ready (v${version ?? '?'}, model ${res.model ?? 'default'}). Using subscription auth; no API key needed.`
         : res.error
           ? `CLI found but the controlled test task failed: ${res.error}`
           : 'CLI found but it could not complete a test task. Run `claude` once in a terminal to sign in, then retry.',
@@ -223,12 +235,21 @@ export class ClaudeController {
     });
   }
 
+  /** `claude auth …` as this controller's person: sign in, sign out, status. Null when the program is not installed. */
+  async auth(args: string[], timeoutMs = 60_000): Promise<SpawnResult | null> {
+    const exe = await this.resolvePath();
+    if (!exe) return null;
+    // A sign-in may wait for a code pasted into it, so its input stays open until it ends.
+    return this.spawner(exe, ['auth', ...args], { timeoutMs, own: true, env: { ...this.ownEnv, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1' }, stdin: args[0] === 'login' ? null : undefined });
+  }
+
   private async exec(args: string[], model: string | null, prompt: string, o: Omit<SpawnOpts, 'stdin'>): Promise<ClaudeRunResult> {
     if (this.limit && Date.now() < this.limit.resetsAt.getTime()) throw this.limit;
     this.limit = null;
     const exe = await this.resolvePath();
     if (!exe) return fail('Claude Code CLI not found on PATH (set CLAUDE_CLI_PATH).');
     if (model) args = [...args, '--model', model];
+    if (this.ownEnv) o = { ...o, own: true, env: { ...o.env, ...this.ownEnv, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1' } };
     let r;
     try {
       r = await this.spawner(exe, args, { ...o, stdin: prompt });
@@ -252,6 +273,7 @@ export class ClaudeController {
       const text = (json.result ?? '').trim().slice(0, 300);
       throw (this.limit = new UsageLimitError(parseUsageLimitReset(text), text));
     }
+    if (!ok && this.ownEnv && isRefusedLogin(json.result)) throw new ClaudeRefusedError((json.result ?? '').trim().slice(0, 300));
     return {
       // On failure `result` holds the CLI's reason (e.g. a usage limit); surface it instead of a generic "no output".
       ...(ok ? {} : { error: `Claude Code reported an error (${json.subtype ?? 'unknown'}): ${(json.result ?? '').trim().slice(0, 300) || 'no detail'}` }),
@@ -267,8 +289,9 @@ export class ClaudeController {
 
   /**
    * Run a task that must return a JSON object, and parse it. Returns null (not throws) on any failure,
-   * so callers degrade gracefully rather than presenting fabricated output. The exception is the usage
-   * limit, which throws UsageLimitError: no later call can succeed, so no caller may degrade past it.
+   * so callers degrade gracefully rather than presenting fabricated output. The exceptions are the usage
+   * limit (UsageLimitError) and a person's refused login (ClaudeRefusedError): no later call can succeed, so no
+   * caller may degrade past them.
    */
   async runJson<T = unknown>(prompt: string, opts: ClaudeRunOptions = {}): Promise<{ data: T | null; result: ClaudeRunResult }> {
     const result = await this.run(prompt, opts);
@@ -291,9 +314,22 @@ export class UsageLimitError extends Error {
   }
 }
 
-/** For a catch block on a path that calls Claude: lets the usage limit through instead of degrading past it. */
+/** True when the CLI's reason is the login itself: signed out, revoked, a bad key, a closed account or no credit. */
+export function isRefusedLogin(reason: string | null | undefined): boolean {
+  return /invalid api key|not logged in|login expired|oauth token|failed to authenticate|run \/login|does not have access to claude|organization has been disabled|disabled organization|credit balance/i.test(reason ?? '');
+}
+
+/** A person's own Claude refused their login: the step stops and says so, instead of making a weaker film without Claude. */
+export class ClaudeRefusedError extends Error {
+  constructor(detail: string) {
+    super(`Your Claude refused the request: ${detail.replace(/\.$/, '')}. Check the connection in Settings, under "Your Claude".`);
+    this.name = 'ClaudeRefusedError';
+  }
+}
+
+/** For a catch block on a path that calls Claude: lets the usage limit and a refused login through instead of degrading past them. */
 export function rethrowIfLimit(e: unknown): void {
-  if (e instanceof UsageLimitError) throw e;
+  if (e instanceof UsageLimitError || e instanceof ClaudeRefusedError) throw e;
 }
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
@@ -371,7 +407,7 @@ export function extractJsonObject(text: string): unknown | null {
 
 export type ClaudeSpawner = typeof spawnClaude;
 interface SpawnResult { code: number | null; stdout: string; stderr: string; timedOut: boolean }
-interface SpawnOpts { timeoutMs: number; signal?: AbortSignal; stdin?: string; cwd?: string; env?: Record<string, string> }
+interface SpawnOpts { timeoutMs: number; signal?: AbortSignal; /** null: left open */ stdin?: string | null; cwd?: string; env?: Record<string, string>; /** Run as one person: see childEnv. */ own?: boolean }
 
 /** Spawn the claude executable, handling .cmd/.bat shims on Windows via cmd.exe. */
 function spawnClaude(exe: string, args: string[], opts: SpawnOpts): Promise<SpawnResult> {
@@ -383,12 +419,16 @@ function spawnClaude(exe: string, args: string[], opts: SpawnOpts): Promise<Spaw
 /**
  * The server's own secrets, kept from every child it starts: an agent worker's shell (and the HyperFrames and Chrome it
  * runs) only needs its tools and the Claude CLI's sign-in. ANTHROPIC_API_KEY goes too, so the CLI runs on the subscription.
+ * With `own`, every Claude and Anthropic setting of the server's goes as well: the CLI ranks some of them above the
+ * person's login, and the owner would pay. `extra` (the person's login) is added last.
  */
 const SERVER_SECRETS = ['DATABASE_URL', 'SETTINGS_KEY', 'OPENAI_API_KEY', 'PEXELS_API_KEY', 'ANTHROPIC_API_KEY', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY'];
-export function childEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, ...extra };
+export function childEnv(extra: Record<string, string> = {}, own = false): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...(own ? {} : extra) };
   for (const k of SERVER_SECRETS) delete env[k];
-  return env;
+  if (!own) return env;
+  for (const k of Object.keys(env)) if (/^(anthropic|claude)_/i.test(k) && k.toUpperCase() !== 'CLAUDE_CODE_GIT_BASH_PATH') delete env[k];
+  return { ...env, ...extra };
 }
 
 export function rawSpawn(cmd: string, args: string[], opts: SpawnOpts): Promise<SpawnResult> {
@@ -396,7 +436,7 @@ export function rawSpawn(cmd: string, args: string[], opts: SpawnOpts): Promise<
     const child = spawn(cmd, args, {
       cwd: opts.cwd,
       windowsHide: true,
-      env: childEnv(opts.env),
+      env: childEnv(opts.env, opts.own),
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     let stdout = '', stderr = '', timedOut = false, settled = false;
@@ -422,7 +462,7 @@ export function rawSpawn(cmd: string, args: string[], opts: SpawnOpts): Promise<
       clearTimeout(timer); opts.signal?.removeEventListener('abort', onAbort);
       resolve({ code, stdout, stderr, timedOut });
     });
-    if (opts.stdin !== undefined) { child.stdin.end(opts.stdin); } else { child.stdin.end(); }
+    if (opts.stdin !== null) child.stdin.end(opts.stdin);
   });
 }
 

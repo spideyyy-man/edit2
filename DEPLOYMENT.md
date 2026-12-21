@@ -71,4 +71,6 @@ Migrations run automatically on start (append-only, transactional). Health: `GET
 
 ## Backup / rollback
 - Back up Postgres (PITR) and the storage volume together; restoring one without the other leaves dangling references (QC reports them as missing media).
+- `DATA_DIR/claude` holds each person's Claude sign-in (one folder per user). Protect and back it up like the database; it is not in the DB backups. Saved API keys are in the database, encrypted with `SETTINGS_KEY`.
+- Signing in with a Claude account works only from the computer the server runs on (it opens Anthropic's page in a browser there), and it is off whenever `TRUST_PROXY_HOPS` is above 0 or a request carries forwarding headers. On a hosted server people use an API key until part 4 of the design (`docs/superpowers/specs/2026-12-20-edit2-own-claude-design.md`).
 - Rollback = deploy previous build; migrations are additive so older code keeps working unless a migration note says otherwise.

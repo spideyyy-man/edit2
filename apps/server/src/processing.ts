@@ -10,7 +10,7 @@ import {
 } from './media/ffmpeg';
 import { align, onsetEnvelope } from './media/correlate';
 import { classifyEnvelope } from './media/audioclass';
-import type { Providers } from './providers';
+import { providersFor, type Providers } from './providers';
 
 const FACES_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/faces.py');
 
@@ -186,11 +186,11 @@ export const analyzeHandler = (providers: Providers): Handler => async (jc) => {
     }
   }
   if (m.hasVideo && a.kind === 'video') {
-    if (!providers.vision) {
-      await saveResult(jc, a.id, 'vision', 'none', 'none', 'unavailable', { reason: providers.status.vision.reason });
+    const { vision, status } = await providersFor(providers, jc.job.user_id);
+    if (!vision) {
+      await saveResult(jc, a.id, 'vision', 'none', 'none', 'unavailable', { reason: status.vision.reason });
     } else {
       try {
-        const vision = providers.vision;
         const images = await withTmp(jc, async (dir) => {
           const n = Math.min(6, Math.max(1, Math.round(m.duration / 5)));
           const times = Array.from({ length: n }, (_, i) => (m.duration * (i + 0.5)) / n);
@@ -206,7 +206,7 @@ export const analyzeHandler = (providers: Providers): Handler => async (jc) => {
         await saveResult(jc, a.id, 'vision', 'keyframe description', vision.name, 'real', d);
       } catch (e) {
         await jc.log(`Vision failed: ${(e as Error).message}`, 'warn');
-        await saveResult(jc, a.id, 'vision', 'keyframe description', providers.vision.name, 'unavailable', {}, (e as Error).message);
+        await saveResult(jc, a.id, 'vision', 'keyframe description', vision.name, 'unavailable', {}, (e as Error).message);
       }
     }
   }
