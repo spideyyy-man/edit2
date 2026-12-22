@@ -5,6 +5,7 @@ import {
 } from '@cutroom/shared';
 import { audit, HttpError, parse, requireProject, requireUser, uuidParam, type Ctx } from '../http';
 import { providersFor, type Providers } from '../providers';
+import { cloudRoute } from '../render/cloud';
 import { mediaCapabilities } from '../providers/media';
 import {
   cancelProduction, consumingStages, createProductionRecord, decideStage, enqueueStage, firstApplicableStage, getProduction,
@@ -121,6 +122,10 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
     const production = await requireProduction(ctx, req, (req.params as Params).pid, 'read');
     return productionView(ctx, providers, production);
   });
+
+  // Its final video renders on its creator's task, whoever asks.
+  app.get('/api/productions/:pid/cloud-render', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) =>
+    cloudRoute(ctx, (await requireProduction(ctx, req, (req.params as Params).pid, 'read')).created_by));
 
   // Change which client's brand shapes the film: only while the next concept will be made from scratch (not started, or
   // its run failed and made nothing), since the concept plans from the brand.

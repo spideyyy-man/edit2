@@ -155,6 +155,9 @@ Found on 2026-12-20 with Claude Code 2.1.353:
   EDIT2 does not fake a terminal to get past that. The API trigger is the documented way for an app to start a cloud run.
 - Baseline: this laptop renders the 30 s test (1080p in, 1080x1920 out, captions, loudness, x264 medium) in 27.8 s.
 
+Built on 2026-12-22 (account route only): `docs/superpowers/plans/2026-12-22-edit2-own-claude-cloud-render.md`. Anthropic's docs settle
+point 4 as far as they go: a task is described as having a repository, and runs need GitHub connected.
+
 Still open:
 
 1. Whether a cloud run finishes the script with nobody watching, and can install ffmpeg. These runs start in auto mode.

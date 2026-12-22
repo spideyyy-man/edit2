@@ -11,6 +11,7 @@
 - **Revision history.** Each stage lists its earlier versions with their approvals; any one can be opened next to the current work and restored. Later stages built on the replaced version are redone.
 - **Security hardening** after a pre-release review: see `SECURITY.md`. A studio worker can no longer get the helper to load a file it wrote; workers no longer inherit the server's secrets.
 - **Each person's own Claude.** Settings has a *Your Claude* card: sign in with a Claude account (on Anthropic's own page, on the computer EDIT2 runs on) or save an API key. Productions, clips, shot descriptions and "revise by description" run on the Claude of the person whose work it is, also when a teammate approves a step; one person's usage limit pauses only their work.
+- **Render on your own Claude.** With a storage bucket set up, a person can save a task on claude.ai once, and their cloud renders run there and count toward their plan. Not proven on a real account yet; see the README.
 - **Rough edges**: the productions list shows a failed stage; the production header no longer overlaps between 768 and 1536 px; dialogs are named for screen readers; phone toasts no longer cover the buttons just pressed.
 
 **Upgrading**

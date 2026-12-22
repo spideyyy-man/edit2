@@ -135,6 +135,79 @@ function YourClaude() {
   );
 }
 
+interface CloudTask { connected: boolean; hint: string | null; setup: { repo: string; host: string; prompt: string } | null; reason: string }
+
+async function copy(text: string, what: string) {
+  // The clipboard is missing outside https and localhost, and can refuse: say so either way.
+  try { await navigator.clipboard.writeText(text); toast('ok', `${what} copied`); } catch { toast('error', `Copy failed; select the ${what.toLowerCase()} and copy it`); }
+}
+
+/** A task on the person's own claude.ai account that renders their films, so this computer does not have to. */
+function CloudTaskCard() {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ['cloud-task'], queryFn: () => api.get<CloudTask>('/api/me/cloud-task') });
+  const [url, setUrl] = useState('');
+  const [token, setToken] = useState('');
+  const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [busy, setBusy] = useState<'connect' | 'remove' | null>(null);
+  const act = async (what: NonNullable<typeof busy>, run: () => Promise<CloudTask>) => {
+    setBusy(what);
+    setResult(null);
+    try {
+      qc.setQueryData(['cloud-task'], await run());
+      void qc.invalidateQueries({ queryKey: ['cloud-render'] });
+    } catch (e) { setResult({ ok: false, message: (e as Error).message }); } finally { setBusy(null); }
+  };
+  if (q.isLoading) return <Spinner label="Loading cloud rendering" />;
+  if (!q.data) return <ErrorNote error={q.error} />;
+  const { connected, hint, setup, reason } = q.data;
+  const steps = setup && (
+    <div className="flex flex-col gap-3">
+      <ol className="list-decimal pl-5 flex flex-col gap-3 text-[12px] text-dim">
+        <li>
+          Open <a className="text-accent underline" href="https://claude.ai/code/routines" target="_blank" rel="noreferrer">claude.ai/code/routines</a> and make a new task. Paste this prompt.
+          <pre className="tc mt-1.5 mb-1.5 whitespace-pre-wrap [overflow-wrap:anywhere] rounded-[var(--radius-sm)] border border-line bg-canvas px-2.5 py-2 text-fg">{setup.prompt}</pre>
+          <Button size="sm" aria-label="Copy prompt" onClick={() => void copy(setup.prompt, 'Prompt')}>Copy</Button>
+        </li>
+        <li>Choose the repository <code className="tc text-fg break-all">{setup.repo}</code>.</li>
+        <li>
+          In the task's environment, keep network access on Limited and add this address under Allowed domains.
+          <div className="mt-1.5 flex flex-wrap items-center gap-2">
+            <code className="tc min-w-0 break-all text-fg">{setup.host}</code>
+            <Button size="sm" aria-label="Copy address" onClick={() => void copy(setup.host, 'Address')}>Copy</Button>
+          </div>
+        </li>
+        <li>Add an API trigger, make a token, and paste the address and the token here.</li>
+      </ol>
+      <form className="grid gap-3 sm:grid-cols-2" onSubmit={(e) => {
+        e.preventDefault();
+        void act('connect', async () => { const v = await api.put<CloudTask>('/api/me/cloud-task', { url: url.trim(), token: token.trim() }); setUrl(''); setToken(''); return v; });
+      }}>
+        <Field label="Task API address"><Input type="url" required autoComplete="off" spellCheck={false} value={url} onChange={(e) => { setUrl(e.target.value); setResult(null); }} className="tc" /></Field>
+        <Field label="Task token"><Input type="password" required autoComplete="off" spellCheck={false} value={token} onChange={(e) => { setToken(e.target.value); setResult(null); }} className="tc" /></Field>
+        <div className="sm:col-span-2"><Button type="submit" variant="primary" busy={busy === 'connect'}>Connect task</Button></div>
+      </form>
+      <p className="text-[12px] text-faint">Each render counts toward your Claude plan. Delete the token on claude.ai at any time to stop this.</p>
+    </div>
+  );
+  return (
+    <div className="flex flex-col gap-3">
+      <h3 className="font-medium">Render on your Claude</h3>
+      {connected && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge tone="ok">Task connected</Badge><span className="text-[12px] text-dim">Token {hint}</span>
+          <Button variant="ghost" busy={busy === 'remove'} onClick={() => {
+            if (confirm('Disconnect your claude.ai task from EDIT2?')) void act('remove', () => api.del<CloudTask>('/api/me/cloud-task'));
+          }}>Disconnect task</Button>
+        </div>
+      )}
+      {!setup && <p className="text-[12px] text-dim">{reason}</p>}
+      {connected && steps ? <details><summary className="cursor-pointer text-[12px] text-dim">Setup steps</summary><div className="mt-3">{steps}</div></details> : steps}
+      <TestResult r={result} />
+    </div>
+  );
+}
+
 export function SettingsPage() {
   const me = useMe();
   const qc = useQueryClient();
@@ -263,7 +336,12 @@ export function SettingsPage() {
             </>
           ))}
 
-          <Panel title="Your Claude"><YourClaude /></Panel>
+          <Panel title="Your Claude">
+            <div className="flex flex-col gap-4">
+              <YourClaude />
+              <div className="border-t border-line pt-4"><CloudTaskCard /></div>
+            </div>
+          </Panel>
 
           <Panel title="Your account">
             <div className="flex flex-col gap-4">

@@ -13,7 +13,7 @@ import { loadTimeline, saveTimeline } from './projects';
 import { projectQc } from '../qc';
 import { serveStored } from './assets';
 import { providersFor, type Providers } from '../providers';
-import { cloudStatus } from '../render/cloud';
+import { cloudRoute } from '../render/cloud';
 import { applyRevision, describeTimeline, proposeRevision, protectedClipIds } from '../ai/timelineRevise';
 
 type P = { id: string };
@@ -340,7 +340,7 @@ export function registerEditingRoutes(app: FastifyInstance, ctx: Ctx, providers:
     return { revision: tl.revision, issues: await projectQc(ctx, p.id, tl.data) };
   });
 
-  app.get('/api/cloud-render', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) => { requireUser(req); const { ready, reason } = await cloudStatus(ctx.cfg); return { ready, reason }; });
+  app.get('/api/cloud-render', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) => cloudRoute(ctx, requireUser(req).id));
 
   app.get('/api/projects/:id/exports', async (req) => {
     const p = await requireProject(ctx, req, (req.params as P).id, 'read');
@@ -358,7 +358,7 @@ export function registerEditingRoutes(app: FastifyInstance, ctx: Ctx, providers:
     const exportId = crypto.randomUUID();
     await ctx.db.query('INSERT INTO exports(id, project_id, settings, timeline_revision) VALUES ($1,$2,$3,$4)', [exportId, p.id, JSON.stringify(settings), tl.revision]);
     // The job carries the exact timeline snapshot, so the file always matches the revision it was requested from.
-    const job = await enqueue(ctx, 'render', { projectId: p.id, payload: { exportId, settings, timeline: tl.data }, maxAttempts: 2 });
+    const job = await enqueue(ctx, 'render', { projectId: p.id, userId: req.user!.id, payload: { exportId, settings, timeline: tl.data }, maxAttempts: 2 });
     await ctx.db.query('UPDATE exports SET job_id=$2 WHERE id=$1', [exportId, job.id]);
     await audit(ctx, req.user!.id, p.id, 'export.create', { exportId, revision: tl.revision, preview: settings.preview });
     return { exportId, jobId: job.id, revision: tl.revision };

@@ -103,7 +103,11 @@ export const renderHandler: Handler = async (jc) => {
     const look = { width, height, fps, ...q, audioKbps: settings.audioBitrateKbps, burnCaptions: settings.burnCaptions, grade };
     const plan = buildRenderPlan(tl, assets, { ...look, assPath: `${workRel}/overlay.ass`, fontsDir: path.join(FONTS_DIR, 'ttf'), output: rel });
     planDuration = plan.duration;
-    if (settings.where === 'cloud') return verify(jc.storage.pathFor(rel), await cloudRender(jc, tl, assets, look, jc.storage.pathFor(rel)));
+    if (settings.where === 'cloud') {
+      const warnings = await cloudRender(jc, tl, assets, look, jc.storage.pathFor(rel));
+      // A retry would spend the person's plan again on the same film.
+      return verify(jc.storage.pathFor(rel), warnings).catch((e: Error) => { throw jc.signal.aborted ? e : new PermanentError(`The film from the cloud could not be checked: ${e.message}`); });
+    }
     await fsp.writeFile(path.join(workAbs, 'overlay.ass'), plan.ass, 'utf8');
     await fsp.writeFile(path.join(workAbs, 'graph.txt'), plan.filter, 'utf8');
     await ffmpeg(jc.cfg, ['-protocol_whitelist', 'file', ...plan.inputs, ...(await filterScriptArgs(jc.cfg, `${workRel}/graph.txt`)), '-progress', 'pipe:1', '-nostats', ...plan.outputArgs], {
@@ -127,7 +131,7 @@ export const renderHandler: Handler = async (jc) => {
     await jc.log(`Rendering at ${width}x${height} ${fps} fps…`);
     let best = await renderPass('out.mp4');
     for (const w of best.warnings) await jc.log(w, 'warn');
-    if (best.blocking.length) throw new Error(`Output validation failed: ${best.blocking.map((c) => `${c.id} ${c.detail}`).join('; ')}`);
+    if (best.blocking.length) throw new (settings.where === 'cloud' ? PermanentError : Error)(`Output validation failed: ${best.blocking.map((c) => `${c.id} ${c.detail}`).join('; ')}`);
 
     // ---- Audio post: master the measured mix to the delivery loudness target. Each round is an
     // audio-only pass (seconds, not a re-render) and is kept only if it measures closer to target.

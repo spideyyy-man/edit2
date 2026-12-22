@@ -3,7 +3,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
 import {
-  DeleteObjectsCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, S3Client, type S3ClientConfig,
+  DeleteObjectsCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client, type S3ClientConfig,
 } from '@aws-sdk/client-s3';
 import { Upload } from '@aws-sdk/lib-storage';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
@@ -29,6 +29,8 @@ export interface Storage {
   remove(prefix: string): Promise<void>;
   /** Time-limited direct download URL (S3 only). */
   signedUrl?(key: string, o: { contentType: string; downloadName?: string }): Promise<string>;
+  /** Time-limited link that stores one object with a PUT (S3 only). */
+  uploadUrl?(key: string): Promise<string>;
   /** Origin that signed URLs point at, for the CSP (S3 only). */
   publicOrigin?: string;
 }
@@ -92,6 +94,7 @@ export function s3Storage(o: S3Options): Storage {
     region: o.region,
     endpoint: o.endpoint || undefined,
     forcePathStyle: o.forcePathStyle,
+    requestHandler: { connectionTimeout: 10_000, socketTimeout: 5 * 60_000 }, // the default waits for ever on a dead connection
     // Plain (non aws-chunked) uploads: compatible with R2, MinIO and other S3-compatible stores.
     requestChecksumCalculation: 'WHEN_REQUIRED',
     responseChecksumValidation: 'WHEN_REQUIRED',
@@ -162,7 +165,10 @@ export function s3Storage(o: S3Options): Storage {
       do {
         const list = await s3.send(new ListObjectsV2Command({ Bucket, Prefix: prefix.replace(/\/?$/, '/'), ContinuationToken: token }));
         const keys = (list.Contents ?? []).map((c) => ({ Key: c.Key! }));
-        if (keys.length) await s3.send(new DeleteObjectsCommand({ Bucket, Delete: { Objects: keys, Quiet: true } }));
+        if (keys.length) {
+          const { Errors } = await s3.send(new DeleteObjectsCommand({ Bucket, Delete: { Objects: keys, Quiet: true } }));
+          if (Errors?.length) throw new Error(`The bucket kept ${Errors.length} of ${keys.length} files (${Errors[0]!.Code})`); // it answers 200 all the same
+        }
         token = list.IsTruncated ? list.NextContinuationToken : undefined;
       } while (token);
       await fsp.rm(pathFor(prefix), { recursive: true, force: true });
@@ -173,6 +179,7 @@ export function s3Storage(o: S3Options): Storage {
         ResponseContentDisposition: downloadName ? `attachment; filename="${downloadName}"` : undefined,
       }), { expiresIn: o.signedUrlTtlSec });
     },
+    uploadUrl: (key) => getSignedUrl(s3, new PutObjectCommand({ Bucket, Key: key }), { expiresIn: o.signedUrlTtlSec }),
   };
 }
 

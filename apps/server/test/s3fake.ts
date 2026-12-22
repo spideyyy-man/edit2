@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 // Minimal in-memory S3 (path-style) for tests: PUT/GET(Range)/HEAD/DELETE objects, ListObjectsV2,
 // DeleteObjects, multipart upload. Signatures are not checked; this tests our adapter, not AWS.
 
-export interface FakeS3 { url: string; objects: Map<string, Buffer>; gets: Map<string, number>; multipartCompleted: number; close(): Promise<void> }
+export interface FakeS3 { url: string; objects: Map<string, Buffer>; gets: Map<string, number>; multipartCompleted: number; /** Deletes answer 200 and report AccessDenied, as S3 does for a key without that right. */ denyDeletes: boolean; close(): Promise<void> }
 
 const xmlEscape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
@@ -13,7 +13,7 @@ export async function startFakeS3(bucket: string): Promise<FakeS3> {
   const objects = new Map<string, Buffer>();
   const gets = new Map<string, number>();
   const uploads = new Map<string, Map<number, Buffer>>();
-  const state = { multipartCompleted: 0 };
+  const state = { multipartCompleted: 0, denyDeletes: false };
   const server = http.createServer(async (req, res) => {
     const u = new URL(req.url!, 'http://x');
     const [, b, ...rest] = u.pathname.split('/');
@@ -36,6 +36,7 @@ export async function startFakeS3(bucket: string): Promise<FakeS3> {
       }
       if (req.method === 'POST' && q.has('delete')) {
         const keys = [...body.toString().matchAll(/<Key>([^<]+)<\/Key>/g)].map((m) => m[1]!.replace(/&amp;/g, '&'));
+        if (state.denyDeletes) return send(200, `<?xml version="1.0"?><DeleteResult>${keys.map((k) => `<Error><Key>${xmlEscape(k)}</Key><Code>AccessDenied</Code><Message>Denied</Message></Error>`).join('')}</DeleteResult>`, { 'content-type': 'application/xml' });
         for (const k of keys) objects.delete(k);
         return send(200, `<?xml version="1.0"?><DeleteResult>${keys.map((k) => `<Deleted><Key>${xmlEscape(k)}</Key></Deleted>`).join('')}</DeleteResult>`, { 'content-type': 'application/xml' });
       }
@@ -89,6 +90,8 @@ export async function startFakeS3(bucket: string): Promise<FakeS3> {
   return {
     url: `http://127.0.0.1:${port}`, objects, gets,
     get multipartCompleted() { return state.multipartCompleted; },
+    get denyDeletes() { return state.denyDeletes; },
+    set denyDeletes(v) { state.denyDeletes = v; },
     close: () => new Promise((r) => server.close(() => r())),
   };
 }

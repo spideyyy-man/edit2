@@ -617,7 +617,7 @@ export function ProductionWorkspace() {
               </section>
             )}
 
-            <ExportPanel projectId={prod.project_id} stages={stages} />
+            <ExportPanel projectId={prod.project_id} productionId={prod.id} stages={stages} />
             <RevisePanel projectId={prod.project_id} stages={stages} />
             <ClientReviewPanel pid={prod.id} />
             <MediaPanel projectId={prod.project_id} pid={pid} onChanged={() => refresh()} />
@@ -976,7 +976,7 @@ function KV({ k, v }: { k: string; v: string }) {
 
 // ----- Panels -----
 
-function ExportPanel({ projectId, stages }: { projectId: string; stages: ProductionStage[] }) {
+function ExportPanel({ projectId, productionId, stages }: { projectId: string; productionId: string; stages: ProductionStage[] }) {
   const exportStage = stages.find((s) => s.stage_key === 'export');
   const active = exportStage && exportStage.status !== 'NOT_STARTED' && exportStage.status !== 'SKIPPED';
   const exports = useQuery({
@@ -1007,7 +1007,7 @@ function ExportPanel({ projectId, stages }: { projectId: string; stages: Product
         </div>
       ) : latest.status === 'failed' ? <ErrorNote error={new Error(latest.error ?? 'Render failed')} />
         : <div className="flex items-center gap-2 text-dim"><Loader2 size={14} className="animate-spin" />Rendering{latest.settings.where === 'cloud' && ' in the cloud'}… ({Math.round((latest.progress ?? 0) * 100)}%)</div>)}
-      <CloudChoice value={project.data?.settings.renderIn === 'cloud'} disabled={!project.data || where.isPending} onChange={(c) => where.mutate(c)} />
+      <CloudChoice productionId={productionId} value={project.data?.settings.renderIn === 'cloud'} disabled={!project.data || where.isPending} onChange={(c) => where.mutate(c)} />
     </Panel>
   );
 }

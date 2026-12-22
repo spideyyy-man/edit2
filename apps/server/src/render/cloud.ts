@@ -3,15 +3,19 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { Timeline } from '@cutroom/shared';
 import { FONTS_DIR } from '../ai/design';
+import { bucketFor, CloudTasks } from '../claude/cloudTasks';
 import type { Config } from '../config';
+import type { Ctx } from '../http';
 import { PermanentError, type JobContext } from '../jobs';
 import { run, tail, type RunOpts } from '../media/ffmpeg';
+import { renderInTask } from './cloudTask';
 import { buildRenderPlan, type RenderAsset, type RenderOptions } from './plan';
 
 /**
- * Cloud rendering (spec 2026-12-19 §3): the heavy ffmpeg pass runs on GitHub Actions in a private repository of the
- * person's own. This computer works out the whole command, so the cloud needs the files and ffmpeg, nothing else; the
- * result is checked and mastered here like a local render. The files travel as a release that is deleted afterwards.
+ * Cloud rendering (spec 2026-12-19 §3): the heavy ffmpeg pass runs somewhere else, on the person's own claude.ai task
+ * (cloudTask.ts) or else on GitHub Actions in a private repository. This computer works out the whole command, so the
+ * cloud needs the files and ffmpeg, nothing else; the result is checked and mastered here like a local render. On GitHub
+ * the files travel as a release that is deleted afterwards.
  */
 export const REPO_NAME = /^[A-Za-z0-9][\w.-]*\/[A-Za-z0-9_][\w.-]*$/;
 const WORKFLOW = 'render.yml'; // cloud/render.yml, put there by `npm run cloud:setup`
@@ -50,34 +54,67 @@ const pause = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, r
   if (signal.aborted) stop(); else signal.addEventListener('abort', stop, { once: true });
 });
 
-/** Renders `tl` in the cloud and leaves the file at `outAbs`. Returns warnings the person must see. */
-export async function cloudRender(
-  jc: Pick<JobContext, 'cfg' | 'storage' | 'signal' | 'log' | 'progress'>, tl: Timeline, assets: Map<string, RenderAsset>, o: Omit<RenderOptions, 'assPath' | 'fontsDir' | 'output'>, outAbs: string,
-): Promise<string[]> {
-  const status = await cloudStatus(jc.cfg); // asked again before every upload: a private repository can be made public
-  if (!status.ready) throw new PermanentError(status.reason);
-  const repo = status.repo!, inRepo = ['-R', repo];
-  const gh = (args: string[], opts: RunOpts = {}) => github.run(args, { signal: jc.signal, ...opts });
+const taskFor = async (ctx: Ctx, userId: string | null) => (userId && ctx.cfg.s3.bucket ? new CloudTasks(ctx).read(userId) : null);
 
+/** Where a cloud render of this person's would run: their own task when it is connected, otherwise GitHub. */
+export async function cloudRoute(ctx: Ctx, userId: string | null): Promise<{ ready: boolean; via: 'task' | 'github' | null; reason: string }> {
+  if (await taskFor(ctx, userId)) return { ready: true, via: 'task', reason: '' };
+  const { ready, reason } = await cloudStatus(ctx.cfg);
+  return { ready, via: ready ? 'github' : null, reason };
+}
+
+type Look = Omit<RenderOptions, 'assPath' | 'fontsDir' | 'output'>;
+
+/** One render in one folder: the files the other machine needs, under the names `args` (ffmpeg's command line) uses. */
+export interface Pack { files: { name: string; path: string }[]; args: string[]; warnings: string[]; sent: number }
+
+export async function packRender(jc: Pick<JobContext, 'storage'>, tl: Timeline, assets: Map<string, RenderAsset>, o: Look, dir: string): Promise<Pack> {
   // The command, with the names the files have over there.
   const names = new Map([...assets.values()].map((a, i) => [a.id, { ...a, path: `in-${i}${path.extname(a.path)}` }]));
   const plan = buildRenderPlan(tl, names, { ...o, assPath: 'overlay.ass', fontsDir: 'fonts', output: 'out.mp4' });
   const args = ['-hide_banner', '-nostdin', '-y', '-protocol_whitelist', 'file', ...plan.inputs, '-filter_complex_script', 'graph.txt', '-nostats', ...plan.outputArgs];
-  const dir = path.join(path.dirname(outAbs), 'cloud');
   await fsp.mkdir(dir, { recursive: true });
   await fsp.writeFile(path.join(dir, 'overlay.ass'), plan.ass, 'utf8');
   await fsp.writeFile(path.join(dir, 'graph.txt'), plan.filter, 'utf8');
-  await fsp.writeFile(path.join(dir, 'args.json'), JSON.stringify(args), 'utf8');
-  const put = async (from: string, name: string) => { // a link costs no disk space; another drive needs a copy
-    if ((await fsp.stat(from)).size > MAX_FILE) throw new PermanentError('One of the video files is larger than 2 GB, the most GitHub takes. Render this one on this computer.');
-    await fsp.link(from, path.join(dir, name)).catch(() => fsp.copyFile(from, path.join(dir, name)));
+  const files = ['overlay.ass', 'graph.txt'].map((name) => ({ name, path: path.join(dir, name) }));
+  const put = async (from: string, name: string, onDisk = name) => { // a link costs no disk space; another drive needs a copy
+    const to = path.join(dir, onDisk);
+    await fsp.link(from, to).catch(() => fsp.copyFile(from, to));
+    files.push({ name, path: to });
   };
   let sent = 0;
   for (const [id, a] of names) if (plan.inputs.includes(a.path)) { await put(await jc.storage.ensureLocal(assets.get(id)!.path), a.path); sent++; }
   if (plan.filter.includes('subtitles=')) {
     const ttf = path.join(FONTS_DIR, 'ttf');
-    for (const f of (await fsp.readdir(ttf)).filter((x) => /\.ttf$/i.test(x))) await put(path.join(ttf, f), `font-${f.replace(/[^\w.-]/g, '_')}`);
+    for (const f of (await fsp.readdir(ttf)).filter((x) => /\.ttf$/i.test(x))) {
+      const safe = f.replace(/[^\w.-]/g, '_'); // on disk the folder is flat: a release has no folders
+      await put(path.join(ttf, f), `fonts/${safe}`, `font-${safe}`);
+    }
   }
+  return { files, args, warnings: [...plan.warnings], sent };
+}
+
+/** Renders `tl` in the cloud and leaves the file at `outAbs`. Returns warnings the person must see. */
+export async function cloudRender(jc: JobContext, tl: Timeline, assets: Map<string, RenderAsset>, o: Look, outAbs: string): Promise<string[]> {
+  const dir = path.join(path.dirname(outAbs), 'cloud');
+  const task = await taskFor(jc, jc.job.user_id); // the job's own person, never another's
+  if (task) {
+    const pack = await packRender(jc, tl, assets, o, dir);
+    // The links must outlive the whole render, not the minutes a browser download gets.
+    const bucket = bucketFor({ ...jc.cfg, signedUrlTtlSec: Math.ceil(jc.job.timeout_ms / 1000) + 600 }, path.join(dir, 'cache'))!;
+    await renderInTask(jc, task, bucket, pack, outAbs);
+    return pack.warnings;
+  }
+
+  const status = await cloudStatus(jc.cfg); // asked again before every upload: a private repository can be made public
+  if (!status.ready) throw new PermanentError(status.reason);
+  const repo = status.repo!, inRepo = ['-R', repo];
+  const gh = (args: string[], opts: RunOpts = {}) => github.run(args, { signal: jc.signal, ...opts });
+
+  const pack = await packRender(jc, tl, assets, o, dir);
+  for (const f of pack.files) if ((await fsp.stat(f.path)).size > MAX_FILE) throw new PermanentError('One of the video files is larger than 2 GB, the most GitHub takes. Render this one on this computer.');
+  await fsp.writeFile(path.join(dir, 'args.json'), JSON.stringify(pack.args), 'utf8');
+  const { warnings, sent } = pack;
 
   // Files a crash left behind go first.
   const releases = JSON.parse(await gh(['release', 'list', ...inRepo, '--json', 'tagName', '-L', '100'])) as { tagName: string }[];
@@ -85,7 +122,6 @@ export async function cloudRender(
   for (const { tagName } of releases) if (tagName.startsWith(PREFIX) && Date.now() - Number(tagName.slice(PREFIX.length).split('-')[0]) > LEFTOVER_MS) await remove(tagName).catch(() => {});
 
   const tag = `${PREFIX}${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
-  const warnings = [...plan.warnings];
   let runId: number | null = null, done = false;
   try {
     await jc.log(`Cloud render: sending ${sent} media file${sent === 1 ? '' : 's'} to the private repository ${repo}.`);

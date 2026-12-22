@@ -1,11 +1,19 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { audit, HttpError, parse, requireUser, type Ctx } from '../http';
+import { CloudTasks, setupFor } from '../claude/cloudTasks';
 import { CONNECT_CLAUDE, type ClaudeConnections } from '../claude/connections';
 import { providersFor, type Providers } from '../providers';
 import { probeProvider } from '../settings';
 
 export const HERE_ONLY = 'Signing in with a Claude account works only on the computer EDIT2 runs on for now. Use an API key here.';
+
+const NEEDS_BUCKET = 'Rendering on your Claude needs a storage bucket. An administrator sets S3_BUCKET and its keys.';
+const TaskSchema = z.object({
+  url: z.string().trim().max(500).regex(/^https:\/\/api\.anthropic\.com\/v1\/claude_code\/routines\/trig_[A-Za-z0-9_-]+\/fire$/, "Paste the task's API trigger address from claude.ai"),
+  // Printable characters only: a header that refuses the token would quote it in its error.
+  token: z.string().trim().max(500).regex(/^sk-ant-oat01-[\x21-\x7e]+$/, "Paste the task's token, which starts with sk-ant-oat01-"),
+});
 
 /**
  * The request comes from this computer and names it, so the browser window a sign-in opens is in front of whoever asked.
@@ -65,10 +73,37 @@ export function registerOwnClaudeRoutes(app: FastifyInstance, ctx: Ctx, provider
     const user = requireUser(req);
     // Its folder is in use until then: removing it would break the step that is running, or the sign-in.
     if (connections.signingIn(user.id)) throw new HttpError(409, 'A sign-in is open: finish it in the browser window, or wait for it to close.', 'signing_in');
-    const [busy] = await ctx.db.query("SELECT 1 FROM jobs WHERE user_id=$1 AND status='running' LIMIT 1", [user.id]);
+    const [busy] = await ctx.db.query("SELECT 1 FROM jobs WHERE user_id=$1 AND status='running' AND type<>'render' LIMIT 1", [user.id]);
     if (busy) throw new HttpError(409, 'Your Claude is working on a step right now. Remove it when that step has finished.', 'claude_busy');
     await connections.remove(user.id);
     await audit(ctx, user.id, null, 'claude.disconnect', {});
     return view(req);
+  });
+
+  // The cloud task on the person's own claude.ai account (part 2).
+  const tasks = new CloudTasks(ctx);
+  const taskView = async (req: FastifyRequest) => {
+    const user = requireUser(req);
+    const connected = !!(await tasks.read(user.id));
+    const setup = await setupFor(ctx.cfg);
+    return { connected, hint: connected ? await tasks.hint(user.id) : null, setup, reason: setup ? '' : NEEDS_BUCKET };
+  };
+
+  app.get('/api/me/cloud-task', taskView);
+
+  app.put('/api/me/cloud-task', limit, async (req) => {
+    const user = requireUser(req);
+    const { url, token } = parse(TaskSchema, req.body);
+    if (!ctx.cfg.s3.bucket) throw new HttpError(409, NEEDS_BUCKET, 'needs_bucket');
+    await tasks.save(user.id, url, token);
+    await audit(ctx, user.id, null, 'claude.task_connect', {});
+    return taskView(req);
+  });
+
+  app.delete('/api/me/cloud-task', limit, async (req) => {
+    const user = requireUser(req);
+    await tasks.remove(user.id);
+    await audit(ctx, user.id, null, 'claude.task_disconnect', {});
+    return taskView(req);
   });
 }

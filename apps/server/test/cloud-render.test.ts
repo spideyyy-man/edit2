@@ -94,7 +94,7 @@ describe('cloud rendering', () => {
     expect((await call('PUT', '/api/settings', { settings: { cloudRenderRepo: REPO } })).body.error).toMatch(/is public/);
     isPrivate = true;
     expect((await call('PUT', '/api/settings', { settings: { cloudRenderRepo: REPO } })).body.settings.cloudRenderRepo).toEqual({ value: REPO, source: 'app' });
-    expect((await call('GET', '/api/cloud-render')).body).toEqual({ ready: true, reason: '' });
+    expect((await call('GET', '/api/cloud-render')).body).toEqual({ ready: true, via: 'github', reason: '' });
   });
 
   it('sends only what the film uses, checks what comes back and leaves nothing there', async () => {

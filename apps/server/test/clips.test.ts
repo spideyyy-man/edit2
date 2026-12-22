@@ -174,6 +174,7 @@ describe('the clips section', () => {
     await call('PATCH', url, { status: 'dismissed' });
     expect((await call('POST', `${url}/make`, {})).status).toBe(409);
     await call('PATCH', url, { status: 'proposed' });
+    await A.ctx.db.query('UPDATE clip_runs SET created_by=NULL WHERE id=$1', [id]); // somebody else's run
     const make = await call('POST', `${url}/make`, { resolution: '720p', quality: 'draft' });
     expect(make.body.clips.find((c: any) => c.id === clip.id), JSON.stringify(make.body)).toMatchObject({ status: 'approved', export: { status: 'queued' } });
     expect((await call('POST', `${url}/make`, {})).status).toBe(409); // already being made
@@ -181,6 +182,8 @@ describe('the clips section', () => {
     await A.worker!.drain(300_000);
     const reel = (await call('GET', `/api/clips/${id}`)).body.clips.find((c: any) => c.id === clip.id).export;
     expect(reel, JSON.stringify(reel)).toMatchObject({ status: 'succeeded' });
+    // The render belongs to whoever pressed Make, so in the cloud it uses their Claude and nobody else's.
+    expect(await A.ctx.db.query('SELECT u.email FROM exports e JOIN jobs j ON j.id=e.job_id JOIN users u ON u.id=j.user_id WHERE e.id=$1', [reel.id])).toHaveLength(1);
     const [e] = await A.ctx.db.query<any>('SELECT probe, settings FROM exports WHERE id=$1', [reel.id]);
     expect(e.settings.profile).toBe('reels');
     expect([e.probe.width, e.probe.height]).toEqual([720, 1280]);

@@ -131,7 +131,8 @@ export function registerClipRoutes(app: FastifyInstance, ctx: Ctx, providers: Pr
       await t.query('INSERT INTO exports(id, project_id, settings, timeline_revision) VALUES ($1,$2,$3,$4)', [exportId, run.project_id, JSON.stringify(settings), revision]);
       await t.query(`UPDATE clips SET export_id=$2, status='approved' WHERE id=$1`, [clip.id, exportId]);
     });
-    const job = await enqueue(ctx, 'clips', { projectId: run.project_id, userId: run.created_by, payload: { clipId: clip.id, exportId } });
+    // Belongs to whoever pressed Make: a cloud render runs on that person's task, and making a reel needs no Claude.
+    const job = await enqueue(ctx, 'clips', { projectId: run.project_id, userId: req.user!.id, payload: { clipId: clip.id, exportId } });
     await ctx.db.query('UPDATE exports SET job_id=$2 WHERE id=$1 AND job_id IS NULL', [exportId, job.id]);
     await audit(ctx, req.user!.id, run.project_id, 'clips.make', { clipId: clip.id, exportId });
     return view(run.id);

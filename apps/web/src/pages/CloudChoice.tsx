@@ -1,9 +1,9 @@
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api';
 
-/** "Render in the cloud": ticking it is the person's consent to send this film's media to the private render repository. */
-export function CloudChoice({ value, onChange, disabled }: { value: boolean; onChange: (cloud: boolean) => void; disabled?: boolean }) {
-  const q = useQuery({ queryKey: ['cloud-render'], queryFn: () => api.get<{ ready: boolean; reason: string }>('/api/cloud-render'), staleTime: 60_000 });
+/** "Render in the cloud": ticking it is the person's consent to send this film's media where the text below it says. */
+export function CloudChoice({ value, onChange, disabled, productionId }: { value: boolean; onChange: (cloud: boolean) => void; disabled?: boolean; /** Its final video renders on its creator's task. */ productionId?: string }) {
+  const q = useQuery({ queryKey: ['cloud-render', productionId ?? null], queryFn: () => api.get<{ ready: boolean; via: 'task' | 'github' | null; reason: string }>(productionId ? `/api/productions/${productionId}/cloud-render` : '/api/cloud-render'), staleTime: 60_000 });
   const off = !!q.data && !q.data.ready;
   return (
     <div className="flex flex-col gap-0.5">
@@ -12,7 +12,9 @@ export function CloudChoice({ value, onChange, disabled }: { value: boolean; onC
         Render in the cloud
       </label>
       <p className={off && value ? 'text-[11px] text-warn' : 'text-[11px] text-faint'}>
-        {off ? q.data!.reason : 'Keeps this computer free. The media files this film uses go to your private GitHub repository and are deleted there when the render ends.'}
+        {off ? q.data!.reason : q.data?.via === 'task'
+          ? `Keeps this computer free. The media files this film uses go to this EDIT2's storage bucket, ${productionId ? "the Claude cloud task of this production's creator" : 'your own Claude cloud task'} renders them, and they are deleted when the render ends.`
+          : 'Keeps this computer free. The media files this film uses go to your private GitHub repository and are deleted there when the render ends.'}
       </p>
     </div>
   );

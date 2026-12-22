@@ -61,6 +61,10 @@ API keys, local Whisper, vision model, product name and upload limits can be set
 | `SCENE_AUTHOR_TIMEOUT_MS` | optional | 60000 | per-scene budget for Claude to author the Three.js scene code; a stalled generation is killed and falls back to a still |
 | `SCENE_RENDER_MAX` | optional | 4 | how many scenes get the expensive author+render path (the rest are stills); caps total load so a render-engine production finishes in bounded time on a memory-constrained machine |
 
+**Rendering on each person's own Claude** uses the `S3_*` settings even with `STORAGE=local`. Add a lifecycle rule to the bucket that
+deletes objects under `cloud/` after one day: EDIT2 deletes them itself, but not after being killed mid-render, and a film that was
+being sent back at the moment of a cancel can stay.
+
 ## Processes
 ```bash
 npm ci && npm run build

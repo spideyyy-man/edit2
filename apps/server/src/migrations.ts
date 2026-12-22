@@ -487,4 +487,15 @@ CREATE TABLE claude_connections (
 );
 ALTER TABLE jobs ADD COLUMN user_id uuid REFERENCES users(id) ON DELETE SET NULL;
 `,
+  // 15: each person's cloud task on their own claude.ai account (design 2026-12-20, part 2): its start address and,
+  // encrypted, the token that can only start it.
+  `
+CREATE TABLE cloud_tasks (
+  user_id uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  url text NOT NULL,
+  secret text NOT NULL,
+  hint text NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+`,
 ];

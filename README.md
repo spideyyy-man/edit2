@@ -56,6 +56,18 @@ npm run cloud:setup -- owner/edit2-renders   # makes the private repository if n
 Then enter `owner/edit2-renders` in **Settings → General → Cloud render repository** (or set `CLOUD_RENDER_REPO`). The media a film
 uses is uploaded there and deleted when the render ends. Private repositories use your GitHub plan's Actions minutes.
 
+### On each person's own Claude
+
+A person can also render on their own claude.ai account (Pro, Max, Ultra, Team or Enterprise). Not proven on a real account yet.
+
+1. An administrator sets a private bucket: `S3_BUCKET` and the other `S3_*` settings in `DEPLOYMENT.md`. `STORAGE` can stay `local`.
+2. The person follows the steps in **Settings → Your Claude → Render on your Claude** once: they save a task on claude.ai and paste
+   its API address and token into EDIT2. claude.ai needs GitHub connected for this.
+
+From then on their *Render in the cloud* uses that task instead of GitHub Actions. Each render counts toward their Claude plan.
+The media goes to the bucket under `cloud/` and is deleted when the render ends. A film with more than 12 GB of media has to
+render on this computer. Forks: the task copies the default branch of `spideyyy-man/edit2`, named in `claude/cloudTasks.ts`.
+
 ## Verify
 
 ```bash
