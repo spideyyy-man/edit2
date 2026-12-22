@@ -13,6 +13,11 @@ import { ClaudeController, type ClaudeSpawner } from './controller';
 
 export const CONNECT_CLAUDE = 'Connect your Claude in Settings, under "Your Claude", then run this again.';
 
+/** Why a sign-in ended without success: fixed texts, never anything the program printed. */
+const SIGN_IN_TIMED_OUT = 'The sign-in was not finished in time, so it was closed. Start it again.';
+const SIGN_IN_FAILED = 'The sign-in did not finish, so nothing changed. Start it again.';
+const SIGN_IN_BROKE = 'The sign-in could not run on this computer. Check that the claude program is installed, then start it again.';
+
 interface Row { kind: 'key' | 'account'; secret: string | null; hint: string | null; revision: string }
 
 export class ClaudeConnections {
@@ -21,6 +26,8 @@ export class ClaudeConnections {
 
   /** Sign-ins open now, by person. */
   private readonly signIns = new Set<string>();
+  /** Why each person's last sign-in did not work. */
+  private readonly problems = new Map<string, string>();
   /** How long a sign-in may wait for the person to finish it in the browser. */
   signInMs = 5 * 60_000;
 
@@ -30,6 +37,10 @@ export class ClaudeConnections {
     return this.signIns.has(userId);
   }
 
+  signInProblem(userId: string): string | null {
+    return this.problems.get(userId) ?? null;
+  }
+
   /**
    * Runs `claude auth login` as this person, which opens Anthropic's own sign-in page in a browser on this computer.
    * Null while one is already open. The connection becomes their account only if the program then says they are signed in.
@@ -37,24 +48,34 @@ export class ClaudeConnections {
   signIn(userId: string): Promise<void> | null {
     if (this.signIns.has(userId)) return null;
     this.signIns.add(userId);
+    this.problems.delete(userId);
     return (async () => {
       const claude = this.program(await this.env(userId));
       const login = await claude.auth(['login', '--claudeai'], this.signInMs);
       if (!login) throw new Error('The claude program is not installed on this computer');
-      if (login.timedOut) return; // left open too long: stopped, nothing changes
+      // Left open too long (stopped) or failed: nothing changes, whatever sign-in the folder already holds.
+      if (login.timedOut || login.code !== 0) {
+        this.problems.set(userId, login.timedOut ? SIGN_IN_TIMED_OUT : SIGN_IN_FAILED);
+        return;
+      }
       // The status can hold account details: only loggedIn is read, and none of it is logged.
       const status = await claude.auth(['status']);
       let loggedIn = false;
       try { loggedIn = JSON.parse(status?.stdout ?? '').loggedIn === true; } catch { /* not signed in */ }
       if (loggedIn) await this.saveAccount(userId);
-    })().finally(() => this.signIns.delete(userId));
+      else this.problems.set(userId, SIGN_IN_FAILED);
+    })().catch((e) => {
+      this.problems.set(userId, SIGN_IN_BROKE);
+      throw e;
+    }).finally(() => this.signIns.delete(userId));
   }
 
   /** `base` with `claude` and `vision` swapped for this person's. Only an administrator, or work that has no person, gets the computer's own. */
   async forUser(base: Providers, userId: string | null): Promise<Providers> {
     if (!base.claude || !userId) return base;
-    const [u] = await this.ctx.db.query<{ is_admin: boolean }>('SELECT is_admin FROM users WHERE id=$1', [userId]);
-    const row = await this.read(userId);
+    const [u] = await this.ctx.db.query<Omit<Row, 'kind'> & { kind: Row['kind'] | null; is_admin: boolean }>(
+      'SELECT u.is_admin, c.kind, c.secret, c.hint, c.revision FROM users u LEFT JOIN claude_connections c ON c.user_id=u.id WHERE u.id=$1', [userId]);
+    const row = u?.kind ? { ...u, kind: u.kind } : null;
     if (!row && u?.is_admin) return base;
     const claude = row && await this.controller(userId, row);
     const vision = visionFor(this.ctx.cfg, claude);
@@ -97,6 +118,7 @@ export class ClaudeConnections {
     if ((await this.read(userId))?.kind === 'account') await this.program(await this.env(userId)).auth(['logout']);
     await this.ctx.db.query('DELETE FROM claude_connections WHERE user_id=$1', [userId]);
     this.controllers.delete(userId);
+    this.problems.delete(userId);
     await fsp.rm(dir, { recursive: true, force: true, maxRetries: 3 });
   }
 
@@ -113,8 +135,11 @@ export class ClaudeConnections {
       // Unreadable (SETTINGS_KEY changed): the person connects again; nothing falls back to the owner.
       try { key = decrypt(loadKey(this.ctx.cfg.dataDir), row.secret!); } catch { return null; }
     }
+    let kept = this.controllers.get(userId);
+    if (kept?.revision === row.revision) return kept.controller;
     const env = await this.env(userId, key);
-    const kept = this.controllers.get(userId);
+    // Another call may have built one meanwhile: keep that one, with the usage limit it remembers.
+    kept = this.controllers.get(userId);
     if (kept?.revision === row.revision) return kept.controller;
     const controller = this.program(env);
     this.controllers.set(userId, { revision: row.revision, controller });
@@ -136,5 +161,6 @@ export class ClaudeConnections {
       `INSERT INTO claude_connections(user_id, kind, secret, hint) VALUES ($1,$2,$3,$4)
        ON CONFLICT (user_id) DO UPDATE SET kind=$2, secret=$3, hint=$4, revision=gen_random_uuid(), updated_at=now()`,
       [userId, kind, secret, hint]);
+    this.problems.delete(userId);
   }
 }

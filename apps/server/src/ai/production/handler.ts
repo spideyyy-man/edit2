@@ -44,6 +44,9 @@ async function critiqueAndRevise(ec: ExecCtx, exec: StageExecutor, first: StageO
   return { ...outcome, outputs: { ...(outcome.outputs ?? {}), critique } };
 }
 
+/** A stage's error is seen by everyone on the project, so it does not say "your" Claude. */
+const CREATOR_NOT_CONNECTED = 'This production runs on its creator\'s Claude, which is not connected. The creator can connect it in Settings, under "Your Claude", then run this again.';
+
 /** Stages that render or encode, so they need free RAM before they start. */
 const HEAVY_STAGES = new Set(['visuals', 'qc', 'compose', 'export', 'rhythm', 'design', 'edit']);
 /** `sound` renders and mixes only in a crew production; every other recipe keeps its stage ungated. */
@@ -73,7 +76,7 @@ export function buildProductionHandler(providers: Providers, registry: StageRegi
     // The creator's Claude, also when a teammate approved the step before. An export renders an approved film and needs none.
     const mine = await providersFor(providers, production.created_by);
     if (mine.connect && stage.stage_key !== 'export') {
-      await failStage(jc, stageId, mine.connect);
+      await failStage(jc, stageId, CREATOR_NOT_CONNECTED);
       return { stage: stage.stage_key, failed: true };
     }
     const inCloud = stage.stage_key === 'export' && (await projectFrame(jc, production.project_id)).settings.renderIn === 'cloud';

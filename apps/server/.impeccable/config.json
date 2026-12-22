@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "files": [
+          "test/studio.test.ts"
+        ],
+        "createdAt": "2026-12-07T02:55:21.179Z",
+        "reason": "Claude: test fixture in studio.test.ts writes a placeholder fonts.css to check the studio job copies font files; no UI uses it"
+      }
+    ]
+  }
+}

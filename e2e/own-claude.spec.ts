@@ -6,8 +6,8 @@ import { expect, test, type Page } from '@playwright/test';
 
 const SHOTS = process.env.E2E_ARTIFACT_DIR || path.join(process.cwd(), 'e2e-artifacts');
 const HERE_ONLY = 'Signing in with a Claude account works only on the computer EDIT2 runs on for now. Use an API key here.';
-interface Card { kind: 'key' | 'account' | null; hint: string | null; usesComputer: boolean; canSignInHere: boolean; signingIn: boolean }
-const none: Card = { kind: null, hint: null, usesComputer: false, canSignInHere: true, signingIn: false };
+interface Card { kind: 'key' | 'account' | null; hint: string | null; usesComputer: boolean; canSignInHere: boolean; signingIn: boolean; signInProblem: string | null }
+const none: Card = { kind: null, hint: null, usesComputer: false, canSignInHere: true, signingIn: false, signInProblem: null };
 
 async function shoot(page: Page, name: string) {
   await page.evaluate(() => document.fonts.ready);
@@ -23,8 +23,9 @@ test('the "Your Claude" card: every state, a key, a refused key, signing in, at 
   await expect(page.getByRole('heading', { name: 'Projects' })).toBeVisible();
 
   let card: Card = none;
+  let down = false;
   const keys: string[] = [];
-  await page.route('**/api/me/claude', (route) => route.fulfill({ json: card }));
+  await page.route('**/api/me/claude', (route) => route.fulfill(down ? { status: 500, json: { error: 'The server could not answer' } } : { json: card }));
   await page.route('**/api/me/claude/key', (route) => {
     const { apiKey } = route.request().postDataJSON() as { apiKey: string };
     keys.push(apiKey);
@@ -73,6 +74,23 @@ test('the "Your Claude" card: every state, a key, a refused key, signing in, at 
     await panel.getByRole('button', { name: 'Sign in with Claude' }).click();
     await expect(panel.getByText('Finish signing in in the browser window that opened.')).toBeVisible();
     await shoot(page, `signing-in-${size}`);
+
+    // A poll that fails leaves the card in place with a note, which the next good answer clears.
+    // The query retries a 500 twice (after 1s and 2s), so every attempt fails until the note shows.
+    down = true;
+    await expect(panel.getByRole('alert')).toHaveText('The server could not answer', { timeout: 10_000 });
+    await expect(badge.getByText('Not connected', { exact: true })).toBeVisible();
+    down = false;
+    await expect(panel.getByRole('alert')).toHaveCount(0, { timeout: 10_000 });
+
+    // A sign-in that ends without success says why.
+    card = { ...none, signInProblem: 'The sign-in was not finished' };
+    await expect(panel.getByRole('alert')).toHaveText('The sign-in was not finished', { timeout: 10_000 });
+    await expect(badge.getByText('Not connected', { exact: true })).toBeVisible();
+    await expect(panel.getByText('Finish signing in in the browser window that opened.')).toHaveCount(0);
+
+    await panel.getByRole('button', { name: 'Sign in with Claude' }).click();
+    await expect(panel.getByRole('alert')).toHaveCount(0);
     card = { ...none, kind: 'account' };
     await expect(badge.getByText('Claude account', { exact: true })).toBeVisible({ timeout: 10_000 });
     await expect(panel.getByText('Finish signing in in the browser window that opened.')).toHaveCount(0);

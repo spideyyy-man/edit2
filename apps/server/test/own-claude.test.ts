@@ -333,7 +333,9 @@ describe("work runs on its owner's Claude", () => {
     const prod = await production(sam, [stage('concept')]);
     await maybeAdvance(A.ctx, A.providers, prod);
     await settle();
-    expect((await getStages(A.ctx, prod.id))[0]).toMatchObject({ status: 'FAILED', error: CONNECT_CLAUDE });
+    expect((await getStages(A.ctx, prod.id))[0]).toMatchObject({
+      status: 'FAILED', error: 'This production runs on its creator\'s Claude, which is not connected. The creator can connect it in Settings, under "Your Claude", then run this again.',
+    });
     const film = await production(sam, [stage('export')]);
     await maybeAdvance(A.ctx, A.providers, film);
     await settle();
@@ -431,7 +433,7 @@ describe("work runs on its owner's Claude", () => {
     it('falls back to labelled rules without a connection, and stops on a refused login', async () => {
       const without = await run(sam);
       expect(without, JSON.stringify(without)).toMatchObject({ status: 'ready', method: 'rules' });
-      expect(without.note).toMatch(/^Your Claude is not connected, so these were chosen by simple rules/);
+      expect(without.note).toMatch(/^Your Claude is not connected \(you can connect it in Settings, under "Your Claude"\), so these were chosen by simple rules/);
       expect(owner.calls).toHaveLength(0);
       await A.connections.saveKey(sam.id, SAM);
       reply = refused('Credit balance is too low');
@@ -467,6 +469,7 @@ describe('the "Your Claude" card behind the scenes', () => {
   const KEY4 = 'sk-ant-card-4321';
   let status = { loggedIn: true };
   let loginMs = 0;
+  let loginCode = 0;
   const seen: Call[] = [];
   /** A `claude` whose sign-in takes `loginMs` (it stops when its time runs out), and whose status says `status`. */
   const spawner = (async (_exe: string, args: string[], o: { env?: Record<string, string>; own?: boolean; timeoutMs: number; signal?: AbortSignal }) => {
@@ -477,7 +480,7 @@ describe('the "Your Claude" card behind the scenes', () => {
         const t = setTimeout(() => done(false), loginMs);
         if (loginMs >= o.timeoutMs) { clearTimeout(t); setTimeout(() => done(true), o.timeoutMs); }
       });
-      return { code: timedOut ? null : 0, stdout: '', stderr: '', timedOut };
+      return { code: timedOut ? null : loginCode, stdout: '', stderr: '', timedOut };
     }
     if (args[1] === 'status') return { code: status.loggedIn ? 0 : 1, stdout: JSON.stringify({ ...status, email: 'private@example.com' }), stderr: '', timedOut: false };
     return { code: 0, stdout: JSON.stringify({ subtype: 'success', result: 'READY' }), stderr: '', timedOut: false };
@@ -495,12 +498,12 @@ describe('the "Your Claude" card behind the scenes', () => {
   });
   afterAll(() => { vi.restoreAllMocks(); });
   beforeEach(async () => {
-    seen.length = 0; status = { loggedIn: true }; loginMs = 0; A.connections.signInMs = 5 * 60_000;
+    seen.length = 0; status = { loggedIn: true }; loginMs = 0; loginCode = 0; A.connections.signInMs = 5 * 60_000;
     await A.ctx.db.query('DELETE FROM claude_connections');
   });
 
   it('saves a key the provider accepts, and the key never comes back', async () => {
-    expect((await card(sam)).body).toEqual({ kind: null, hint: null, usesComputer: false, canSignInHere: true, signingIn: false });
+    expect((await card(sam)).body).toEqual({ kind: null, hint: null, usesComputer: false, canSignInHere: true, signingIn: false, signInProblem: null });
     expect((await card(admin)).body.usesComputer).toBe(true);
     const saved = await sam.call('PUT', '/api/me/claude/key', { apiKey: KEY4 });
     expect(saved.status, JSON.stringify(saved.body)).toBe(200);
@@ -539,7 +542,19 @@ describe('the "Your Claude" card behind the scenes', () => {
     status = { loggedIn: false };
     await sam.call('POST', '/api/me/claude/sign-in');
     await done(sam);
-    expect((await card(sam)).body).toMatchObject({ kind: null, signingIn: false });
+    expect((await card(sam)).body).toMatchObject({ kind: null, signingIn: false, signInProblem: expect.stringContaining('did not finish') });
+    expect((await card(kim)).body.signInProblem).toBeNull();
+    await sam.call('PUT', '/api/me/claude/key', { apiKey: KEY4 });
+    expect((await card(sam)).body.signInProblem).toBeNull();
+  });
+
+  it('keeps the key when the login fails, even with an older account sign-in in the folder', async () => {
+    await sam.call('PUT', '/api/me/claude/key', { apiKey: KEY4 });
+    loginCode = 1;
+    await sam.call('POST', '/api/me/claude/sign-in');
+    await done(sam);
+    expect((await card(sam)).body).toMatchObject({ kind: 'key', signInProblem: expect.stringContaining('did not finish') });
+    expect((await sam.call('DELETE', '/api/me/claude')).body.signInProblem).toBeNull();
   });
 
   it('closes a sign-in left open, one at a time', async () => {
@@ -548,11 +563,22 @@ describe('the "Your Claude" card behind the scenes', () => {
     expect((await card(sam)).body.signingIn).toBe(true);
     expect((await sam.call('POST', '/api/me/claude/sign-in')).status).toBe(409);
     await done(sam);
-    expect((await card(sam)).body).toMatchObject({ kind: null, signingIn: false });
+    expect((await card(sam)).body).toMatchObject({ kind: null, signingIn: false, signInProblem: expect.stringContaining('in time') });
     loginMs = 0;
     expect((await sam.call('POST', '/api/me/claude/sign-in')).status).toBe(202);
     await done(sam);
-    expect((await card(sam)).body.kind).toBe('account');
+    expect((await card(sam)).body).toMatchObject({ kind: 'account', signInProblem: null });
+  });
+
+  it('says so when the sign-in could not run at all', async () => {
+    A.connections.spawner = (async () => { throw new Error('spawn private@example.com'); }) as unknown as ClaudeSpawner;
+    try {
+      await sam.call('POST', '/api/me/claude/sign-in');
+      await done(sam);
+      const { body } = await card(sam);
+      expect(body.signInProblem).toContain('could not run');
+      expect(body.signInProblem).not.toContain('private@example.com');
+    } finally { A.connections.spawner = spawner; }
   });
 
   it('offers account sign-in only on the computer EDIT2 runs on', async () => {

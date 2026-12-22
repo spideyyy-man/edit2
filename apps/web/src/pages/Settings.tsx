@@ -65,7 +65,7 @@ function KeyField({ label, name, provider, view, onSave, help }: {
   );
 }
 
-interface MyClaude { kind: 'key' | 'account' | null; hint: string | null; usesComputer: boolean; canSignInHere: boolean; signingIn: boolean }
+interface MyClaude { kind: 'key' | 'account' | null; hint: string | null; usesComputer: boolean; canSignInHere: boolean; signingIn: boolean; signInProblem: string | null }
 const HERE_ONLY = 'Signing in with a Claude account works only on the computer EDIT2 runs on for now. Use an API key here.';
 
 /** Each person's own Claude, which does their editing: a Claude account they sign in to on Anthropic's page, or an API key. */
@@ -88,7 +88,8 @@ function YourClaude() {
     } catch (e) { setResult({ ok: false, message: (e as Error).message }); } finally { setBusy(null); }
   };
   if (q.isLoading) return <Spinner label="Loading your Claude" />;
-  if (q.isError || !q.data) return <ErrorNote error={q.error} />;
+  // A failed poll keeps the card: only having nothing to show replaces it.
+  if (!q.data) return <ErrorNote error={q.error} />;
   const c = q.data;
   const badge = c.kind === 'key' ? <Badge tone="ok"><KeyRound size={11} />API key {c.hint}</Badge>
     : c.kind === 'account' ? <Badge tone="ok">Claude account</Badge>
@@ -96,13 +97,15 @@ function YourClaude() {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-2"><span className="text-dim">Your edits run on</span>{badge}</div>
+      <ErrorNote error={q.error} />
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="rounded-[var(--radius-sm)] border border-line px-3 py-3 flex flex-col gap-2">
           <span className="font-medium">Claude account</span>
           <p className="text-[12px] text-dim">Uses your Pro, Max, Ultra or Team plan. You sign in on Anthropic's own page.</p>
           <div><Button busy={busy === 'sign-in'} disabled={!c.canSignInHere || c.signingIn}
             onClick={() => void act('sign-in', () => api.post<MyClaude>('/api/me/claude/sign-in'))}>Sign in with Claude</Button></div>
-          {c.signingIn && <p className="text-[12px] text-info" role="status">Finish signing in in the browser window that opened.</p>}
+          {c.signingIn ? <p className="text-[12px] text-info" role="status">Finish signing in in the browser window that opened.</p>
+            : <ErrorNote error={c.signInProblem} />}
           {!c.canSignInHere && <p className="text-[12px] text-faint">{HERE_ONLY}</p>}
         </div>
         <div className="rounded-[var(--radius-sm)] border border-line px-3 py-3 flex flex-col gap-2">

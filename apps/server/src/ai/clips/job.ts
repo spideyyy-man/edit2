@@ -68,7 +68,7 @@ async function walkRun(jc: JobContext, providers: Providers, runId: string) {
     await to('finding');
     await jc.progress(0.8);
     const { claude, connect } = await providersFor(providers, run.created_by);
-    const found = await findClips(claude, segs, duration, jc.signal, connect && 'Your Claude is not connected');
+    const found = await findClips(claude, segs, duration, jc.signal, connect && 'Your Claude is not connected (you can connect it in Settings, under "Your Claude")');
     if (!found.ideas.length) throw new PermanentError(`No stretch of speech is at least ${CLIP_MIN_SEC} seconds long.`);
     await jc.db.tx(async (t) => {
       // Finding again replaces only what nobody has decided on.

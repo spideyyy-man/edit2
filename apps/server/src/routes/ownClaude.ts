@@ -28,6 +28,7 @@ export function registerOwnClaudeRoutes(app: FastifyInstance, ctx: Ctx, provider
     return {
       kind: row?.kind ?? null, hint: row?.hint ?? null, usesComputer: !row && !!u?.is_admin && !!providers.claude,
       canSignInHere: here(ctx, req), signingIn: connections.signingIn(user.id),
+      signInProblem: connections.signInProblem(user.id),
     };
   };
 
