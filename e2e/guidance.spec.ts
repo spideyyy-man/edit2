@@ -30,6 +30,7 @@ test('a new account and a stopped film both say what to do next, at 1440x900 and
   await page.getByLabel('Email').fill('e2e-guidance@example.com');
   await page.getByLabel('Password').fill('a-long-test-password');
   await page.getByRole('button', { name: 'Create account' }).click();
+  await expect(page.getByRole('heading', { name: 'Start here' })).toBeVisible(); // leaving sooner would cancel the sign-up
 
   const now = new Date().toISOString();
   const stages = [
