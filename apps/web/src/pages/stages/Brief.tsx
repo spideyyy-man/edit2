@@ -5,7 +5,7 @@ import { History } from 'lucide-react';
 import { api } from '../../api';
 import { useProject, useProjectId } from '../../hooks';
 import { toast, useEditor } from '../../store';
-import { Button, Dialog, Empty, Field, Input, Panel } from '../../ui';
+import { Button, Dialog, Empty, ErrorNote, Field, Input, Panel, Spinner } from '../../ui';
 import { fmtAgo } from '../../ui';
 import { SettingsForm } from '../NewProject';
 import { StageHeader } from '../Workspace';
@@ -36,7 +36,7 @@ export function VersionHistory({ projectId }: { projectId: string }) {
         <Input placeholder="Name this version" value={label} onChange={(e) => setLabel(e.target.value)} maxLength={120} aria-label="Version name" />
         <Button type="submit" disabled={!label.trim()}>Save version</Button>
       </form>
-      {!versions.data?.length ? <Empty icon={<History size={22} />} title="No versions yet">Versions are created automatically before rough cuts, caption generation and restores.</Empty> : (
+      {!versions.data ? (versions.isError ? <ErrorNote error={versions.error} onRetry={() => void versions.refetch()} /> : <Spinner label="Loading versions" />) : !versions.data.length ? <Empty icon={<History size={22} />} title="No versions yet">Versions are created automatically before rough cuts, caption generation and restores.</Empty> : (
         <ul className="divide-y divide-line max-h-80 overflow-auto">
           {versions.data.map((v) => (
             <li key={v.id} className="flex items-center gap-2 py-2">
@@ -67,7 +67,7 @@ export default function Brief() {
       setSettings(ProjectSettingsSchema.parse(project.data.settings));
     }
   }, [project.data]);
-  if (!settings) return null;
+  if (!settings) return <div className="p-6">{project.isError ? <ErrorNote error={project.error} onRetry={() => void project.refetch()} /> : <Spinner label="Loading settings" />}</div>;
   const save = async () => {
     setBusy(true);
     try {

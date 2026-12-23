@@ -3,11 +3,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Check, Clapperboard, Download, Link2, Pencil, RefreshCw, RotateCcw, Scissors, Trash2, Upload } from 'lucide-react';
 import { CLIP_MAX_SEC, CLIP_MIN_SEC, DELIVERY_PROFILES } from '@cutroom/shared';
-import { api, fileUrl, uploadResumable } from '../api';
+import { api, fileUrl, sendFile } from '../api';
+import { ADD_TOOLS } from '../components/Claude';
+import { useLeaveWarning } from '../hooks';
 import { toast } from '../store';
 import { CloudChoice } from './CloudChoice';
 import { TopBar } from './Dashboard';
-import { Badge, Button, cx, Dialog, Empty, ErrorNote, Field, fmtDur, Input, Panel, Progress, Spinner } from '../ui';
+import { Badge, Button, cx, Dialog, Empty, ErrorNote, Field, fmtDur, Input, LoadFailed, Panel, Progress, Spinner } from '../ui';
 
 // Clips: one long video in, its best moments out as captioned vertical reels (spec 2026-12-19 §2).
 
@@ -29,7 +31,7 @@ const working = (c: Clip) => c.export?.status === 'queued' || c.export?.status =
 
 /** Uploads the video into the run's project and starts finding clips. */
 async function sendVideo(run: Run, file: File, onProgress: (f: number) => void): Promise<RunView> {
-  const r = await uploadResumable(run.project_id, file, onProgress);
+  const r = await sendFile(run.project_id, file, onProgress);
   const assetId = r.id ?? r.duplicateOf;
   if (!assetId) throw new Error(r.error ?? 'Upload failed');
   return api.post<RunView>(`/api/clips/${run.id}/find`, { assetId });
@@ -58,6 +60,7 @@ export function ClipsPage() {
     onError: (e) => toast('error', (e as Error).message),
     onSettled: () => { setSent(null); if (picker.current) picker.current.value = ''; },
   });
+  useLeaveWarning(sent !== null);
   const can = list.data?.can;
   const blocked = can && !can.transcribe.available;
 
@@ -71,8 +74,8 @@ export function ClipsPage() {
             <p className="text-dim">Bring in one long video. EDIT2 finds the moments that stand on their own and turns them into captioned vertical reels.</p>
           </div>
           <Panel title="New clips">
-            {list.isError ? <ErrorNote error={list.error} /> : blocked ? (
-              <p className="text-[13px]">Clips are chosen from what is said, so this needs transcription. {can.transcribe.reason} <Link to="/settings" className="text-accent underline underline-offset-2">Open Settings</Link></p>
+            {list.isError && !list.data ? <ErrorNote error={list.error} onRetry={() => void list.refetch()} /> : blocked ? (
+              <p className="text-[13px]">Clips are chosen from what is said, so this needs speech to text, which this computer does not have yet. To add it, {ADD_TOOLS}, then reload this page. <span className="text-faint">{can.transcribe.reason}</span></p>
             ) : (
               <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); if (url.trim() && rights) start.mutate(null); }}>
                 <Field label="Link to a video" hint={can && !can.youtube.available ? can.youtube.reason : 'A YouTube address, or a direct https link to a video file. Up to 3 hours long.'}>
@@ -90,7 +93,7 @@ export function ClipsPage() {
                   {!rights && <span className="text-faint text-[12px]">Confirm the line above first.</span>}
                 </div>
                 {sent !== null && <div role="status" className="flex items-center gap-2 text-[12px] text-dim"><Progress value={sent} className="flex-1" />Uploading {Math.round(sent * 100)}%</div>}
-                {can && !can.claude.available && <p className="text-warn text-[12px]">Claude is not connected, so simple rules will choose the moments.</p>}
+                {can && !can.claude.available && <p className="text-warn text-[12px]">Claude is not connected, so simple rules will choose the moments. <Link to="/settings" className="underline underline-offset-2">Connect Claude</Link></p>}
               </form>
             )}
           </Panel>
@@ -132,7 +135,8 @@ export function ClipRunPage() {
   const act = useMutation({
     mutationFn: (fn: () => Promise<RunView>) => fn(),
     onSuccess: (v) => qc.setQueryData(key, v),
-    onError: (e) => toast('error', (e as Error).message),
+    // Making several reels can stop halfway: show the ones that did start.
+    onError: (e) => { toast('error', (e as Error).message); void qc.invalidateQueries({ queryKey: key }); },
     onSettled: () => { setSent(null); if (picker.current) picker.current.value = ''; },
   });
   const open = useMutation({
@@ -140,11 +144,12 @@ export function ClipRunPage() {
     onSuccess: (r) => nav(`/p/${r.projectId}/timeline`),
     onError: (e) => toast('error', (e as Error).message),
   });
+  useLeaveWarning(sent !== null);
   if (q.isLoading) return <div className="h-full grid place-items-center"><Spinner label="Loading clips" /></div>;
-  if (q.isError) return <div className="p-6"><ErrorNote error={q.error} /></div>;
-  const { run, asset, clips } = q.data!;
+  if (!q.data) return <div className="h-full flex flex-col"><TopBar /><LoadFailed error={q.error} onRetry={() => void q.refetch()} back={<Link to="/clips" className="text-accent hover:underline">All clips</Link>} /></div>;
+  const { run, asset, clips } = q.data;
   const url = (c: Clip) => `/api/clips/${id}/clips/${c.id}`;
-  const patch = (c: Clip, body: object) => act.mutate(() => api.patch<RunView>(url(c), body));
+  const patch = (c: Clip, body: object, done?: () => void) => act.mutate(() => api.patch<RunView>(url(c), body), { onSuccess: done });
   const make = (list: Clip[]) => act.mutate(async () => { let v!: RunView; for (const c of list) v = await api.post<RunView>(`${url(c)}/make`, { where: cloud ? 'cloud' : 'local' }); return v; });
   const shown = clips.filter((c) => c.status !== 'dismissed');
   const dismissed = clips.filter((c) => c.status === 'dismissed');
@@ -196,7 +201,7 @@ export function ClipRunPage() {
         </div>
       </main>
       <Dialog open={!!edited} onClose={() => setEditing(null)} title="Change this clip">
-        {edited && asset && <EditClip key={edited.id} clip={edited} asset={asset} onSave={(b) => { patch(edited, b); setEditing(null); }} />}
+        {edited && asset && <EditClip key={edited.id} clip={edited} asset={asset} busy={act.isPending} onSave={(b) => patch(edited, b, () => setEditing(null))} />}
       </Dialog>
     </div>
   );
@@ -234,7 +239,7 @@ function ClipCard({ clip: c, assetId, busy, onPatch, onMake, onEdit, onOpen }: {
   );
 }
 
-function EditClip({ clip, asset, onSave }: { clip: Clip; asset: { id: string; duration: number }; onSave: (b: object) => void }) {
+function EditClip({ clip, asset, busy, onSave }: { clip: Clip; asset: { id: string; duration: number }; busy: boolean; onSave: (b: object) => void }) {
   const video = useRef<HTMLVideoElement>(null);
   const [v, setV] = useState({ title: clip.title, hook: clip.hook, showHook: clip.show_hook, start: String(clip.start_sec), end: String(clip.end_sec) });
   const start = Number(v.start), end = Number(v.end), sec = end - start;
@@ -257,7 +262,7 @@ function EditClip({ clip, asset, onSave }: { clip: Clip; asset: { id: string; du
       <Field label="Title"><Input value={v.title} onChange={(e) => setV({ ...v, title: e.target.value })} maxLength={80} /></Field>
       <Field label="Words on screen at the start"><Input value={v.hook} onChange={(e) => setV({ ...v, hook: e.target.value })} maxLength={80} disabled={!v.showHook} /></Field>
       <label className="flex items-center gap-2 cursor-pointer text-[13px]"><input type="checkbox" checked={v.showHook} onChange={(e) => setV({ ...v, showHook: e.target.checked })} className="accent-[var(--color-accent)]" />Show these words for the first seconds</label>
-      <div className="flex justify-end"><Button type="submit" variant="primary" disabled={!!wrong || !v.title.trim()}>Save</Button></div>
+      <div className="flex justify-end"><Button type="submit" variant="primary" busy={busy} disabled={!!wrong || !v.title.trim()}>Save</Button></div>
     </form>
   );
 }

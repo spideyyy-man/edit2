@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, type ButtonHTMLAttributes, type ReactNode, type InputHTMLAttributes, type SelectHTMLAttributes } from 'react';
 import { Loader2, X } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { claudeRefusals } from './api';
 
 export const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ');
 
@@ -124,9 +126,29 @@ export function Progress({ value, className }: { value: number; className?: stri
   );
 }
 
-export function ErrorNote({ error }: { error: unknown }) {
+/** The server marks work a person stopped as failed, with exactly this message. */
+export const CANCELLED = 'Cancelled.';
+
+/** After a message that Claude refused the sign-in: where to fix it. */
+export function ClaudeFix({ text }: { text: string }) {
+  return claudeRefusals.has(text) ? <Link to="/settings" className="underline underline-offset-2 whitespace-nowrap">Open Your Claude in Settings</Link> : null;
+}
+
+export function ErrorNote({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
   if (!error) return null;
-  return <div role="alert" className="text-bad text-[12px] border border-bad/30 bg-bad/5 rounded-[var(--radius-sm)] px-2.5 py-1.5">{(error as Error).message ?? String(error)}</div>;
+  if ((error as Error).message === CANCELLED) return <p className="text-dim text-[12px]">Cancelled.</p>;
+  return (
+    <div role="alert" className="text-bad text-[12px] border border-bad/30 bg-bad/5 rounded-[var(--radius-sm)] px-2.5 py-1.5 flex flex-wrap items-center gap-2">
+      <span className="flex-1 min-w-0 break-words">{(error as Error).message ?? String(error)}</span>
+      <ClaudeFix text={(error as Error).message} />
+      {onRetry && <Button size="sm" onClick={onRetry}>Try again</Button>}
+    </div>
+  );
+}
+
+/** A page whose data did not arrive: what went wrong, another try, and a way back. */
+export function LoadFailed({ error, onRetry, back }: { error: unknown; onRetry: () => void; back: ReactNode }) {
+  return <main className="flex-1 w-full max-w-xl mx-auto p-6 flex flex-col items-start gap-3"><h1 className="text-lg font-semibold">This page could not be loaded</h1><div className="w-full"><ErrorNote error={error} onRetry={onRetry} /></div>{back}</main>;
 }
 
 export const fmtBytes = (b: number) => (b < 1024 ? `${b} B` : b < 1048576 ? `${(b / 1024).toFixed(0)} KB` : b < 1073741824 ? `${(b / 1048576).toFixed(1)} MB` : `${(b / 1073741824).toFixed(2)} GB`);

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Archive, ArchiveRestore, Briefcase, Copy, Film, LogOut, MoreHorizontal, Pencil, Plus, RotateCcw, Scissors, Search, Settings, Sparkles, Trash2, Users } from 'lucide-react';
@@ -7,6 +7,7 @@ import { useLogout, useMe } from '../App';
 import { toast } from '../store';
 import { Badge, Button, cx, Dialog, Empty, ErrorNote, Field, Input, Spinner } from '../ui';
 import { fmtAgo } from '../ui';
+import { FirstFilm } from '../components/Claude';
 import { STAGES } from './Workspace';
 
 export function TopBar({ children }: { children?: React.ReactNode }) {
@@ -43,7 +44,7 @@ function SectionNav() {
       {SECTIONS.map(({ to, label, icon: Icon, match }) => {
         const active = match(pathname);
         return (
-          <Link key={to} to={to} aria-current={active ? 'page' : undefined} aria-label={label}
+          <Link key={to} to={to} aria-current={active ? 'page' : undefined} aria-label={label} title={label}
             className={cx('inline-flex items-center gap-1.5 h-7 px-1.5 sm:px-2.5 rounded-[var(--radius-md)] font-medium text-[12px]',
               active ? 'bg-raised text-fg' : 'text-dim hover:text-fg hover:bg-hover')}>
             <Icon size={14} /><span className="hidden xl:inline">{label}</span>
@@ -72,7 +73,24 @@ export function Dashboard() {
     queryFn: () => tab === 'trash'
       ? api.get<Project[]>('/api/projects-trash')
       : api.get<Project[]>(`/api/projects?status=${tab}&search=${encodeURIComponent(search)}`),
+    // While typing a search, the last list stays instead of blinking out at every letter.
+    placeholderData: (before, q) => (q?.queryKey[1] === tab ? before : undefined),
   });
+  // An open card menu closes on a click elsewhere or Escape.
+  useEffect(() => {
+    const close = (e: Event) => {
+      const escape = e instanceof KeyboardEvent && e.key === 'Escape';
+      if (e instanceof KeyboardEvent && !escape) return;
+      document.querySelectorAll<HTMLDetailsElement>('details[data-menu][open]').forEach((d) => {
+        if (!escape && d.contains(e.target as Node)) return;
+        d.open = false;
+        if (escape) d.querySelector('summary')?.focus();
+      });
+    };
+    document.addEventListener('pointerdown', close);
+    document.addEventListener('keydown', close);
+    return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', close); };
+  }, []);
   const refresh = () => qc.invalidateQueries({ queryKey: ['projects'] });
   const mutate = useMutation({
     mutationFn: (fn: () => Promise<unknown>) => fn(),
@@ -93,9 +111,9 @@ export function Dashboard() {
             <Button variant="primary" onClick={() => nav('/new')}><Plus size={15} />New project</Button>
           </div>
           <div className="flex flex-wrap items-center gap-2 mb-4">
-            <div className="flex rounded-[var(--radius-md)] border border-line p-0.5" role="tablist">
+            <div className="flex rounded-[var(--radius-md)] border border-line p-0.5" role="group" aria-label="Which projects">
               {(['active', 'archived', 'trash'] as const).map((t) => (
-                <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)}
+                <button key={t} aria-pressed={tab === t} onClick={() => setTab(t)}
                   className={cx('h-7 px-3 rounded-[3px] capitalize', tab === t ? 'bg-raised text-fg' : 'text-dim hover:text-fg')}>{t === 'trash' ? 'Recently deleted' : t}</button>
               ))}
             </div>
@@ -108,13 +126,16 @@ export function Dashboard() {
           </div>
           {projects.isLoading ? (
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">{[0, 1, 2].map((i) => <div key={i} className="h-56 rounded-[var(--radius-md)] bg-panel border border-line animate-pulse" />)}</div>
-          ) : projects.isError ? <ErrorNote error={projects.error} />
+          ) : projects.isError ? <ErrorNote error={projects.error} onRetry={() => void projects.refetch()} />
             : !projects.data?.length ? (
+              <>
+              {tab === 'active' && !search && <FirstFilm />}
               <Empty icon={<Film size={28} />} title={tab === 'active' ? (search ? 'No matching projects' : 'No projects yet') : tab === 'archived' ? 'Nothing archived' : 'Nothing deleted recently'}
                 action={tab === 'active' && !search && <Button variant="primary" onClick={() => nav('/new')}><Plus size={15} />Create your first project</Button>}>
-                {tab === 'active' && !search && 'A project holds your footage, clean audio, B-roll and brief, and everything you decide about them.'}
+                {tab === 'active' && !search && 'Prefer to edit by hand? A project holds your footage, audio and timeline, and works without Claude.'}
                 {tab === 'trash' && 'Deleted projects stay here for 30 days before their media is purged.'}
               </Empty>
+              </>
             ) : tab === 'trash' ? (
               <ul className="divide-y divide-line border border-line rounded-[var(--radius-md)] bg-panel">
                 {projects.data.map((p) => (
@@ -146,7 +167,7 @@ export function Dashboard() {
                           <div className="h-0.5 bg-line mt-2.5 rounded" aria-label={`Progress: ${st.label}`}><div className="h-full bg-accent/70 rounded" style={{ width: `${st.progress * 100}%` }} /></div>
                         </div>
                       </Link>
-                      <details className="absolute top-2 right-2">
+                      <details data-menu className="absolute top-2 right-2">
                         <summary className="list-none cursor-pointer h-7 w-7 grid place-items-center rounded bg-black/60 text-fg hover:bg-black/80" aria-label={`Actions for ${p.name}`}><MoreHorizontal size={15} /></summary>
                         <div className="absolute right-0 mt-1 w-44 bg-raised border border-line-strong rounded-[var(--radius-md)] py-1 z-10 shadow-lg shadow-black/40">
                           <MenuItem icon={<Pencil size={13} />} onClick={() => { setRenaming(p); setName(p.name); }}>Rename</MenuItem>

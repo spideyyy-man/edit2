@@ -35,15 +35,16 @@ export function AuthPage() {
               <div key={c} className="h-2 rounded-sm" style={{ width: [64, 28, 44, 90, 52, 36][i], background: `var(--color-${c})` }} />
             ))}
           </div>
-          <h1 className="text-3xl font-semibold tracking-tight leading-tight">From raw footage to a finished cut, with every decision in your hands.</h1>
-          <p className="text-dim mt-3 text-[14px]">Sync clean audio, cut pauses, place B-roll, caption and mix, then render. Every suggestion shows where it came from and stays editable.</p>
+          <h1 className="text-3xl font-semibold tracking-tight leading-tight">From an idea or raw footage to a finished film, with every decision in your hands.</h1>
+          <p className="text-dim mt-3 text-[14px]">Claude plans, edits, captions and mixes, and stops for your approval. You can also cut clips from a long video, or edit the timeline yourself.</p>
         </div>
       </section>
       <section className="flex items-center justify-center p-6">
         <form onSubmit={submit} className="w-full max-w-sm flex flex-col gap-4">
           <div>
-            <div className="text-accent font-semibold tracking-wide text-[12px] uppercase">Cutroom</div>
+            <div className="text-accent font-semibold tracking-wide text-[12px] uppercase">EDIT2</div>
             <h2 className="text-xl font-semibold mt-1">{mode === 'login' ? 'Sign in' : setupCode ? 'Create the administrator account' : 'Create your account'}</h2>
+            {mode === 'register' && <p className="text-dim mt-1">Next you connect your Claude, then start your first film.</p>}
           </div>
           <Field label="Email"><Input type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
           <Field label="Password" hint={mode === 'register' ? 'At least 10 characters.' : undefined}>

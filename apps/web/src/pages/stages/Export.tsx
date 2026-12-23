@@ -5,7 +5,7 @@ import { Download, Film } from 'lucide-react';
 import { api, type ExportRow } from '../../api';
 import { useProject, useProjectId, useTimeline } from '../../hooks';
 import { toast, useEditor } from '../../store';
-import { Badge, Button, Empty, ErrorNote, Field, Panel, Progress, Select } from '../../ui';
+import { Badge, Button, CANCELLED, Empty, ErrorNote, Field, Panel, Progress, Select, Spinner } from '../../ui';
 import { fmtAgo, fmtBytes, fmtDur } from '../../ui';
 import { CloudChoice } from '../CloudChoice';
 import { StageHeader } from '../Workspace';
@@ -74,20 +74,21 @@ export default function Export() {
           </div>
         </Panel>
         <Panel title="Export history" bodyClass="p-0">
-          {!finals.length ? <div className="p-3"><Empty title="No exports yet">Run Preview & QC first, then export.</Empty></div> : (
+          {!exports.data ? <div className="p-3">{exports.isError ? <ErrorNote error={exports.error} onRetry={() => void exports.refetch()} /> : <Spinner label="Loading exports" />}</div>
+            : !finals.length ? <div className="p-3"><Empty title="No exports yet">Run Preview & QC first, then export.</Empty></div> : (
             <ul className="divide-y divide-line">
               {finals.map((e) => (
                 <li key={e.id} className="p-3 flex flex-col gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-medium">{e.settings.profile && e.settings.profile !== 'project' ? `${DELIVERY_PROFILES[e.settings.profile as DeliveryProfile]?.label ?? e.settings.profile} · ` : ''}{e.settings.resolution} · {e.settings.quality}</span>
-                    <Badge tone={e.status === 'succeeded' ? 'ok' : e.status === 'failed' ? 'bad' : 'accent'}>{e.status}</Badge>
+                    {e.error === CANCELLED ? <Badge>cancelled</Badge> : <Badge tone={e.status === 'succeeded' ? 'ok' : e.status === 'failed' ? 'bad' : 'accent'}>{e.status}</Badge>}
                     <span className="text-[12px] text-faint">{e.settings.where === 'cloud' && 'in the cloud · '}revision {e.timeline_revision} · {fmtAgo(e.created_at)}</span>
                     <span className="flex-1" />
                     {e.status === 'succeeded' && <a href={`/api/exports/${e.id}/file?download=1`} className="inline-flex items-center gap-1 h-7 px-2.5 rounded-[var(--radius-md)] bg-accent text-accent-fg font-medium"><Download size={13} />Download {e.size ? fmtBytes(e.size) : ''}</a>}
                     {e.status === 'failed' && e.job_id && <Button size="sm" onClick={() => void api.post(`/api/jobs/${e.job_id}/retry`).then(() => qc.invalidateQueries({ queryKey: ['exports', projectId] })).catch((er) => toast('error', er.message))}>Retry</Button>}
                   </div>
                   {(e.status === 'queued' || e.status === 'rendering') && <Progress value={e.progress ?? 0} />}
-                  {e.error && <ErrorNote error={new Error(e.error)} />}
+                  {e.error && e.error !== CANCELLED && <ErrorNote error={new Error(e.error)} />}
                   {e.probe && <div className="text-[12px] text-dim">{e.probe.width}×{e.probe.height} · {e.probe.fps} fps · {fmtDur(e.probe.duration)} · {e.probe.videoCodec}/{e.probe.audioCodec}</div>}
                   {e.qc && <div className="flex flex-wrap gap-1.5">{e.qc.checks.map((c) => <Badge key={c.id} tone={c.ok ? (c.warn ? 'warn' : 'ok') : 'bad'} title={c.detail}>{c.id.replace('_', ' ')}: {c.ok ? (c.warn ? 'check' : 'ok') : 'fail'}</Badge>)}</div>}
                 </li>

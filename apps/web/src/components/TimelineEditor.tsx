@@ -25,7 +25,8 @@ export function clipLabel(c: Clip, assets: Map<string, Asset>) {
 }
 
 export function TimelineEditor({ tl, assets, className }: { tl: Timeline; assets: Map<string, Asset>; className?: string }) {
-  const { frame, selected, snapping, past, future } = useEditor(useShallow((s) => ({ frame: s.frame, selected: s.selected, snapping: s.snapping, past: s.past.length, future: s.future.length })));
+  // Not the playhead: it moves on every drawn frame, and would redraw every clip and waveform with it. Playhead and Ruler follow it.
+  const { selected, snapping, past, future } = useEditor(useShallow((s) => ({ selected: s.selected, snapping: s.snapping, past: s.past.length, future: s.future.length })));
   const { apply, select, setFrame, setPlaying, undo, redo, setSnapping } = useEditor.getState();
   const [pps, setPps] = useState(40); // pixels per second
   const [drag, setDrag] = useState<Drag | null>(null);
@@ -109,21 +110,15 @@ export function TimelineEditor({ tl, assets, className }: { tl: Timeline; assets
       else if (e.key === 'Delete' || e.key === 'Backspace') del();
       else if (e.key === 'ArrowLeft') { s.setPlaying(false); s.setFrame(s.frame - (e.shiftKey ? fps : 1)); }
       else if (e.key === 'ArrowRight') { s.setPlaying(false); s.setFrame(s.frame + (e.shiftKey ? fps : 1)); }
+      else if (e.key === 'Home') { e.preventDefault(); s.setPlaying(false); s.setFrame(0); }
+      else if (e.key === 'End') { e.preventDefault(); s.setPlaying(false); s.setFrame(duration); }
       else if (e.key === '=' || e.key === '+') setPps((p) => Math.min(400, p * 1.4));
       else if (e.key === '-') setPps((p) => Math.max(4, p / 1.4));
       else if (e.key === 'Escape') s.select(null);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [split, del, undo, redo, fps]);
-
-  // Keep the playhead in view during playback.
-  useEffect(() => {
-    const sc = scroller.current;
-    if (!sc) return;
-    const x = f2x(frame) + HEADER_W;
-    if (x > sc.scrollLeft + sc.clientWidth - 40 || x < sc.scrollLeft + HEADER_W) sc.scrollLeft = Math.max(0, x - HEADER_W - 80);
-  }, [frame, f2x]);
+  }, [split, del, undo, redo, fps, duration]);
 
   const scrub = (e: React.PointerEvent) => {
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
@@ -162,13 +157,13 @@ export function TimelineEditor({ tl, assets, className }: { tl: Timeline; assets
           {/* ruler */}
           <div className="sticky top-0 z-20 flex h-6 bg-panel border-b border-line" style={{ width: width + HEADER_W }}>
             <div className="sticky left-0 z-10 bg-panel border-r border-line shrink-0" style={{ width: HEADER_W }} />
-            <div className="relative flex-1 cursor-text" onPointerDown={scrub} role="slider" aria-label="Playhead" aria-valuenow={Math.round(frame)} tabIndex={0}>
+            <Ruler onPointerDown={scrub} fps={fps} duration={duration}>
               {ticks.map((s) => (
                 <div key={s} className="absolute top-0 h-full border-l border-line-strong" style={{ left: s * pps }}>
                   <span className="tc absolute top-1 left-1 text-[10px] text-faint">{formatTimecode(s * fps, fps).slice(3, 8)}</span>
                 </div>
               ))}
-            </div>
+            </Ruler>
           </div>
           {/* tracks */}
           {tl.tracks.map((track, i) => (
@@ -210,12 +205,33 @@ export function TimelineEditor({ tl, assets, className }: { tl: Timeline; assets
               </div>
             </div>
           ))}
-          {/* playhead */}
-          <div className="absolute top-0 z-30 w-px bg-accent pointer-events-none" style={{ left: HEADER_W + f2x(frame), height: totalH + RULER_H }}>
-            <div className="absolute -left-[5px] top-0 w-[11px] h-[8px] bg-accent [clip-path:polygon(0_0,100%_0,50%_100%)]" />
-          </div>
+          <Playhead f2x={f2x} height={totalH + RULER_H} scroller={scroller} />
         </div>
       </div>
+    </div>
+  );
+}
+
+/** The time ruler. Arrow keys, Home and End move it (see the editor's shortcuts). */
+function Ruler({ onPointerDown, fps, duration, children }: { onPointerDown: (e: React.PointerEvent) => void; fps: number; duration: number; children: React.ReactNode }) {
+  const frame = useEditor((s) => Math.round(s.frame));
+  return (
+    <div className="relative flex-1 cursor-text" onPointerDown={onPointerDown} role="slider" aria-label="Playhead" tabIndex={0}
+      aria-valuemin={0} aria-valuemax={Math.max(duration, frame)} aria-valuenow={frame} aria-valuetext={formatTimecode(frame, fps)}>{children}</div>
+  );
+}
+
+function Playhead({ f2x, height, scroller }: { f2x: (f: number) => number; height: number; scroller: React.RefObject<HTMLDivElement> }) {
+  const x = f2x(useEditor((s) => s.frame)) + HEADER_W;
+  // Keep the playhead in view during playback.
+  useEffect(() => {
+    const sc = scroller.current;
+    if (!sc) return;
+    if (x > sc.scrollLeft + sc.clientWidth - 40 || x < sc.scrollLeft + HEADER_W) sc.scrollLeft = Math.max(0, x - HEADER_W - 80);
+  }, [x, scroller]);
+  return (
+    <div className="absolute top-0 z-30 w-px bg-accent pointer-events-none" style={{ left: x, height }}>
+      <div className="absolute -left-[5px] top-0 w-[11px] h-[8px] bg-accent [clip-path:polygon(0_0,100%_0,50%_100%)]" />
     </div>
   );
 }

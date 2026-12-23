@@ -1,17 +1,19 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle, ArrowLeft, BookmarkPlus, Check, CheckCircle2, CircleDashed, Clock, Download, History, Loader2, Play, RefreshCw, Sparkles, Trash2, Upload, Wand2, X, XCircle,
 } from 'lucide-react';
-import { api, fileUrl, uploadFile, type ApprovalMode, type ApprovalPreset, type Asset, type ExportRow, type MediaCapability, type ProducedAsset, type ProductionStage, type ProductionSummary, type ProductionTemplate, type ProductionView, type StageState } from '../api';
+import { api, ApiError, fileUrl, type ApprovalMode, type ApprovalPreset, type Asset, type ExportRow, type MediaCapability, type ProducedAsset, type ProductionStage, type ProductionSummary, type ProductionTemplate, type ProductionView, type StageState } from '../api';
 import { ITEM_STAGES } from '@cutroom/shared';
 import { toast } from '../store';
 import { TopBar } from './Dashboard';
 import { useClients } from './Clients';
+import { ADD_TOOLS, ClaudeNotice, linkButton, MissingTools, useClaudeState } from '../components/Claude';
+import { useMe } from '../App';
 import { StageItems, type ItemEditing } from './StageItems';
-import { Badge, Button, cx, Dialog, Empty, ErrorNote, Field, Input, Panel, Select, Spinner, Textarea, fmtAgo, fmtDur } from '../ui';
-import { useProject } from '../hooks';
+import { Badge, Button, CANCELLED, cx, Dialog, Empty, ErrorNote, Field, Input, LoadFailed, Panel, Progress, Select, Spinner, Textarea, fmtAgo, fmtDur } from '../ui';
+import { copyText, useProject, useUploads } from '../hooks';
 import { CloudChoice } from './CloudChoice';
 
 interface IntakePreview {
@@ -39,7 +41,8 @@ const APPROVAL_MODES: { value: ApprovalMode; label: string; hint: string }[] = [
 const MODE_SHORT: Record<ApprovalMode, string> = { decide: 'you decide', review: 'show me', trust: 'trusted' };
 
 /** Native radios in a label: arrow keys, checked state and focus come from the browser. */
-const radioLabel = 'cursor-pointer has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-accent has-[:focus-visible]:outline-offset-1';const MODE_OPTIONS: { value: ProductionMode; label: string }[] = [
+const radioLabel = 'cursor-pointer has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-accent has-[:focus-visible]:outline-offset-1';
+const MODE_OPTIONS: { value: ProductionMode; label: string }[] = [
   { value: 'auto', label: 'Auto-detect from media' },
   { value: 'audio_only', label: 'Audio only' },
   { value: 'video_only', label: 'Video only' },
@@ -85,7 +88,7 @@ export function ProductionsDashboard() {
   const list = useQuery({
     queryKey: ['productions', clientId],
     queryFn: () => api.get<ProductionSummary[]>(`/api/productions${clientId ? `?clientId=${encodeURIComponent(clientId)}` : ''}`),
-    refetchInterval: 5000,
+    refetchInterval: (q) => (q.state.data?.some((p) => p.status === 'active') ? 5000 : q.state.data?.some((p) => p.status === 'paused') ? 30_000 : false),
   });
   return (
     <div className="h-full flex flex-col">
@@ -94,11 +97,12 @@ export function ProductionsDashboard() {
         <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6">
           <div className="flex flex-wrap items-end gap-3 mb-5">
             <div className="flex-1 min-w-48">
-              <h1 className="text-xl font-semibold tracking-tight flex items-center gap-2"><Sparkles size={20} className="text-accent" />AI Production</h1>
+              <h1 className="text-xl font-semibold tracking-tight flex items-center gap-2"><Sparkles size={20} className="text-accent" />Productions</h1>
               <p className="text-dim">Give EDIT2 an idea, audio, footage, or footage with separate audio. It plans the production, does the work, and pauses for your approval at each creative decision.</p>
             </div>
             <Button variant="primary" onClick={() => nav('/ai/new')}><Wand2 size={15} />New production</Button>
           </div>
+          <ClaudeNotice className="mb-4" />
           {(!!clients.data?.length || !!clientId) && (
             <Field label="Client" className="w-64 max-w-full mb-4">
               <Select value={clientId} onChange={(e) => setParams(e.target.value ? { client: e.target.value } : {}, { replace: true })}>
@@ -108,16 +112,16 @@ export function ProductionsDashboard() {
             </Field>
           )}
           {list.isLoading ? <Spinner label="Loading" />
-            : list.isError ? <ErrorNote error={list.error} />
-            : !list.data?.length && clientId ? (
+            : !list.data ? <ErrorNote error={list.error} onRetry={() => void list.refetch()} />
+            : !list.data.length && clientId ? (
               <Empty icon={<Sparkles size={28} />} title="No productions for this client yet"
                 action={<Button variant="primary" onClick={() => nav('/ai/new')}><Wand2 size={15} />New production</Button>}>
                 Start a production and pick this client to see it here.
               </Empty>
-            ) : !list.data?.length ? (
+            ) : !list.data.length ? (
               <Empty icon={<Sparkles size={28} />} title="No productions yet"
                 action={<Button variant="primary" onClick={() => nav('/ai/new')}><Wand2 size={15} />Start your first production</Button>}>
-                An AI production is a persistent, resumable workflow. Progress is saved — you can close the tab and the work continues; approvals and revisions are remembered.
+                Give it an idea, footage or a recording. Everything is saved as it goes, so you can close the tab and come back when something needs your approval.
               </Empty>
             ) : (
               <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -157,29 +161,59 @@ const ROLE_OPTIONS: { value: string; label: string }[] = [
   { value: 'music', label: 'Music' }, { value: 'sfx', label: 'Sound effect' },
 ];
 
+function UploadLine({ now }: { now: { name: string; progress: number } | null }) {
+  if (!now) return null;
+  return (
+    <div className="flex items-center gap-2 text-[12px] text-dim">
+      <span className="truncate max-w-40">{now.name}</span><Progress value={now.progress} className="flex-1" /><span className="tc">{Math.round(now.progress * 100)}%</span>
+    </div>
+  );
+}
+
+interface Draft {
+  name: string; idea: string; objective: string; audience: string; mode: ProductionMode; aspect: '16:9' | '9:16' | '1:1' | '4:5'; preset: ApprovalPreset; clientId: string;
+  tplId: string; tplSettings: Partial<ProductionTemplate['settings']>; projectId: string | null; projectWs: string | null;
+}
+const NO_DRAFT: Draft = {
+  name: '', idea: '', objective: '', audience: '', mode: 'auto', aspect: '16:9', preset: 'balanced', clientId: '', tplId: '', tplSettings: {}, projectId: null, projectWs: null,
+};
+function readDraft(key: string): Draft {
+  try { return { ...NO_DRAFT, ...(JSON.parse(sessionStorage.getItem(key) ?? '{}') as Partial<Draft>) }; } catch { return NO_DRAFT; }
+}
+
 export function NewProduction() {
   const nav = useNavigate();
   const qc = useQueryClient();
-  const [name, setName] = useState('');
-  const [idea, setIdea] = useState('');
-  const [objective, setObjective] = useState('');
-  const [audience, setAudience] = useState('');
-  const [mode, setMode] = useState<ProductionMode>('auto');
-  const [aspect, setAspect] = useState<'16:9' | '9:16' | '1:1' | '4:5'>('16:9');
-  const [preset, setPreset] = useState<ApprovalPreset>('balanced');
-  const [clientId, setClientId] = useState('');
+  const claude = useClaudeState();
+  // The form survives a look at Settings or a new client. Per person: two accounts can share a tab.
+  const draftKey = `edit2.new-production.${useMe().data?.id ?? ''}`;
+  const [draft] = useState(() => readDraft(draftKey));
+  const [name, setName] = useState(draft.name);
+  const [idea, setIdea] = useState(draft.idea);
+  const [objective, setObjective] = useState(draft.objective);
+  const [audience, setAudience] = useState(draft.audience);
+  const [mode, setMode] = useState<ProductionMode>(draft.mode);
+  const [aspect, setAspect] = useState(draft.aspect);
+  const [preset, setPreset] = useState<ApprovalPreset>(draft.preset);
+  const [clientId, setClientId] = useState(draft.clientId);
   const clients = useClients();
   const templates = useQuery({ queryKey: ['templates'], queryFn: () => api.get<ProductionTemplate[]>('/api/templates') });
   // The template the form was filled from; its settings the form has no field for (style, grade, frame rate...) carry over.
-  const [tplId, setTplId] = useState('');
-  const [tplSettings, setTplSettings] = useState<Partial<ProductionTemplate['settings']>>({});
+  const [tplId, setTplId] = useState(draft.tplId);
+  const [tplSettings, setTplSettings] = useState(draft.tplSettings);
   const [deletingTpl, setDeletingTpl] = useState(false);
   const tpl = templates.data?.find((t) => t.id === tplId);
-  const [projectId, setProjectId] = useState<string | null>(null);
-  const [projectWs, setProjectWs] = useState<string | null>(null);
-  const [uploading, setUploading] = useState(false);
+  const [projectId, setProjectId] = useState(draft.projectId);
+  const [projectWs, setProjectWs] = useState(draft.projectWs);
+  const { uploading, upload } = useUploads();
   const fileInput = useRef<HTMLInputElement>(null);
-  const projectRef = useRef<string | null>(null);
+  const projectRef = useRef(draft.projectId);
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(draftKey, JSON.stringify({ name, idea, objective, audience, mode, aspect, preset, clientId, tplId, tplSettings, projectId, projectWs } satisfies Draft));
+    } catch { /* storage unavailable: the form still works, it just does not survive leaving the page */ }
+  }, [draftKey, name, idea, objective, audience, mode, aspect, preset, clientId, tplId, tplSettings, projectId, projectWs]);
+  const dropDraft = () => { try { sessionStorage.removeItem(draftKey); } catch { /* nothing kept */ } };
 
   // Assets + intake preview (only once a draft project exists because files were added).
   const assets = useQuery({
@@ -188,6 +222,9 @@ export function NewProduction() {
     enabled: !!projectId,
     refetchInterval: (q) => ((q.state.data?.assets ?? []).some((a) => a.status === 'processing') ? 1500 : false),
   });
+  // The kept form's project was deleted meanwhile: carry on without it.
+  const gone = assets.error instanceof ApiError && assets.error.status === 404;
+  useEffect(() => { if (gone) { projectRef.current = null; setProjectId(null); setProjectWs(null); } }, [gone]);
   const intake = useQuery({
     queryKey: ['new-prod-intake', projectId, idea, mode, assets.dataUpdatedAt],
     queryFn: () => api.post<IntakePreview>(`/api/projects/${projectId}/intake`, { idea: idea.trim(), scenario: mode === 'auto' ? undefined : mode }),
@@ -215,19 +252,10 @@ export function NewProduction() {
     return p.id;
   }
 
-  const onFiles = async (files: FileList | null) => {
-    if (!files?.length) return;
-    setUploading(true);
-    try {
-      const id = await ensureProject();
-      for (const f of Array.from(files)) {
-        try { await uploadFile(id, f, () => {}); } catch (e) { toast('error', `${f.name}: ${(e as Error).message}`); }
-      }
-      await qc.invalidateQueries({ queryKey: ['new-prod-assets', id] });
-    } finally {
-      setUploading(false);
-      if (fileInput.current) fileInput.current.value = '';
-    }
+  const onFiles = (files: FileList | null) => {
+    // Array.from first: emptying the input empties its FileList too.
+    void upload(Array.from(files ?? []), ensureProject, (id) => qc.invalidateQueries({ queryKey: ['new-prod-assets', id] }));
+    if (fileInput.current) fileInput.current.value = '';
   };
 
   const setRole = useMutation({
@@ -247,8 +275,7 @@ export function NewProduction() {
       await api.patch(`/api/projects/${id}`, { name: name.trim() || 'Untitled production', settings: formSettings() });
       return api.post<{ id: string }>(`/api/projects/${id}/productions`, { scenario: mode === 'auto' ? undefined : mode, approvalPreset: preset, clientId: pickedClient || undefined });
     },
-    onSuccess: (p) => nav(`/ai/${p.id}`),
-    onError: (e) => toast('error', (e as Error).message),
+    onSuccess: (p) => { dropDraft(); nav(`/ai/${p.id}`); },
   });
   const saveTplChanges = useMutation({
     mutationFn: () => api.patch<ProductionTemplate>(`/api/templates/${tplId}`, { scenario: mode === 'auto' ? null : mode, approvalPreset: preset, clientId: pickedClient || null, settings: formSettings() }),
@@ -266,7 +293,11 @@ export function NewProduction() {
   const pickedClient = pickable.some((c) => c.id === clientId) ? clientId : '';
   const list = assets.data?.assets ?? [];
   const hasMedia = list.length > 0;
-  const canStart = (hasMedia || idea.trim().length > 0) && !list.some((a) => a.status === 'processing');
+  // Why Start cannot be pressed yet, in the order a person can do something about it.
+  const waitingFor = claude === 'connect' ? 'Connect your Claude at the top of this page first.'
+    : uploading ? 'Wait for the upload to finish.'
+      : list.some((a) => a.status === 'processing') ? 'Reading your files. This takes a moment.'
+        : !hasMedia && !idea.trim() ? 'Write an idea or add a file to start.' : '';
 
   return (
     <div className="h-full flex flex-col">
@@ -275,8 +306,10 @@ export function NewProduction() {
         <div className="max-w-2xl mx-auto px-4 sm:px-6 py-8">
           <button onClick={() => nav('/ai')} className="text-dim hover:text-fg text-[12px] inline-flex items-center gap-1 mb-4"><ArrowLeft size={13} />Back</button>
           <h1 className="text-xl font-semibold tracking-tight mb-1">New AI production</h1>
-          <p className="text-dim mb-5">Describe an idea, or upload footage and/or audio, then pick a <strong className="text-fg font-medium">Mode</strong> — or leave it on auto-detect and EDIT2 chooses which of the four scenarios applies. The stage plan below updates to match.</p>
+          <p className="text-dim mb-5">Write an idea, add footage or a recording, or both. Everything else is optional: EDIT2 works out what kind of film it is and shows you each step for approval.</p>
           <div className="flex flex-col gap-4">
+            <ClaudeNotice />
+            <MissingTools />
             {!!templates.data?.length && (
               <div className="flex flex-col gap-2">
                 <Field label="Start from template (optional)" hint="Fills in the form. Change anything before you start; the production keeps its own copy.">
@@ -316,44 +349,49 @@ export function NewProduction() {
                 {pickable.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
               </Select>
             </Field>
-            <Field label="Aspect ratio">
-              <div className="flex gap-2">
-                {(['16:9', '9:16', '1:1', '4:5'] as const).map((a) => (
-                  <button key={a} onClick={() => setAspect(a)} className={cx('h-8 px-3 rounded-[var(--radius-sm)] border text-[12px]', aspect === a ? 'border-accent text-fg bg-accent/10' : 'border-line-strong text-dim hover:text-fg')}>{a}</button>
+            <div role="group" aria-labelledby="np-aspect" className="flex flex-col gap-1">
+              <span id="np-aspect" className="text-[11px] font-medium uppercase tracking-wide text-faint">Shape</span>
+              <div className="flex flex-wrap gap-2">
+                {([['16:9', 'Wide'], ['9:16', 'Phone'], ['1:1', 'Square'], ['4:5', 'Portrait']] as const).map(([a, says]) => (
+                  <button key={a} type="button" aria-pressed={aspect === a} onClick={() => setAspect(a)} className={cx('h-8 px-3 rounded-[var(--radius-sm)] border text-[12px]', aspect === a ? 'border-accent text-fg bg-accent/10' : 'border-line-strong text-dim hover:text-fg')}>{says} <span className="text-faint">{a}</span></button>
                 ))}
               </div>
-            </Field>
+            </div>
 
-            {/* Media upload */}
-            <Field label="Media (optional)" hint="Upload video, separate clean audio, music or images. Set each file's role so intake classifies correctly.">
+            {/* Media upload: a group, not a Field, whose label would open the file picker on any click inside */}
+            <div role="group" aria-labelledby="np-media" className="flex flex-col gap-1">
+              <span id="np-media" className="text-[11px] font-medium uppercase tracking-wide text-faint">Media (optional)</span>
               <div
                 onDragOver={(e) => e.preventDefault()}
-                onDrop={(e) => { e.preventDefault(); void onFiles(e.dataTransfer.files); }}
+                onDrop={(e) => { e.preventDefault(); onFiles(e.dataTransfer.files); }}
                 className="border border-dashed border-line-strong rounded-[var(--radius-md)] p-4 flex flex-col gap-3">
                 <div className="flex items-center gap-2">
-                  <Button onClick={() => fileInput.current?.click()} busy={uploading}><Upload size={14} />Add media</Button>
+                  <Button onClick={() => fileInput.current?.click()} busy={!!uploading}><Upload size={14} />Add media</Button>
                   <span className="text-faint text-[12px]">or drag files here</span>
-                  <input ref={fileInput} type="file" multiple accept="video/*,audio/*,image/*" className="hidden" onChange={(e) => void onFiles(e.target.files)} />
+                  <input ref={fileInput} type="file" multiple accept="video/*,audio/*,image/*" className="hidden" aria-label="Media files" onChange={(e) => onFiles(e.target.files)} />
                 </div>
+                <UploadLine now={uploading} />
+                {assets.isError && !gone && <ErrorNote error={assets.error} />}
                 {!!list.length && (
                   <ul className="flex flex-col divide-y divide-line">
                     {list.map((a) => (
-                      <li key={a.id} className="flex items-center gap-2 py-1.5 text-[13px]">
+                      <li key={a.id} className="flex flex-wrap items-center gap-2 py-1.5 text-[13px]">
                         <Badge tone="neutral">{a.kind}</Badge>
-                        <span className="flex-1 truncate">{a.name}</span>
+                        <span className="flex-1 min-w-32 truncate">{a.name}</span>
                         <span className="text-faint text-[11px]">{fmtDur(a.metadata?.duration)}</span>
-                        {a.status === 'processing' ? <Spinner /> : a.status === 'failed' ? <Badge tone="bad">failed</Badge>
-                          : <Select value={a.role} onChange={(e) => setRole.mutate({ id: a.id, role: e.target.value })} className="w-40 h-7">
+                        {a.status === 'processing' ? <Spinner label="Reading" /> : a.status === 'failed' ? <Badge tone="bad" title={a.error ?? undefined}>Could not be read; remove it</Badge>
+                          : <Select value={a.role} aria-label={`What ${a.name} is`} onChange={(e) => setRole.mutate({ id: a.id, role: e.target.value })} className="w-40 h-7">
                               {ROLE_OPTIONS.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
                               {!ROLE_OPTIONS.some((r) => r.value === a.role) && <option value={a.role}>{a.role}</option>}
                             </Select>}
-                        <button onClick={() => removeAsset.mutate(a.id)} className="text-faint hover:text-bad" aria-label={`Remove ${a.name}`}><Trash2 size={14} /></button>
+                        <button type="button" onClick={() => removeAsset.mutate(a.id)} className="grid place-items-center h-7 w-7 text-faint hover:text-bad" aria-label={`Remove ${a.name}`}><Trash2 size={14} /></button>
                       </li>
                     ))}
                   </ul>
                 )}
               </div>
-            </Field>
+              <span className="text-[11px] text-faint">Video, separate clean audio, music or images. Say what each file is, so it is used the right way.</span>
+            </div>
 
             {/* Scenario confirmation + plan preview */}
             {projectId && intake.data && (
@@ -390,13 +428,14 @@ export function NewProduction() {
               <span className="text-[11px] text-faint">You can change this for each department later.</span>
             </fieldset>
 
-            <div className="flex justify-end gap-2 mt-1">
-              <Button onClick={() => nav('/ai')}>Cancel</Button>
-              <Button variant="primary" busy={start.isPending} disabled={!canStart} onClick={() => start.mutate()}>
+            {start.isError && <ErrorNote error={start.error} />}
+            <div className="flex flex-wrap items-center justify-end gap-2 mt-1">
+              {waitingFor && <span id="np-waiting" className="flex-1 min-w-48 text-[12px] text-dim">{waitingFor}</span>}
+              <Button onClick={() => { dropDraft(); nav('/ai'); }}>Cancel</Button>
+              <Button variant="primary" busy={start.isPending} disabled={!!waitingFor} aria-describedby={waitingFor ? 'np-waiting' : undefined} onClick={() => start.mutate()}>
                 <Wand2 size={15} />Start production
               </Button>
             </div>
-            {start.isError && <ErrorNote error={start.error} />}
           </div>
         </div>
       </main>
@@ -411,6 +450,30 @@ export function NewProduction() {
 // ----------------------------------------------------------------------------
 // Production workspace.
 // ----------------------------------------------------------------------------
+
+/** The stages this one still waits for. The server refuses to run it before they are approved or skipped. */
+const waitsFor = (s: ProductionStage, all: ProductionStage[]) => all.filter((d) => s.depends_on.includes(d.stage_key) && d.status !== 'APPROVED' && d.status !== 'SKIPPED');
+
+/** What happens next in this stage, and what the person can do about it. */
+function nextStep(s: ProductionStage, all: ProductionStage[], production: ProductionView['production']['status']): string {
+  if (production === 'cancelled') return 'This production was cancelled. What was made so far is kept, and you can carry on from here.';
+  if (s.needs_review) return 'The film carried on after this. Have a look, and ask for changes if something is off.';
+  switch (s.status) {
+    case 'PROCESSING': return 'Working on it. You can close this page: the work goes on, and waits when it needs you.';
+    case 'AWAITING_APPROVAL': return 'Your turn. Approve this to carry on, or say what should change.';
+    case 'REJECTED': return 'You turned this down, so the film waits here. Run the stage again for a new version.';
+    case 'REVISION_REQUESTED': return 'Run the stage again to make the changes you asked for.';
+    case 'FAILED': return s.error === CANCELLED ? 'This was cancelled. Run the stage again when you are ready. Finished stages are kept.' : 'The film waits here. Run the stage again once the problem above is solved. Finished stages are kept.';
+    // Version 0: the plan left it out. Later: it ran and had nothing to work with, such as no voice installed.
+    case 'SKIPPED': return s.version > 0 ? 'This stage ran but had nothing to do. If that has changed, for example a missing tool was added, run it again.' : 'This film does not need this stage.';
+    case 'NOT_STARTED': {
+      const waits = waitsFor(s, all).map((d) => d.title);
+      if (waits.length) return `Starts after ${waits.length > 1 ? `${waits.slice(0, -1).join(', ')} and ` : ''}${waits.at(-1)}.`;
+      return production === 'paused' ? 'Paused. It carries on by itself, or press Resume now.' : 'Ready to run.';
+    }
+    default: return '';
+  }
+}
 
 export function ProductionWorkspace() {
   const pid = useParams<{ pid: string }>().pid!;
@@ -432,9 +495,10 @@ export function ProductionWorkspace() {
     queryKey: ['production', pid],
     queryFn: () => api.get<ProductionView>(`/api/productions/${pid}`),
     refetchInterval: (query) => {
-      const d = query.state.data as ProductionView | undefined;
-      const busy = d?.stages.some((s) => s.status === 'PROCESSING') || d?.production.status === 'active' || d?.production.status === 'paused';
-      return busy ? 1500 : false;
+      const d = query.state.data;
+      if (d?.stages.some((s) => s.status === 'PROCESSING')) return 1500;
+      // Waiting for the person: only a teammate or a timed resume can change it.
+      return d?.production.status === 'active' ? 4000 : d?.production.status === 'paused' ? 15_000 : false;
     },
   });
   const refresh = () => qc.invalidateQueries({ queryKey: ['production', pid] });
@@ -458,8 +522,9 @@ export function ProductionWorkspace() {
   });
 
   if (q.isLoading) return <div className="h-full grid place-items-center"><Spinner label="Loading production" /></div>;
-  if (q.isError) return <div className="p-6"><ErrorNote error={q.error} /></div>;
-  const view = q.data!;
+  // A failed poll keeps the page, and whatever is being typed in it.
+  if (!q.data) return <div className="h-full flex flex-col"><TopBar /><LoadFailed error={q.error} onRetry={() => void q.refetch()} back={<Link to="/ai" className="text-accent hover:underline">All productions</Link>} /></div>;
+  const view = q.data;
   const { production: prod, stages, capabilities } = view;
   const visible = stages;
   const current = visible.find((s) => s.stage_key === selected)
@@ -467,24 +532,28 @@ export function ProductionWorkspace() {
     ?? visible.find((s) => s.status === 'NOT_STARTED')
     ?? visible[visible.length - 1];
 
-  const decide = (stage: ProductionStage, decision: 'approved' | 'rejected' | 'changes', fb?: string, rem?: boolean) =>
-    act.mutate(() => api.post(`/api/productions/${pid}/stages/${stage.stage_key}/decision`, { decision, feedback: fb, remember: rem || undefined }));
+  const decide = (stage: ProductionStage, decision: 'approved' | 'rejected' | 'changes', fb?: string, rem?: boolean, done?: () => void) =>
+    act.mutate(() => api.post(`/api/productions/${pid}/stages/${stage.stage_key}/decision`, { decision, feedback: fb, remember: rem || undefined }), { onSuccess: done });
   const setMode = (stage: ProductionStage, m: ApprovalMode) =>
     viewAct.mutate(() => api.post<ProductionView>(`/api/productions/${pid}/stages/${stage.stage_key}/mode`, { mode: m }));
-  const review = (stage: ProductionStage, decision: 'ok' | 'changes', fb?: string, rem?: boolean) =>
-    viewAct.mutate(() => api.post<ProductionView>(`/api/productions/${pid}/stages/${stage.stage_key}/review`, { decision, feedback: fb, remember: rem || undefined }));
+  const review = (stage: ProductionStage, decision: 'ok' | 'changes', fb?: string, rem?: boolean, done?: () => void) =>
+    viewAct.mutate(() => api.post<ProductionView>(`/api/productions/${pid}/stages/${stage.stage_key}/review`, { decision, feedback: fb, remember: rem || undefined }), { onSuccess: done });
   const openAsk = (stage: ProductionStage, positive: boolean, review: boolean) => { setAsk({ stage, positive, review }); setFeedback(''); setRemember(false); };
   const sendAsk = () => {
     const note = feedback.trim();
     const rem = !!view.client && !!note && remember;
-    if (ask!.review) review(ask!.stage, ask!.positive ? 'ok' : 'changes', note || undefined, rem);
-    else decide(ask!.stage, ask!.positive ? 'approved' : 'changes', note || undefined, rem);
-    setAsk(null);
+    // Closed only once it has arrived: a refused note stays in the dialog.
+    if (ask!.review) review(ask!.stage, ask!.positive ? 'ok' : 'changes', note || undefined, rem, () => setAsk(null));
+    else decide(ask!.stage, ask!.positive ? 'approved' : 'changes', note || undefined, rem, () => setAsk(null));
   };
   // The client can change until the concept has been made from its brand (the server enforces the same rule).
   const concept = stages.find((s) => s.stage_key === 'concept');
   const canPickClient = (prod.status === 'active' || prod.status === 'paused') && (!concept || concept.status === 'NOT_STARTED' || concept.status === 'FAILED');
   const firstFlagged = stages.find((s) => s.needs_review);
+  const over = prod.status === 'completed';
+  const deciding = act.isPending || viewAct.isPending;
+  const canRun = !!current && prod.status !== 'paused' && prod.status !== 'cancelled' && !waitsFor(current, stages).length;
+  const finalVideo = <ExportPanel projectId={prod.project_id} productionId={prod.id} stages={stages} />;
   const runStage = (stage: ProductionStage) => act.mutate(() => api.post(`/api/productions/${pid}/stages/${stage.stage_key}/run`));
 
   return (
@@ -492,7 +561,7 @@ export function ProductionWorkspace() {
       <TopBar>
         {/* Below 2xl the header has room only for the essentials (the section nav already leads back to Productions); the editor link and scenario wait for 1800 px. */}
         <span className="text-faint hidden 2xl:inline" aria-hidden>/</span>
-        <button onClick={() => nav('/ai')} className="text-dim hover:text-fg hidden 2xl:inline-flex items-center gap-1 text-[13px] whitespace-nowrap"><Sparkles size={14} />AI Production</button>
+        <button onClick={() => nav('/ai')} className="text-dim hover:text-fg hidden 2xl:inline-flex items-center gap-1 text-[13px] whitespace-nowrap"><Sparkles size={14} />Productions</button>
         <span className="text-faint hidden 2xl:inline" aria-hidden>/</span>
         <span className="font-medium truncate">{prod.title}</span>
         <span className="hidden sm:inline-flex shrink-0"><Badge tone={prod.status === 'completed' ? 'ok' : prod.status === 'failed' ? 'bad' : prod.status === 'cancelled' ? 'neutral' : prod.status === 'paused' ? 'warn' : 'accent'}>{prod.status}</Badge></span>
@@ -507,8 +576,9 @@ export function ProductionWorkspace() {
         {/* The header has little room: icon only below 2xl, and not on phones (their header has no space left; they still start from templates).
             On phones the review count and Cancel are compact too, or they overflow onto Team and Settings. */}
         <span className="hidden sm:inline-flex"><Button size="sm" variant="ghost" aria-label="Save as template" title="Save as template" onClick={() => setTplName(prod.title)}><BookmarkPlus size={14} /><span className="hidden 2xl:inline">Save as template</span></Button></span>
-        {(prod.status === 'active' || prod.status === 'paused') && <Button size="sm" variant="ghost" onClick={() => act.mutate(() => api.post(`/api/productions/${pid}/cancel`))}><X size={14} className="sm:hidden" aria-hidden /><span className="sr-only sm:not-sr-only">Cancel</span></Button>}
+        {(prod.status === 'active' || prod.status === 'paused') && <Button size="sm" variant="ghost" disabled={act.isPending} onClick={() => { if (confirm('Cancel this production? The stage that is running stops. What was made so far is kept, and you can carry on later.')) act.mutate(() => api.post(`/api/productions/${pid}/cancel`)); }}><X size={14} className="sm:hidden" aria-hidden /><span className="sr-only sm:not-sr-only">Cancel</span></Button>}
       </TopBar>
+      {q.isError && <div role="status" className="px-4 py-2 border-b border-warn/30 bg-warn/5 text-warn text-[13px]">EDIT2 is not answering. This page shows what it last said, and updates when it is back.</div>}
       {prod.status === 'paused' && (
         <div role="status" className="flex flex-wrap items-center gap-2 px-4 py-2 border-b border-warn/30 bg-warn/5 text-warn text-[13px]">
           <AlertTriangle size={15} aria-hidden />
@@ -563,22 +633,23 @@ export function ProductionWorkspace() {
         {/* Main */}
         <main className="flex-1 min-w-0 overflow-auto">
           <div className="max-w-3xl mx-auto px-4 sm:px-6 py-5 flex flex-col gap-4">
+            {over && finalVideo}
             {current && (
               <section>
                 <div className="flex flex-wrap items-center gap-2 mb-1">
                   <h1 className="text-lg font-semibold tracking-tight flex-1">{current.title}</h1>
-                  <StageBadge status={current.status} />
+                  {current.error === CANCELLED ? <Badge>Cancelled</Badge> : <StageBadge status={current.status} />}
                   {current.needs_review && <Badge tone="warn">Needs your review</Badge>}
                   {current.version > 0 && <span className="text-[11px] text-faint">v{current.version}</span>}
                 </div>
                 {current.reasoning && <p className="text-dim whitespace-pre-wrap">{current.reasoning}</p>}
-                {current.error && <div className="mt-2"><ErrorNote error={new Error(current.error)} /></div>}
-                {current.stale && <p className="text-warn text-[12px] mt-2">An upstream decision changed — re-run this stage to bring it up to date.</p>}
+                {current.error && current.error !== CANCELLED && <div className="mt-2"><ErrorNote error={new Error(current.error)} /></div>}
+                {current.stale && <p className="text-warn text-[12px] mt-2">Something this stage was made from has changed. Run it again to bring it up to date.</p>}
 
                 <StageOutputs stage={current} busy={act.isPending} items={{
                   pid, projectId: prod.project_id,
                   stock: { footage: !!capabilities.find((c) => c.kind === 'stock')?.available, music: !!capabilities.find((c) => c.kind === 'music')?.available },
-                  change: (key, item, body) => act.mutate(() => api.post(`/api/productions/${pid}/stages/${key}/items/${item}`, body).finally(() => qc.invalidateQueries({ queryKey: ['prod-media', prod.project_id] }))),
+                  change: (key, item, body, done) => act.mutate(() => api.post(`/api/productions/${pid}/stages/${key}/items/${item}`, body).finally(() => qc.invalidateQueries({ queryKey: ['prod-media', prod.project_id] })), { onSuccess: done }),
                 }}
                   onRegenerate={(i) => {
                     if (prod.config?.engine === 'crew') { setRegenNote(''); setRegen(i); } // the crew re-makes only this scene, with the note
@@ -586,28 +657,33 @@ export function ProductionWorkspace() {
                   }} />
 
                 {/* Controls */}
-                <div className="flex flex-wrap items-center gap-2 mt-4">
+                {nextStep(current, stages, prod.status) && <p className="mt-4 text-[13px] text-fg">{nextStep(current, stages, prod.status)}</p>}
+                <div className="flex flex-wrap items-center gap-2 mt-2">
+                  {prod.status === 'cancelled' && (
+                    <Button variant="primary" busy={act.isPending} onClick={() => act.mutate(() => api.post(`/api/productions/${pid}/start`))}><Play size={14} />Carry on with this film</Button>
+                  )}
+                  {current.status === 'FAILED' && /not connected|your claude/i.test(current.error ?? '') && <Link to="/settings" className={linkButton()}>Connect Claude in Settings</Link>}
                   {current.status === 'AWAITING_APPROVAL' && (
                     <>
-                      <Button variant="primary" busy={act.isPending} onClick={() => (view.client ? openAsk(current, true, false) : decide(current, 'approved'))}><Check size={15} />Approve</Button>
-                      <Button onClick={() => openAsk(current, false, false)}><RefreshCw size={14} />Request changes</Button>
-                      <Button variant="danger" onClick={() => decide(current, 'rejected')}><X size={14} />Reject</Button>
+                      <Button variant="primary" busy={act.isPending} disabled={deciding} onClick={() => (view.client ? openAsk(current, true, false) : decide(current, 'approved'))}><Check size={15} />Approve</Button>
+                      <Button disabled={deciding} onClick={() => openAsk(current, false, false)}><RefreshCw size={14} />Request changes</Button>
+                      <Button variant="danger" disabled={deciding} onClick={() => { if (confirm('Reject this and stop here? To get a new version with your notes, use Request changes instead.')) decide(current, 'rejected'); }}><X size={14} />Reject</Button>
                     </>
                   )}
                   {current.needs_review && (
                     <>
                       <Button variant="primary" busy={viewAct.isPending} onClick={() => (view.client ? openAsk(current, true, true) : review(current, 'ok'))}><Check size={15} />Looks good</Button>
-                      <Button onClick={() => openAsk(current, false, true)}><RefreshCw size={14} />Request changes</Button>
+                      <Button disabled={deciding} onClick={() => openAsk(current, false, true)}><RefreshCw size={14} />Request changes</Button>
                     </>
                   )}
-                  {['NOT_STARTED', 'FAILED', 'REJECTED', 'REVISION_REQUESTED'].includes(current.status) && current.status !== 'SKIPPED' && (
-                    <Button variant="primary" busy={act.isPending} onClick={() => runStage(current)}>
-                      <Play size={14} />{current.version > 0 ? 'Re-run stage' : 'Run stage'}
+                  {canRun && (['NOT_STARTED', 'FAILED', 'REJECTED', 'REVISION_REQUESTED'].includes(current.status) || (current.status === 'SKIPPED' && current.version > 0)) && (
+                    <Button variant={current.status === 'SKIPPED' ? undefined : 'primary'} busy={act.isPending} onClick={() => { if (current.status !== 'SKIPPED' || confirm('Run this stage again? Later stages that were built without it are redone too.')) runStage(current); }}>
+                      <Play size={14} />{current.version > 0 ? 'Run stage again' : 'Run stage'}
                     </Button>
                   )}
-                  {current.status === 'APPROVED' && (
-                    <Button busy={act.isPending} onClick={() => { if (confirm('Re-running an approved stage will invalidate the stages that depend on it. Continue?')) runStage(current); }}>
-                      <RefreshCw size={14} />Re-run (invalidates downstream)
+                  {current.status === 'APPROVED' && canRun && (
+                    <Button busy={act.isPending} onClick={() => { if (confirm('Make this stage again? Later stages that were built on it are redone too.')) runStage(current); }}>
+                      <RefreshCw size={14} />Make this again
                     </Button>
                   )}
                 </div>
@@ -617,7 +693,7 @@ export function ProductionWorkspace() {
               </section>
             )}
 
-            <ExportPanel projectId={prod.project_id} productionId={prod.id} stages={stages} />
+            {!over && finalVideo}
             <RevisePanel projectId={prod.project_id} stages={stages} />
             <ClientReviewPanel pid={prod.id} />
             <MediaPanel projectId={prod.project_id} pid={pid} onChanged={() => refresh()} />
@@ -638,10 +714,9 @@ export function ProductionWorkspace() {
       </Dialog>
       <Dialog open={regen !== null} onClose={() => setRegen(null)} title={`Regenerate scene ${(regen ?? 0) + 1}`}
         footer={<><Button onClick={() => setRegen(null)}>Cancel</Button>
-          <Button variant="primary" onClick={() => {
+          <Button variant="primary" busy={act.isPending} onClick={() => {
             const note = regenNote.trim();
-            act.mutate(() => api.post(`/api/productions/${pid}/scenes/${regen}/regenerate`, note ? { note } : {}));
-            setRegen(null);
+            act.mutate(() => api.post(`/api/productions/${pid}/scenes/${regen}/regenerate`, note ? { note } : {}), { onSuccess: () => setRegen(null) });
           }}>Regenerate</Button></>}>
         <Field label="What should change? (optional)" hint={`${regenNote.length}/500 · Only this scene is re-made, with your note. The other scenes stay as they are.`}>
           <Textarea value={regenNote} onChange={(e) => setRegenNote(e.target.value)} rows={4} maxLength={500} autoFocus placeholder="e.g. A slower reveal, and less text on screen." />
@@ -649,7 +724,7 @@ export function ProductionWorkspace() {
       </Dialog>
       <Dialog open={!!ask} onClose={() => setAsk(null)} title={ask ? `${ask.positive ? (ask.review ? 'Looks good' : 'Approve') : 'Request changes'} — ${ask.stage.title}` : ''}
         footer={<><Button onClick={() => setAsk(null)}>Cancel</Button>
-          <Button variant="primary" disabled={!!ask && !ask.positive && !feedback.trim()} onClick={sendAsk}>{ask?.positive ? (ask.review ? 'Looks good' : 'Approve') : 'Send & revise'}</Button></>}>
+          <Button variant="primary" busy={deciding} disabled={!!ask && !ask.positive && !feedback.trim()} onClick={sendAsk}>{ask?.positive ? (ask.review ? 'Looks good' : 'Approve') : 'Send & revise'}</Button></>}>
         <div className="flex flex-col gap-3">
           {ask?.positive ? (
             <Field label="Anything to note? (optional)" hint="What worked, in a line or two.">
@@ -674,7 +749,6 @@ export function ProductionWorkspace() {
   );
 }
 
-/** How much of this department the person wants to approve. Locked stages (creative direction, final cut) are always theirs. */
 /** A stage's earlier versions: look at one, or bring it back (work after the stage that used the current one is redone). */
 function StageHistory({ pid, stage, busy, onRestore }: { pid: string; stage: ProductionStage; busy: boolean; onRestore: (version: number) => void }) {
   const [open, setOpen] = useState(false);
@@ -688,7 +762,7 @@ function StageHistory({ pid, stage, busy, onRestore }: { pid: string; stage: Pro
   return (
     <div className="mt-3 border-t border-line pt-3">
       <button onClick={() => setOpen(!open)} aria-expanded={open} className="text-dim hover:text-fg text-[12px] inline-flex items-center gap-1"><History size={13} />Earlier versions</button>
-      {open && (history.isLoading ? <div className="mt-2"><Spinner /></div> : history.isError ? <ErrorNote error={history.error} /> : !earlier.length ? <p className="text-dim text-[12px] mt-2">No earlier versions were kept.</p> : (
+      {open && (history.isLoading ? <div className="mt-2"><Spinner /></div> : !history.data ? <div className="mt-2"><ErrorNote error={history.error} onRetry={() => void history.refetch()} /></div> : !earlier.length ? <p className="text-dim text-[12px] mt-2">No earlier versions were kept.</p> : (
         <ul className="mt-2 flex flex-col divide-y divide-line text-[13px]">
           {earlier.map((v) => (
             <li key={v.version} className="py-1.5 flex flex-col gap-2">
@@ -714,6 +788,7 @@ function StageHistory({ pid, stage, busy, onRestore }: { pid: string; stage: Pro
   );
 }
 
+/** How much of this department the person wants to approve. Locked stages (creative direction, final cut) are always theirs. */
 function ModeControl({ stage, busy, onChange }: { stage: ProductionStage; busy: boolean; onChange: (m: ApprovalMode) => void }) {
   if (!stage.approval_mode) return null; // technical stage: EDIT2 just does it
   const labelId = `mode-label-${stage.stage_key}`;
@@ -852,7 +927,7 @@ function StageOutputsBody({ stage, busy, onRegenerate, items: itemEditing }:
     return (
       <div className="mt-3">
         {rendered ? <p className="text-dim text-[12px] mb-2">{rendered} scene{rendered === 1 ? '' : 's'} rendered locally by Claude as animated video (Three.js, offline — hover to play).</p> : null}
-        {o.fallbacks ? <p className="text-warn text-[12px] mb-2">{o.fallbacks} of {items.length} are placeholder gradient cards, not generated visuals — install a Chromium for local rendering, or configure an image generator.</p> : null}
+        {o.fallbacks ? <p className="text-warn text-[12px] mb-2">{o.fallbacks} of {items.length} are plain placeholder cards, because this computer could not make those pictures. To add what is missing, {ADD_TOOLS}, then regenerate them.</p> : null}
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
           {items.map((it) => (
             <figure key={it.assetId} className="border border-line rounded-[var(--radius-sm)] overflow-hidden bg-canvas flex flex-col">
@@ -979,13 +1054,28 @@ function KV({ k, v }: { k: string; v: string }) {
 function ExportPanel({ projectId, productionId, stages }: { projectId: string; productionId: string; stages: ProductionStage[] }) {
   const exportStage = stages.find((s) => s.stage_key === 'export');
   const active = exportStage && exportStage.status !== 'NOT_STARTED' && exportStage.status !== 'SKIPPED';
+  const failed = exportStage?.status === 'FAILED';
   const exports = useQuery({
     queryKey: ['exports', projectId],
     queryFn: () => api.get<ExportRow[]>(`/api/projects/${projectId}/exports`),
     enabled: !!active,
-    refetchInterval: (query) => ((query.state.data ?? []).some((e) => e.status === 'queued' || e.status === 'rendering') ? 2000 : false),
+    // The row appears only after the stage has started, so an empty list is asked again too.
+    refetchInterval: ({ state: { data } }) => ((data ?? []).some((e) => e.status === 'queued' || e.status === 'rendering') || exportStage?.status === 'PROCESSING' || (data && !data.length && !failed) ? 2000 : false),
   });
   const qc = useQueryClient();
+  const latest = exports.data?.find((e) => !e.settings.preview);
+  // How a render ends opens the client review panel, or fails the export stage even after the production was completed.
+  const ended = latest?.status === 'succeeded' || latest?.status === 'failed' ? `${latest.id} ${latest.status}` : null;
+  useEffect(() => {
+    if (!ended) return;
+    void qc.invalidateQueries({ queryKey: ['review', productionId] });
+    void qc.invalidateQueries({ queryKey: ['production', productionId] });
+  }, [ended, qc, productionId]);
+  const again = useMutation({
+    mutationFn: (jobId: string) => api.post(`/api/jobs/${jobId}/retry`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['exports', projectId] }),
+    onError: (e) => toast('error', (e as Error).message),
+  });
   const project = useProject(projectId);
   const where = useMutation({
     mutationFn: (cloud: boolean) => api.patch(`/api/projects/${projectId}`, { settings: { renderIn: cloud ? 'cloud' : 'local' } }),
@@ -993,20 +1083,27 @@ function ExportPanel({ projectId, productionId, stages }: { projectId: string; p
     onError: (e) => toast('error', (e as Error).message),
   });
   if (!exportStage || exportStage.status === 'SKIPPED') return null;
-  const latest = exports.data?.[0];
   return (
     <Panel title="Final video" bodyClass="p-3 flex flex-col gap-3">
-      {active && (!latest ? <Spinner label="Preparing render" /> : latest.status === 'succeeded' ? (
+      {!active && <p className="text-dim text-[13px]">Your film appears here after the last stage, ready to download.</p>}
+      {active && (!latest ? (exports.isError ? <ErrorNote error={exports.error} onRetry={() => void exports.refetch()} />
+        : failed ? <p className="text-bad text-[13px]">The film was not rendered. Open the {exportStage.title} stage to see why and run it again.</p> : <Spinner label="Preparing render" />) : latest.status === 'succeeded' ? (
         <div className="flex flex-col gap-2">
-          <video src={`/api/exports/${latest.id}/file`} controls className="w-full rounded-[var(--radius-sm)] bg-black max-h-80" />
-          <div className="flex items-center gap-2">
+          <video src={`/api/exports/${latest.id}/file`} controls preload="metadata" aria-label="The finished film" className="w-full rounded-[var(--radius-sm)] bg-black max-h-80" />
+          <div className="flex flex-wrap items-center gap-2">
             <Badge tone="ok">Rendered</Badge>
-            <a href={`/api/exports/${latest.id}/file?download=1`} className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[var(--radius-md)] border border-line-strong bg-raised hover:bg-hover text-[13px]"><Download size={14} />Download MP4</a>
+            <a href={`/api/exports/${latest.id}/file?download=1`} className={linkButton(true)}><Download size={14} />Download MP4</a>
             <Link to={`/p/${projectId}/timeline`} className="text-dim hover:text-fg text-[12px]">Open in the editor →</Link>
           </div>
         </div>
-      ) : latest.status === 'failed' ? <ErrorNote error={new Error(latest.error ?? 'Render failed')} />
-        : <div className="flex items-center gap-2 text-dim"><Loader2 size={14} className="animate-spin" />Rendering{latest.settings.where === 'cloud' && ' in the cloud'}… ({Math.round((latest.progress ?? 0) * 100)}%)</div>)}
+      ) : latest.status === 'queued' || latest.status === 'rendering' ? (
+        <div className="flex flex-col gap-2 text-dim"><span className="flex items-center gap-2"><Loader2 size={14} className="animate-spin" />Rendering{latest.settings.where === 'cloud' && ' in the cloud'}… ({Math.round((latest.progress ?? 0) * 100)}%)</span><Progress value={latest.progress ?? 0} /></div>
+      ) : (
+        <div className="flex flex-col items-start gap-2">
+          <div className="w-full"><ErrorNote error={new Error(latest.error ?? (latest.status === 'failed' ? 'The film could not be rendered.' : 'This render was stopped.'))} /></div>
+          {latest.job_id && <Button busy={again.isPending} onClick={() => again.mutate(latest.job_id!)}><RefreshCw size={14} />Render again</Button>}
+        </div>
+      ))}
       <CloudChoice productionId={productionId} value={project.data?.settings.renderIn === 'cloud'} disabled={!project.data || where.isPending} onChange={(c) => where.mutate(c)} />
     </Panel>
   );
@@ -1022,13 +1119,14 @@ function RevisePanel({ projectId, stages }: { projectId: string; stages: Product
   const exportStage = stages.find((s) => s.stage_key === 'export');
   const exports = useQuery({ queryKey: ['exports', projectId], queryFn: () => api.get<ExportRow[]>(`/api/projects/${projectId}/exports`), enabled: !!exportStage });
   const project = useProject(projectId);
+  const claude = useClaudeState();
   const revise = useMutation({
     mutationFn: () => api.post<RevisionResult>(`/api/projects/${projectId}/revise`, { instruction: instruction.trim() }),
     onSuccess: (r) => { setResult(r); if (r.changed) setInstruction(''); },
     onError: (e) => toast('error', (e as Error).message),
   });
   const render = useMutation({
-    mutationFn: () => api.post(`/api/projects/${projectId}/exports`, { ...exports.data?.[0]?.settings, where: project.data?.settings.renderIn ?? 'local' }),
+    mutationFn: () => api.post(`/api/projects/${projectId}/exports`, { ...exports.data?.find((e) => !e.settings.preview)?.settings, where: project.data?.settings.renderIn ?? 'local' }),
     onSuccess: () => { setResult(null); void qc.invalidateQueries({ queryKey: ['exports', projectId] }); toast('ok', 'Rendering the new version.'); },
     onError: (e) => toast('error', (e as Error).message),
   });
@@ -1040,12 +1138,13 @@ function RevisePanel({ projectId, stages }: { projectId: string; stages: Product
   if (!exportStage || exportStage.status === 'NOT_STARTED' || exportStage.status === 'SKIPPED') return null;
   return (
     <Panel title="Ask for a change">
+      <ClaudeNotice className="mb-3" />
       <Field label="What should change?" hint="Plain words are fine. EDIT2 edits the timeline, keeps your original narration and footage audio intact, and you choose whether to render it.">
         <Textarea rows={3} maxLength={1000} value={instruction} onChange={(e) => setInstruction(e.target.value)}
           placeholder="e.g. The music is distracting. Make the title feel more premium." />
       </Field>
       <div className="flex items-center gap-2 mt-2">
-        <Button variant="primary" busy={revise.isPending} disabled={instruction.trim().length < 3} onClick={() => revise.mutate()}>Make the change</Button>
+        <Button variant="primary" busy={revise.isPending} disabled={instruction.trim().length < 3 || (claude !== 'ok' && claude !== null)} onClick={() => revise.mutate()}>Make the change</Button>
         {revise.isPending && <span className="text-dim text-[12px]">Working out the edit…</span>}
       </div>
       {result && (
@@ -1071,7 +1170,8 @@ interface ReviewState { links: ReviewLinkRow[]; delivered: { to: string; note: s
 /** Send the finished film to the client for review, and record where it was delivered (spec §3c, M3c). */
 function ClientReviewPanel({ pid }: { pid: string }) {
   const qc = useQueryClient();
-  const review = useQuery({ queryKey: ['review', pid], queryFn: () => api.get<ReviewState>(`/api/productions/${pid}/review`), refetchInterval: 30_000 });
+  const review = useQuery({ queryKey: ['review', pid], queryFn: () => api.get<ReviewState>(`/api/productions/${pid}/review`),
+    refetchInterval: (query) => (query.state.data?.links.some((l) => l.live && !l.decision) ? 30_000 : false) }); // only while a client's answer is awaited
   const [made, setMade] = useState<string | null>(null);
   const [to, setTo] = useState('');
   const refresh = () => qc.invalidateQueries({ queryKey: ['review', pid] });
@@ -1094,7 +1194,7 @@ function ClientReviewPanel({ pid }: { pid: string }) {
           <Field label="Review link" hint={`Copy it now: EDIT2 keeps only a fingerprint of it. It shows the latest export, needs no account, and works for 14 days.`}>
             <div className="flex gap-2">
               <Input readOnly value={made} onFocus={(e) => e.currentTarget.select()} />
-              <Button size="sm" onClick={() => void navigator.clipboard.writeText(made).then(() => toast('ok', 'Link copied.'))}>Copy</Button>
+              <Button size="sm" onClick={() => void copyText(made, 'Link')}>Copy</Button>
             </div>
           </Field>
         </div>
@@ -1108,7 +1208,7 @@ function ClientReviewPanel({ pid }: { pid: string }) {
                 <Badge tone={l.live ? 'info' : 'neutral'}>{l.live ? 'live' : l.revoked_at ? 'withdrawn' : 'expired'}</Badge>
                 {l.decision && <Badge tone={l.decision === 'approved' ? 'ok' : 'warn'}>{l.decision === 'approved' ? 'approved' : 'changes asked'} by {l.decided_by}</Badge>}
                 <span className="flex-1" />
-                {l.live && <Button size="sm" onClick={() => api.del(`/api/productions/${pid}/review-links/${l.id}`).then(refresh).catch((e) => toast('error', (e as Error).message))}>Withdraw</Button>}
+                {l.live && <Button size="sm" onClick={() => confirm('Withdraw this link? It stops working for the client.') && void api.del(`/api/productions/${pid}/review-links/${l.id}`).then(refresh).catch((e) => toast('error', (e as Error).message))}>Withdraw</Button>}
               </div>
               {l.decision_note && <p className="text-dim">“{l.decision_note}”</p>}
             </li>
@@ -1129,7 +1229,7 @@ function ClientReviewPanel({ pid }: { pid: string }) {
 function MediaPanel({ projectId, pid, onChanged }: { projectId: string; pid: string; onChanged: () => void }) {
   const qc = useQueryClient();
   const fileInput = useRef<HTMLInputElement>(null);
-  const [uploading, setUploading] = useState(false);
+  const { uploading, upload } = useUploads();
   const [resetting, setResetting] = useState(false);
   const assets = useQuery({
     queryKey: ['prod-media', projectId],
@@ -1137,11 +1237,9 @@ function MediaPanel({ projectId, pid, onChanged }: { projectId: string; pid: str
     refetchInterval: (q) => ((q.state.data?.assets ?? []).some((a) => a.status === 'processing') ? 1500 : false),
   });
   const refresh = () => qc.invalidateQueries({ queryKey: ['prod-media', projectId] });
-  const onFiles = async (files: FileList | null) => {
-    if (!files?.length) return;
-    setUploading(true);
-    try { for (const f of Array.from(files)) { try { await uploadFile(projectId, f, () => {}); } catch (e) { toast('error', `${f.name}: ${(e as Error).message}`); } } await refresh(); }
-    finally { setUploading(false); if (fileInput.current) fileInput.current.value = ''; }
+  const onFiles = (files: FileList | null) => {
+    void upload(Array.from(files ?? []), () => projectId, refresh);
+    if (fileInput.current) fileInput.current.value = '';
   };
   // Explain what will regenerate before re-running (dependency-aware).
   const rerun = async () => {
@@ -1156,21 +1254,23 @@ function MediaPanel({ projectId, pid, onChanged }: { projectId: string; pid: str
   };
   const list = assets.data?.assets ?? [];
   return (
-    <Panel title="Media" actions={<><Button size="sm" busy={uploading} onClick={() => fileInput.current?.click()}><Upload size={13} />Add</Button><Button size="sm" busy={resetting} onClick={rerun}><RefreshCw size={13} />Re-run</Button></>}>
-      <input ref={fileInput} type="file" multiple accept="video/*,audio/*,image/*" className="hidden" onChange={(e) => void onFiles(e.target.files)} />
-      {!list.length ? <p className="text-dim text-[13px]">No media. Add footage, audio, music or images — then Re-run to recompose with them.</p> : (
+    <Panel title="Media" actions={<><Button size="sm" busy={!!uploading} onClick={() => fileInput.current?.click()}><Upload size={13} />Add</Button><Button size="sm" busy={resetting} onClick={rerun}><RefreshCw size={13} />Use in the film</Button></>}>
+      <input ref={fileInput} type="file" multiple accept="video/*,audio/*,image/*" className="hidden" aria-label="Media files" onChange={(e) => onFiles(e.target.files)} />
+      <UploadLine now={uploading} />
+      {assets.isLoading ? <Spinner label="Loading media" /> : !assets.data ? <ErrorNote error={assets.error} onRetry={() => void assets.refetch()} />
+        : !list.length ? <p className="text-dim text-[13px]">No media yet. Add footage, audio, music or images, then press Use in the film to remake it with them.</p> : (
         <ul className="flex flex-col divide-y divide-line">
           {list.map((a) => (
-            <li key={a.id} className="flex items-center gap-2 py-1.5 text-[13px]">
-              {a.kind === 'image' ? <img src={fileUrl(a.id, 'thumb')} alt="" className="w-10 h-6 object-cover rounded-sm bg-canvas" onError={(e) => (e.currentTarget.style.visibility = 'hidden')} /> : <Badge tone="neutral">{a.kind}</Badge>}
-              <span className="flex-1 truncate">{a.name}</span>
-              {a.status === 'processing' ? <Spinner /> : (
-                <Select value={a.role} className="w-32 h-7" onChange={(e) => api.patch(`/api/assets/${a.id}`, { role: e.target.value }).then(refresh).catch((err) => toast('error', (err as Error).message))}>
+            <li key={a.id} className="flex flex-wrap items-center gap-2 py-1.5 text-[13px]">
+              {a.kind === 'image' ? <img src={fileUrl(a.id, 'thumb')} alt="" loading="lazy" className="w-10 h-6 object-cover rounded-sm bg-canvas" onError={(e) => (e.currentTarget.style.visibility = 'hidden')} /> : <Badge tone="neutral">{a.kind}</Badge>}
+              <span className="flex-1 min-w-32 truncate">{a.name}</span>
+              {a.status === 'processing' ? <Spinner label="Reading" /> : a.status === 'failed' ? <Badge tone="bad" title={a.error ?? undefined}>Could not be read</Badge> : (
+                <Select value={a.role} aria-label={`What ${a.name} is`} className="w-32 h-7" onChange={(e) => api.patch(`/api/assets/${a.id}`, { role: e.target.value }).then(refresh).catch((err) => toast('error', (err as Error).message))}>
                   {ROLE_OPTIONS.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
                   {!ROLE_OPTIONS.some((r) => r.value === a.role) && <option value={a.role}>{a.role}</option>}
                 </Select>
               )}
-              <button onClick={() => api.del(`/api/assets/${a.id}`).then(refresh).catch((err) => toast('error', (err as Error).message))} className="text-faint hover:text-bad" aria-label={`Remove ${a.name}`}><Trash2 size={13} /></button>
+              <button onClick={() => { if (confirm(`Remove ${a.name} from this film's media?`)) void api.del(`/api/assets/${a.id}`).then(refresh).catch((err) => toast('error', (err as Error).message)); }} className="grid place-items-center h-7 w-7 text-faint hover:text-bad" aria-label={`Remove ${a.name}`}><Trash2 size={13} /></button>
             </li>
           ))}
         </ul>
@@ -1207,12 +1307,12 @@ function StockPanel({ pid, capabilities, onAdded }: { pid: string; capabilities:
   return (
     <Panel title="Stock library">
       <div className="flex gap-2 mb-2">
-        <Select value={kind} onChange={(e) => { setKind(e.target.value as 'image'); setData(null); }} className="w-28 h-8">
+        <Select value={kind} aria-label="Kind of stock" onChange={(e) => { setKind(e.target.value as 'image'); setData(null); }} className="w-28 h-8">
           {stockOk && <option value="image">Photos</option>}
           {stockOk && <option value="video">Clips</option>}
           {musicOk && <option value="music">Music</option>}
         </Select>
-        <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search licensed stock…" onKeyDown={(e) => e.key === 'Enter' && q.trim() && search.mutate()} />
+        <Input value={q} aria-label="Search licensed stock" onChange={(e) => setQ(e.target.value)} placeholder="Search licensed stock…" onKeyDown={(e) => e.key === 'Enter' && q.trim() && search.mutate()} />
         <Button busy={search.isPending} disabled={!q.trim()} onClick={() => search.mutate()}>Search</Button>
       </div>
       {data?.errors?.map((e, i) => <p key={i} className="text-bad text-[12px] mb-1">{e.provider}: {e.message}</p>)}
@@ -1248,7 +1348,7 @@ function StockPanel({ pid, capabilities, onAdded }: { pid: string; capabilities:
           ))}
         </div>
       )}
-      <p className="text-faint text-[11px] mt-2">Previews are proxied; downloads record author + licence. Use “Re-run” after adding to recompose.</p>
+      <p className="text-faint text-[11px] mt-2">Previews are proxied; downloads record author + licence. After adding, press Use in the film under Media.</p>
     </Panel>
   );
 }
@@ -1292,14 +1392,19 @@ function SourcesPanel({ items }: { items: ProducedAsset[] }) {
   );
 }
 
+const CAPABILITY: Record<MediaCapability['kind'], string> = {
+  stt: 'Speech to text', tts: 'Narrator voice', image: 'Images', video: 'Animated scenes', music: 'Music library', sfx: 'Sound effects', stock: 'Stock footage',
+};
+
 function CapabilitiesPanel({ capabilities }: { capabilities: MediaCapability[] }) {
+  if (!capabilities.length) return null;
   return (
-    <Panel title="Media providers">
+    <Panel title="What this computer can do">
       <ul className="grid sm:grid-cols-2 gap-x-4 gap-y-1.5 text-[12px]">
         {capabilities.map((c) => (
           <li key={c.kind} className="flex items-start gap-2">
-            <Badge tone={c.available ? 'ok' : 'warn'}>{c.kind}</Badge>
-            <span className="text-dim flex-1">{c.available ? (c.provider ?? 'available') : 'unavailable'}{c.remote && c.available ? ' · remote' : ''}<span className="block text-faint">{c.reason}</span></span>
+            <Badge tone={c.available ? 'ok' : 'warn'}>{CAPABILITY[c.kind] ?? c.kind}</Badge>
+            <span className="text-dim flex-1 min-w-0 break-words">{c.available ? (c.provider ?? 'available') : 'not set up'}{c.remote && c.available ? ' · remote' : ''}<span className="block text-faint">{c.reason}</span></span>
           </li>
         ))}
       </ul>

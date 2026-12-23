@@ -6,6 +6,9 @@ export class ApiError extends Error {
   }
 }
 
+/** Messages the server sent because Claude refused the sign-in. Notes and toasts that show one add the way to fix it. */
+export const claudeRefusals = new Set<string>();
+
 async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
   const res = await fetch(url, {
     method,
@@ -15,7 +18,11 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
   });
   const text = await res.text();
   const data = text ? (() => { try { return JSON.parse(text); } catch { return text; } })() : null;
-  if (!res.ok) throw new ApiError(res.status, (data && typeof data === 'object' && 'error' in data ? String(data.error) : res.statusText) || 'Request failed', data?.code ?? 'error');
+  if (!res.ok) {
+    const e = new ApiError(res.status, (data && typeof data === 'object' && 'error' in data ? String(data.error) : res.statusText) || 'Request failed', data?.code ?? 'error');
+    if (e.code === 'claude_refused') claudeRefusals.add(e.message);
+    throw e;
+  }
   return data as T;
 }
 
@@ -28,7 +35,7 @@ export const api = {
 };
 
 /** Single-file upload with progress (XHR exposes upload progress; fetch does not). */
-export function uploadFile(projectId: string, file: File, onProgress: (f: number) => void, signal?: AbortSignal): Promise<UploadResult> {
+function uploadFile(projectId: string, file: File, onProgress: (f: number) => void, signal?: AbortSignal): Promise<UploadResult> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `/api/projects/${projectId}/assets`);
@@ -54,7 +61,7 @@ export function uploadFile(projectId: string, file: File, onProgress: (f: number
 }
 
 /** Files above this go through the resumable chunked API. */
-export const RESUMABLE_THRESHOLD = 32 * 1024 * 1024;
+const RESUMABLE_THRESHOLD = 32 * 1024 * 1024;
 
 function putChunk(uploadId: string, offset: number, blob: Blob, onProgress: (loaded: number) => void, signal?: AbortSignal): Promise<{ status: number; body: any }> {
   return new Promise((resolve, reject) => {
@@ -75,7 +82,7 @@ function putChunk(uploadId: string, offset: number, blob: Blob, onProgress: (loa
  * Resumable upload: the server owns the byte offset. Network failures retry from the server's offset,
  * and a page reload resumes the same session (id remembered per file in localStorage).
  */
-export async function uploadResumable(projectId: string, file: File, onProgress: (f: number) => void, signal?: AbortSignal): Promise<UploadResult> {
+async function uploadResumable(projectId: string, file: File, onProgress: (f: number) => void, signal?: AbortSignal): Promise<UploadResult> {
   const memo = `cutroom.upload.${projectId}.${file.name}.${file.size}.${file.lastModified}`;
   const remember = (v: string | null) => { try { v ? localStorage.setItem(memo, v) : localStorage.removeItem(memo); } catch { /* storage unavailable: no resume after reload */ } };
   let id: string | null = null;
@@ -113,6 +120,11 @@ export async function uploadResumable(projectId: string, file: File, onProgress:
   remember(null);
   const body = await res.json().catch(() => ({}));
   return body.result ?? { name: file.name, error: body.error ?? 'Upload failed' };
+}
+
+/** Sends one file the way its size calls for: large files can carry on after a lost connection. */
+export function sendFile(projectId: string, file: File, onProgress: (f: number) => void, signal?: AbortSignal): Promise<UploadResult> {
+  return (file.size > RESUMABLE_THRESHOLD ? uploadResumable : uploadFile)(projectId, file, onProgress, signal);
 }
 
 // ---------- response types ----------
@@ -196,6 +208,7 @@ export interface ProviderStatus {
   transcription: { name: string | null; available: boolean; reason: string };
   vision: { name: string | null; available: boolean; reason: string };
   tts: { name: string | null; available: boolean; reason: string };
+  claude: { available: boolean; reason: string };
 }
 
 export const fileUrl = (assetId: string, variant: 'original' | 'thumb' | 'proxy' | 'waveform' | 'preview' = 'original') => `/api/assets/${assetId}/file?variant=${variant}`;

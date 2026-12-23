@@ -3,7 +3,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Copy, LogOut, Trash2, UserPlus, Users } from 'lucide-react';
 import { api, type Workspace } from '../api';
-import { useMe } from '../App';
+import { useLogout, useMe } from '../App';
+import { copyText } from '../hooks';
 import { toast } from '../store';
 import { Badge, Button, Dialog, Empty, ErrorNote, Field, IconButton, Input, Panel, Select, Spinner } from '../ui';
 import { fmtAgo } from '../ui';
@@ -34,14 +35,16 @@ export function TeamPage() {
   const refresh = () => { void qc.invalidateQueries({ queryKey: ['team', wid] }); void qc.invalidateQueries({ queryKey: ['workspaces'] }); };
   const run = (fn: () => Promise<unknown>, ok?: string) => fn().then(() => { if (ok) toast('ok', ok); refresh(); }).catch((e) => toast('error', (e as Error).message));
 
+  const [inviting, setInviting] = useState(false);
   const invite = async (e: React.FormEvent) => {
     e.preventDefault();
+    setInviting(true);
     try {
       const r = await api.post<{ path: string; email: string }>(`/api/workspaces/${wid}/invites`, { email, role });
       setLink({ email: r.email, url: `${location.origin}${r.path}` });
       setEmail('');
       refresh();
-    } catch (err) { toast('error', (err as Error).message); }
+    } catch (err) { toast('error', (err as Error).message); } finally { setInviting(false); }
   };
 
   return (
@@ -62,7 +65,7 @@ export function TeamPage() {
               </Field>
             )}
           </div>
-          {workspaces.isError && <ErrorNote error={workspaces.error} />}
+          {workspaces.isError && <ErrorNote error={workspaces.error} onRetry={() => void workspaces.refetch()} />}
           {owner && (
             <Panel title="Invite someone">
               <form onSubmit={invite} className="flex flex-wrap items-end gap-3">
@@ -70,12 +73,12 @@ export function TeamPage() {
                 <Field label="Role" hint={ROLE_HELP[role]} className="w-48">
                   <Select value={role} onChange={(e) => setRole(e.target.value as 'editor' | 'viewer')}><option value="editor">Editor</option><option value="viewer">Viewer</option></Select>
                 </Field>
-                <Button type="submit" variant="primary" className="mb-5"><UserPlus size={14} />Create invite link</Button>
+                <Button type="submit" variant="primary" className="mb-5" busy={inviting}><UserPlus size={14} />Create invite link</Button>
               </form>
             </Panel>
           )}
           <Panel title={`Members${ws ? ` · ${ws.own ? 'My workspace' : `${ws.owner_email}'s workspace`}` : ''}`} bodyClass="p-0">
-            {team.isLoading ? <div className="p-3"><Spinner /></div> : (
+            {team.isLoading ? <div className="p-3"><Spinner label="Loading members" /></div> : team.isError ? <div className="p-3"><ErrorNote error={team.error} onRetry={() => void team.refetch()} /></div> : (
               <ul className="divide-y divide-line">
                 {team.data?.members.map((m) => (
                   <li key={m.id} className="flex flex-wrap items-center gap-3 px-3 py-2">
@@ -111,7 +114,7 @@ export function TeamPage() {
         </div>
       </main>
       <Dialog open={!!link} onClose={() => setLink(null)} title="Invite link created"
-        footer={<Button variant="primary" onClick={() => { void navigator.clipboard?.writeText(link!.url).then(() => toast('ok', 'Link copied')).catch(() => toast('error', 'Copy failed; select the link and copy it')); }}><Copy size={14} />Copy link</Button>}>
+        footer={<Button variant="primary" onClick={() => void copyText(link!.url, 'Link')}><Copy size={14} />Copy link</Button>}>
         <p className="mb-2">Send this link to <strong>{link?.email}</strong>. It is shown only once and works only when signed in with that email.</p>
         <Input readOnly value={link?.url ?? ''} onFocus={(e) => e.target.select()} aria-label="Invite link" className="tc text-[12px]" />
       </Dialog>
@@ -130,6 +133,7 @@ export function InvitePage() {
   const nav = useNavigate();
   const qc = useQueryClient();
   const inv = useQuery({ queryKey: ['invite', token], queryFn: () => api.get<{ workspace: string; inviter: string; role: string; email: string; state: string }>(`/api/invites/${token}`), retry: false });
+  const logout = useLogout();
   const [busy, setBusy] = useState(false);
   const accept = async () => {
     setBusy(true);
@@ -150,12 +154,20 @@ export function InvitePage() {
       <TopBar />
       <main className="flex-1 grid place-items-center p-6">
         <div className="w-full max-w-md">
-          {inv.isLoading ? <Spinner label="Checking invite" /> : inv.isError ? <Empty title="Invite not found">The link may be incomplete or no longer valid.</Empty> : (
+          {inv.isLoading ? <Spinner label="Checking invite" /> : inv.isError ? <Empty title="Invite not found" action={<Button onClick={() => nav('/')}>Go to your projects</Button>}>The link may be incomplete or no longer valid.</Empty> : (
             <Panel title="Workspace invite">
               <p><strong>{inv.data!.inviter}</strong> invited you to their workspace as <strong>{inv.data!.role}</strong>.</p>
               {inv.data!.state === 'valid'
                 ? <div className="flex gap-2 mt-4"><Button variant="primary" busy={busy} onClick={() => void accept()}>Accept invite</Button><Button onClick={() => nav('/')}>Not now</Button></div>
-                : <p className="text-warn mt-3">{msg[inv.data!.state]}</p>}
+                : (
+                  <>
+                    <p className="text-warn mt-3">{msg[inv.data!.state]}</p>
+                    <div className="flex gap-2 mt-4">
+                      {inv.data!.state === 'wrong_account' && <Button variant="primary" onClick={() => void logout().catch((e) => toast('error', (e as Error).message))}>Switch account</Button>}
+                      <Button onClick={() => nav('/')}>Go to your projects</Button>
+                    </div>
+                  </>
+                )}
             </Panel>
           )}
         </div>

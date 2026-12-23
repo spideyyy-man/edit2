@@ -16,7 +16,7 @@ export default function Sound() {
   const assets = useAssets(projectId);
   const map = useAssetMap(assets.data?.assets);
   const tl = useTimeline(projectId);
-  const frame = useEditor((s) => s.frame);
+
   const selected = useEditor((s) => s.selected);
   const { apply, select } = useEditor.getState();
   const audioAssets = (assets.data?.assets ?? []).filter((a) => a.metadata.hasAudio && a.status === 'ready');
@@ -30,7 +30,7 @@ export default function Sound() {
     const a = map.get(assetId);
     if (!a) return;
     const dur = secondsToFrames(a.metadata.duration ?? 1, fps);
-    const clip = makeClip({ type: 'media', assetId, start: freeStart(track, frame, dur), duration: dur, label: a.name, fadeIn: track.kind === 'music' ? fps : 0, fadeOut: track.kind === 'music' ? fps * 2 : 0 });
+    const clip = makeClip({ type: 'media', assetId, start: freeStart(track, useEditor.getState().frame, dur), duration: dur, label: a.name, fadeIn: track.kind === 'music' ? fps : 0, fadeOut: track.kind === 'music' ? fps * 2 : 0 });
     if (apply((t) => addClip(t, track.id, clip))) toast('ok', `Added ${a.name} to ${track.name}`);
   };
   const audioTracks = tl.tracks.filter((t) => isAudioTrack(t.kind) || t.kind === 'video');

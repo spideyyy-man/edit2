@@ -7,7 +7,7 @@ import {
 import { api, type Job } from '../api';
 import { useJobs, useProject, useProjectId } from '../hooks';
 import { useEditor } from '../store';
-import { Badge, Button, cx, ErrorNote, IconButton, Progress, Spinner } from '../ui';
+import { Badge, Button, cx, ErrorNote, IconButton, LoadFailed, Progress, Spinner } from '../ui';
 import { fmtAgo } from '../ui';
 import { TopBar } from './Dashboard';
 
@@ -105,7 +105,7 @@ export function Workspace() {
       void api.put(`/api/projects/${projectId}/stage`, { stage: current }).catch(() => {});
   }, [current, projectId, project.data?.role]);
 
-  if (project.isError) return <div className="p-6"><ErrorNote error={project.error} /></div>;
+  if (project.isError && !project.data) return <div className="h-full flex flex-col"><TopBar /><LoadFailed error={project.error} onRetry={() => void project.refetch()} back={<Link to="/" className="text-accent hover:underline">All projects</Link>} /></div>;
   return (
     <div className="h-full flex flex-col">
       <TopBar>

@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ASSET_ROLES } from '@cutroom/shared';
 import { AlertTriangle, FileAudio, FileImage, FileText, FileVideo, RotateCcw, Trash2, UploadCloud, X } from 'lucide-react';
-import { api, fileUrl, RESUMABLE_THRESHOLD, uploadFile, uploadResumable, type Asset } from '../../api';
+import { api, fileUrl, sendFile, type Asset } from '../../api';
 import { useAssets, useProjectId } from '../../hooks';
 import { toast } from '../../store';
 import { Badge, Button, cx, Dialog, Empty, ErrorNote, IconButton, Input, Panel, Progress, Select, Spinner } from '../../ui';
@@ -37,8 +37,7 @@ export default function Import() {
 
   const start = (item: QueueItem): Promise<void> => {
     const upd = (patch: Partial<QueueItem>) => setQueue((q) => q.map((x) => (x.key === item.key ? { ...x, ...patch } : x)));
-    const send = item.file.size > RESUMABLE_THRESHOLD ? uploadResumable : uploadFile;
-    return send(projectId, item.file, (p) => upd({ progress: p }), item.ctrl.signal)
+    return sendFile(projectId, item.file, (p) => upd({ progress: p }), item.ctrl.signal)
       .then((r) => {
         if (r.error) upd({ status: 'error', error: r.error });
         else {

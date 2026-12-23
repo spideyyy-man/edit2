@@ -33,7 +33,7 @@ export default function Graphics() {
   const assets = useAssets(projectId);
   const map = useAssetMap(assets.data?.assets);
   const tl = useTimeline(projectId);
-  const frame = useEditor((s) => s.frame);
+
   const selected = useEditor((s) => s.selected);
   const { apply, select, setFrame } = useEditor.getState();
   const [presets, setPresets] = useState<Preset[]>(loadPresets);
@@ -45,7 +45,7 @@ export default function Graphics() {
 
   const add = (input: Omit<ClipInput, 'start' | 'duration' | 'id'>, seconds: number) => {
     const dur = secondsToFrames(seconds, tl.fps);
-    const start = freeStart(track, frame, dur);
+    const start = freeStart(track, useEditor.getState().frame, dur);
     const clip = makeClip({ ...input, start, duration: dur });
     if (apply((t) => addClip(t, track.id, clip))) { select(clip.id); setFrame(start); }
   };

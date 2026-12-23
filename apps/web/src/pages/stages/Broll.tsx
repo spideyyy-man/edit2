@@ -10,12 +10,17 @@ import { fmtDur } from '../../ui';
 import { Player, useAssetMap } from '../../components/Player';
 import { StageHeader } from '../Workspace';
 
+/** On its own, so that playing redraws only this text and not the whole page. */
+function PlayheadTime({ fps }: { fps: number }) {
+  return <>{formatTimecode(useEditor((s) => s.frame), fps)}</>;
+}
+
 export default function Broll() {
   const projectId = useProjectId();
   const assets = useAssets(projectId);
   const map = useAssetMap(assets.data?.assets);
   const tl = useTimeline(projectId);
-  const frame = useEditor((s) => s.frame);
+
   const apply = useEditor((s) => s.apply);
   const pool = (assets.data?.assets ?? []).filter((a) => (a.kind === 'video' || a.kind === 'image') && a.status === 'ready' && a.role !== 'aroll');
   const sugg = useQuery({ queryKey: ['suggestions', projectId, 'broll'], queryFn: () => api.get<Suggestion[]>(`/api/projects/${projectId}/suggestions?kind=broll`) });
@@ -33,6 +38,7 @@ export default function Broll() {
     const a = map.get(manual.assetId || pool[0]?.id || '');
     if (!a) return;
     const want = a.kind === 'image' ? manual.seconds : Math.min(manual.seconds, a.metadata.duration ?? manual.seconds);
+    const { frame } = useEditor.getState();
     const ok = apply((t) => addClip(t, track.id, makeClip({ type: 'media', assetId: a.id, start: frame, duration: secondsToFrames(want, t.fps), volume: 0, label: a.name, fadeIn: 6, fadeOut: 6 })));
     if (ok) toast('ok', `Inserted ${a.name} at ${formatTimecode(frame, tl.fps)}`);
   };
@@ -90,7 +96,7 @@ export default function Broll() {
               <div className="flex flex-col gap-3">
                 <Field label="Clip"><Select value={manual.assetId || pool[0]!.id} onChange={(e) => setManual({ ...manual, assetId: e.target.value })}>{pool.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</Select></Field>
                 <Field label="Length (s)"><Input type="number" min={0.5} max={60} step={0.5} value={manual.seconds} onChange={(e) => setManual({ ...manual, seconds: Number(e.target.value) || 1 })} /></Field>
-                <Button onClick={insertManual}><Plus size={14} />Insert at playhead {tl ? formatTimecode(frame, tl.fps) : ''}</Button>
+                <Button onClick={insertManual}><Plus size={14} />Insert at playhead {tl && <PlayheadTime fps={tl.fps} />}</Button>
               </div>
             )}
           </Panel>

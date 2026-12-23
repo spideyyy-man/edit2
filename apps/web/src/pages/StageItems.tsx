@@ -14,7 +14,8 @@ export interface ItemEditing {
   projectId: string;
   /** Which stock searches are on. */
   stock: { footage: boolean; music: boolean };
-  change: (stageKey: string, itemId: string, body: object) => void;
+  /** `done` runs once the server has taken the change, so a dialog keeps what was typed when it did not. */
+  change: (stageKey: string, itemId: string, body: object, done?: () => void) => void;
 }
 
 type Key = 'broll' | 'music' | 'sound';
@@ -48,7 +49,7 @@ export function StageItems({ stage, busy, edit }: { stage: ProductionStage; busy
   const [searching, setSearching] = useState<{ id: string; query: string } | null>(null);
   if (!items.length) return null;
   const can = !!edit && (stage.status === 'AWAITING_APPROVAL' || stage.status === 'APPROVED');
-  const change = (id: string, body: object) => edit!.change(key, id, body);
+  const change = (id: string, body: object, done?: () => void) => edit!.change(key, id, body, done);
   const isImage = (id: string) => media.data?.assets.find((a) => a.id === id)?.kind === 'image';
   const live = items.filter((i) => i.decision !== 'removed');
   const approved = live.filter((i) => i.decision === 'approved').length;
@@ -103,7 +104,7 @@ export function StageItems({ stage, busy, edit }: { stage: ProductionStage; busy
       {edit && (
         <Dialog open={!!searching} onClose={() => setSearching(null)} title="Find another clip"
           footer={<><Button onClick={() => setSearching(null)}>Cancel</Button>
-            <Button variant="primary" disabled={!searching?.query.trim()} onClick={() => { change(searching!.id, { action: 'redo', query: searching!.query.trim() }); setSearching(null); }}>Search</Button></>}>
+            <Button variant="primary" busy={busy} disabled={!searching?.query.trim()} onClick={() => change(searching!.id, { action: 'redo', query: searching!.query.trim() }, () => setSearching(null))}>Search</Button></>}>
           <Field label="What should it show?" hint="Searches licensed stock for this one cutaway. The clip it replaces is kept under Swap.">
             <Input value={searching?.query ?? ''} onChange={(e) => setSearching((s) => s && { ...s, query: e.target.value })} maxLength={200} autoFocus placeholder="e.g. fishing boats at dawn" />
           </Field>
@@ -111,15 +112,15 @@ export function StageItems({ stage, busy, edit }: { stage: ProductionStage; busy
       )}
       {edit && (
         <Dialog open={!!target} onClose={() => setSwapping(null)} title={target ? `Swap ${nameOf(target, one)}` : 'Swap'} footer={<Button onClick={() => setSwapping(null)}>Cancel</Button>}>
-          {target && <SwapChoices key={target.id} stageKey={key} item={target} edit={edit} assets={media.data?.assets ?? []} isImage={isImage} use={(body) => { change(target.id, { action: 'swap', ...body }); setSwapping(null); }} />}
+          {target && <SwapChoices key={target.id} stageKey={key} item={target} edit={edit} assets={media.data?.assets ?? []} isImage={isImage} busy={busy} use={(body) => change(target.id, { action: 'swap', ...body }, () => setSwapping(null))} />}
         </Dialog>
       )}
     </div>
   );
 }
 
-function SwapChoices({ stageKey, item, edit, assets, isImage, use }: {
-  stageKey: Key; item: StageItem; edit: ItemEditing; assets: Asset[]; isImage: (id: string) => boolean; use: (body: object) => void;
+function SwapChoices({ stageKey, item, edit, assets, isImage, busy, use }: {
+  stageKey: Key; item: StageItem; edit: ItemEditing; assets: Asset[]; isImage: (id: string) => boolean; busy: boolean; use: (body: object) => void;
 }) {
   const earlier = [...(item.alternates ?? [])].reverse();
   const known = new Set([item.assetId, ...earlier.map((a) => a.assetId)]);
@@ -130,7 +131,7 @@ function SwapChoices({ stageKey, item, edit, assets, isImage, use }: {
       <Preview stageKey={stageKey} assetId={id} image={isImage(id)} label={name} />
       <div className="p-2 flex items-center gap-2 text-[12px]">
         <span className="flex-1 min-w-0"><span className="block truncate" title={name}>{name}</span>{note && <span className="block truncate text-faint">{note}</span>}</span>
-        <Button size="sm" aria-label={`Use ${name}`} onClick={() => use({ assetId: id })}>Use</Button>
+        <Button size="sm" disabled={busy} aria-label={`Use ${name}`} onClick={() => use({ assetId: id })}>Use</Button>
       </div>
     </li>
   );
@@ -139,13 +140,13 @@ function SwapChoices({ stageKey, item, edit, assets, isImage, use }: {
     <div className="flex flex-col gap-4 max-h-[60vh] overflow-y-auto">
       {stageKey === 'sound' && (
         <Choices title="Another effect">
-          <div className="flex flex-wrap gap-1.5">{SFX_KINDS.filter((k) => k !== item.kind).map((k) => <Button key={k} size="sm" className="capitalize" onClick={() => use({ effect: k })}>{k}</Button>)}</div>
+          <div className="flex flex-wrap gap-1.5">{SFX_KINDS.filter((k) => k !== item.kind).map((k) => <Button key={k} size="sm" className="capitalize" disabled={busy} onClick={() => use({ effect: k })}>{k}</Button>)}</div>
         </Choices>
       )}
       {earlier.length > 0 && <Choices title="Earlier choices"><ul className={list}>{earlier.map((a) => choice(a.assetId, nameOf(a, 'Earlier choice'), credit(a)))}</ul></Choices>}
       {own.length > 0 && <Choices title="Files in this project"><ul className={list}>{own.map((a) => choice(a.id, a.name, fmtDur(a.metadata.duration)))}</ul></Choices>}
-      {stageKey === 'broll' && edit.stock.footage && <StockChoices pid={edit.pid} kinds={['video', 'image']} start={typeof item.query === 'string' ? item.query : ''} use={use} />}
-      {stageKey === 'music' && edit.stock.music && <StockChoices pid={edit.pid} kinds={['music']} start="" use={use} />}
+      {stageKey === 'broll' && edit.stock.footage && <StockChoices pid={edit.pid} kinds={['video', 'image']} start={typeof item.query === 'string' ? item.query : ''} busy={busy} use={use} />}
+      {stageKey === 'music' && edit.stock.music && <StockChoices pid={edit.pid} kinds={['music']} start="" busy={busy} use={use} />}
       <p className="text-faint text-[12px]">To use a file that is not here, add it under Media first.</p>
     </div>
   );
@@ -155,7 +156,7 @@ const Choices = ({ title, children }: { title: string; children: React.ReactNode
   <section className="flex flex-col gap-1.5"><h3 className="text-[11px] font-medium uppercase tracking-wide text-faint">{title}</h3>{children}</section>
 );
 
-function StockChoices({ pid, kinds, start, use }: { pid: string; kinds: ('video' | 'image' | 'music')[]; start: string; use: (body: object) => void }) {
+function StockChoices({ pid, kinds, start, busy, use }: { pid: string; kinds: ('video' | 'image' | 'music')[]; start: string; busy: boolean; use: (body: object) => void }) {
   const [kind, setKind] = useState(kinds[0]!);
   const [q, setQ] = useState(start);
   const search = useMutation({
@@ -185,7 +186,7 @@ function StockChoices({ pid, kinds, start, use }: { pid: string; kinds: ('video'
                 : <img src={preview(c.ref, 'thumb')} alt={name} className="w-full aspect-video object-cover" loading="lazy" />}
               <div className="p-2 flex items-center gap-2 text-[12px]">
                 <span className="flex-1 min-w-0"><span className="block truncate" title={name}>{name}</span><span className="block truncate text-faint" title={c.license}>{[c.durationSec && fmtDur(c.durationSec), c.license].filter(Boolean).join(' · ')}</span></span>
-                <Button size="sm" aria-label={`Use ${name}`} onClick={() => use({ ref: c.ref })}>Use</Button>
+                <Button size="sm" disabled={busy} aria-label={`Use ${name}`} onClick={() => use({ ref: c.ref })}>Use</Button>
               </div>
             </li>
           );

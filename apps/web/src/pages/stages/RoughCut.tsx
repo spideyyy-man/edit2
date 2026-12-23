@@ -84,8 +84,8 @@ export default function RoughCut() {
         </div>
         <div className="flex flex-col gap-4">
           <Panel title={`Suggestions${list.length ? ` (${list.filter((s) => s.status === 'accepted').length}/${list.length} accepted)` : ''}`} bodyClass="p-0"
-            actions={list.length > 0 && <><Button size="sm" variant="ghost" onClick={() => void Promise.all(list.map((s) => api.patch(`/api/suggestions/${s.id}`, { status: 'accepted' }))).then(() => sugg.refetch())}>All</Button>
-              <Button size="sm" variant="ghost" onClick={() => void Promise.all(list.map((s) => api.patch(`/api/suggestions/${s.id}`, { status: 'rejected' }))).then(() => sugg.refetch())}>None</Button></>}>
+            actions={list.length > 0 && <><Button size="sm" variant="ghost" onClick={() => void Promise.all(list.map((s) => api.patch(`/api/suggestions/${s.id}`, { status: 'accepted' }))).catch((e) => toast('error', e.message)).then(() => sugg.refetch())} aria-label={`Accept all: ${list.length}`}>All</Button>
+              <Button size="sm" variant="ghost" onClick={() => void Promise.all(list.map((s) => api.patch(`/api/suggestions/${s.id}`, { status: 'rejected' }))).catch((e) => toast('error', e.message)).then(() => sugg.refetch())} aria-label={`Accept none of ${list.length}`}>None</Button></>}>
             {sugg.isLoading ? <div className="p-3"><Spinner /></div> : !list.length ? <div className="p-3"><Empty title="No suggestions yet">Run media analysis on this footage (and sync clean audio if you have it), then choose Suggest cuts.</Empty></div> : (
               <ul className="divide-y divide-line max-h-[60vh] overflow-auto">
                 {list.map((s) => (

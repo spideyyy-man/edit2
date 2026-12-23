@@ -110,6 +110,7 @@ jobs:
       matrix:
         include:
           - { name: screens, specs: e2e/crew-screens.spec.ts e2e/own-claude.spec.ts }
+          - { name: guidance, specs: e2e/guidance.spec.ts }
           - { name: journey, specs: e2e/journey.spec.ts }
     steps:
       - uses: actions/checkout@v4

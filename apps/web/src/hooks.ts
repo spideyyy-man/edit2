@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { api, type Asset, type Job, type Project, type ProviderStatus } from './api';
+import { api, sendFile, type Asset, type Job, type Project, type ProviderStatus } from './api';
 import { useEditor } from './store';
 
 export const useProjectId = () => useParams<{ projectId: string }>().projectId!;
@@ -45,6 +45,44 @@ export function useJobs(id: string) {
     }
   }, [q.data, qc, id]);
   return q;
+}
+
+/** While `active`, the browser asks before the page is closed or reloaded. */
+export function useLeaveWarning(active: boolean) {
+  useEffect(() => {
+    if (!active) return;
+    const ask = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', ask);
+    return () => window.removeEventListener('beforeunload', ask);
+  }, [active]);
+}
+
+/** Uploads files one after another and says how far the current one is. Problems become toasts; the other files still go. */
+export function useUploads() {
+  const [uploading, setUploading] = useState<{ name: string; progress: number } | null>(null);
+  useLeaveWarning(!!uploading);
+  const upload = async (files: File[], project: () => string | Promise<string>, onEach: (projectId: string) => Promise<unknown>) => {
+    if (!files.length || uploading) return;
+    const { toast } = useEditor.getState();
+    setUploading({ name: files[0]!.name, progress: 0 });
+    try {
+      const id = await project();
+      for (const f of files) {
+        try {
+          const r = await sendFile(id, f, (progress) => setUploading({ name: f.name, progress }));
+          if (r.error) toast('error', `${f.name}: ${r.error}`);
+        } catch (e) { toast('error', `${f.name}: ${(e as Error).message}`); }
+        await onEach(id);
+      }
+    } catch (e) { toast('error', (e as Error).message); } finally { setUploading(null); }
+  };
+  return { uploading, upload };
+}
+
+export async function copyText(text: string, what: string) {
+  const { toast } = useEditor.getState();
+  // The clipboard is missing outside https and localhost, and can refuse: say so either way.
+  try { await navigator.clipboard.writeText(text); toast('ok', `${what} copied`); } catch { toast('error', `Copy failed; select the ${what.toLowerCase()} and copy it`); }
 }
 
 export function useProviders() {

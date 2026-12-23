@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
 import { CheckCircle2, KeyRound, ShieldCheck, XCircle } from 'lucide-react';
 import { api, type ProviderStatus } from '../api';
 import { useMe } from '../App';
+import { linkButton, MISSING, useClaudeState, useMyClaude, type MyClaude } from '../components/Claude';
+import { copyText } from '../hooks';
 import { toast } from '../store';
 import { Badge, Button, cx, ErrorNote, Field, Input, Panel, Select, Spinner } from '../ui';
 import { TopBar } from './Dashboard';
@@ -65,14 +68,13 @@ function KeyField({ label, name, provider, view, onSave, help }: {
   );
 }
 
-interface MyClaude { kind: 'key' | 'account' | null; hint: string | null; usesComputer: boolean; canSignInHere: boolean; signingIn: boolean; signInProblem: string | null }
 const HERE_ONLY = 'Signing in with a Claude account works only on the computer EDIT2 runs on for now. Use an API key here.';
 
 /** Each person's own Claude, which does their editing: a Claude account they sign in to on Anthropic's page, or an API key. */
 function YourClaude() {
   const qc = useQueryClient();
-  // While a sign-in is open in the browser, ask again every 2 seconds until it ends.
-  const q = useQuery({ queryKey: ['my-claude'], queryFn: () => api.get<MyClaude>('/api/me/claude'), refetchInterval: (query) => (query.state.data?.signingIn ? 2000 : false) });
+  const q = useMyClaude();
+  const missing = useClaudeState() === 'missing';
   const [key, setKey] = useState('');
   const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [busy, setBusy] = useState<'key' | 'sign-in' | 'check' | 'remove' | null>(null);
@@ -98,6 +100,7 @@ function YourClaude() {
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-2"><span className="text-dim">Your edits run on</span>{badge}</div>
       <ErrorNote error={q.error} />
+      {missing && <p className="text-warn text-[12px]">{MISSING} Nothing here can work before that.</p>}
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="rounded-[var(--radius-sm)] border border-line px-3 py-3 flex flex-col gap-2">
           <span className="font-medium">Claude account</span>
@@ -125,6 +128,7 @@ function YourClaude() {
             const s = await api.post<{ available: boolean; authenticated: boolean; reason: string }>('/api/me/claude/check');
             setResult({ ok: s.available && s.authenticated, message: s.reason });
           })}>Check</Button>
+          {!missing && <Link to="/ai/new" className={linkButton()}>Make a film</Link>}
           {c.kind && <Button variant="ghost" busy={busy === 'remove'} onClick={() => {
             if (confirm(c.kind === 'account' ? 'Sign your Claude account out of EDIT2?' : 'Remove your API key from EDIT2?')) void act('remove', () => api.del<MyClaude>('/api/me/claude'));
           }}>Remove</Button>}
@@ -137,10 +141,6 @@ function YourClaude() {
 
 interface CloudTask { connected: boolean; hint: string | null; setup: { repo: string; host: string; prompt: string } | null; reason: string }
 
-async function copy(text: string, what: string) {
-  // The clipboard is missing outside https and localhost, and can refuse: say so either way.
-  try { await navigator.clipboard.writeText(text); toast('ok', `${what} copied`); } catch { toast('error', `Copy failed; select the ${what.toLowerCase()} and copy it`); }
-}
 
 /** A task on the person's own claude.ai account that renders their films, so this computer does not have to. */
 function CloudTaskCard() {
@@ -167,14 +167,14 @@ function CloudTaskCard() {
         <li>
           Open <a className="text-accent underline" href="https://claude.ai/code/routines" target="_blank" rel="noreferrer">claude.ai/code/routines</a> and make a new task. Paste this prompt.
           <pre className="tc mt-1.5 mb-1.5 whitespace-pre-wrap [overflow-wrap:anywhere] rounded-[var(--radius-sm)] border border-line bg-canvas px-2.5 py-2 text-fg">{setup.prompt}</pre>
-          <Button size="sm" aria-label="Copy prompt" onClick={() => void copy(setup.prompt, 'Prompt')}>Copy</Button>
+          <Button size="sm" aria-label="Copy prompt" onClick={() => void copyText(setup.prompt, 'Prompt')}>Copy</Button>
         </li>
         <li>Choose the repository <code className="tc text-fg break-all">{setup.repo}</code>.</li>
         <li>
           In the task's environment, keep network access on Limited and add this address under Allowed domains.
           <div className="mt-1.5 flex flex-wrap items-center gap-2">
             <code className="tc min-w-0 break-all text-fg">{setup.host}</code>
-            <Button size="sm" aria-label="Copy address" onClick={() => void copy(setup.host, 'Address')}>Copy</Button>
+            <Button size="sm" aria-label="Copy address" onClick={() => void copyText(setup.host, 'Address')}>Copy</Button>
           </div>
         </li>
         <li>Add an API trigger, make a token, and paste the address and the token here.</li>
@@ -264,6 +264,13 @@ export function SettingsPage() {
             <p className="text-dim">{admin ? 'Changes apply immediately, without a restart. API keys are stored encrypted and are never shown again in full.' : 'Your account. Instance settings are managed by your administrator.'}</p>
           </div>
 
+          <Panel title="Your Claude">
+            <div className="flex flex-col gap-4">
+              <YourClaude />
+              <div className="border-t border-line pt-4"><CloudTaskCard /></div>
+            </div>
+          </Panel>
+
           {admin && (view.isLoading ? <Spinner label="Loading settings" /> : view.isError ? <ErrorNote error={view.error} /> : v && (
             <>
               <Panel title="AI providers">
@@ -335,13 +342,6 @@ export function SettingsPage() {
               </Panel>
             </>
           ))}
-
-          <Panel title="Your Claude">
-            <div className="flex flex-col gap-4">
-              <YourClaude />
-              <div className="border-t border-line pt-4"><CloudTaskCard /></div>
-            </div>
-          </Panel>
 
           <Panel title="Your account">
             <div className="flex flex-col gap-4">

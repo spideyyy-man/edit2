@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { EditError, type Timeline } from '@cutroom/shared';
-import { api, ApiError } from './api';
+import { api, ApiError, claudeRefusals } from './api';
 
 // Editor state shared by every editing stage. All edits go through `apply`, which keeps undo history
 // and schedules an autosave guarded by the server revision (409 => conflict, never silent overwrite).
@@ -107,7 +107,7 @@ export const useEditor = create<EditorState>((set, get) => ({
   toast(kind, text) {
     const id = ++toastId;
     set((s) => ({ toasts: [...s.toasts.slice(-3), { id, kind, text }] }));
-    setTimeout(() => get().dismiss(id), kind === 'error' ? 7000 : 3500);
+    setTimeout(() => get().dismiss(id), claudeRefusals.has(text) ? 20_000 : kind === 'error' ? 7000 : 3500);
   },
   dismiss: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
 }));
