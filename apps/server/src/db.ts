@@ -8,6 +8,8 @@ export interface Db {
   query<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
   tx<T>(fn: (db: Db) => Promise<T>): Promise<T>;
   close(): Promise<void>;
+  /** A copy of the whole database as a .tar.gz (embedded database only). */
+  dump?(): Promise<Blob>;
   kind: 'pg' | 'pglite';
 }
 
@@ -20,6 +22,8 @@ export async function openDb(databaseUrl: string, dataDir: string): Promise<Db> 
     const mode = process.env.DATABASE_SSL;
     const ssl = mode === 'require' ? { rejectUnauthorized: true } : mode === 'no-verify' ? { rejectUnauthorized: false } : undefined;
     const pool = new pg.Pool({ connectionString: databaseUrl.replace(/[?&]sslmode=[^&]*/g, ''), max: 10, ssl });
+    // A resting connection the database closed (a restart, an idle limit). Without a listener Node ends the whole server.
+    pool.on('error', (e) => console.error('database connection lost, a new one is made when needed:', e.message));
     const wrap = (q: { query: pg.Pool['query'] }): Db['query'] =>
       async (sql, params) => (await q.query(sql, params as unknown[])).rows;
     const db: Db = {
@@ -62,6 +66,10 @@ export async function openDb(databaseUrl: string, dataDir: string): Promise<Db> 
         return fn(inner);
       }),
     close: () => lite.close(),
+    async dump() {
+      await lite.exec('CHECKPOINT');
+      return lite.dumpDataDir('gzip');
+    },
   };
   return db;
 }

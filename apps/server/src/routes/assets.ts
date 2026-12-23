@@ -109,7 +109,6 @@ export async function ingestFile(
   return safe;
 }
 
-/** Refuses an upload of `bytes` that would leave the storage drive with less than the configured free space. */
 /** What a failed upload tells the client: EDIT2's own messages, never a raw system error (it can name server paths). */
 export function uploadError(req: FastifyRequest, e: unknown): string {
   if (e instanceof HttpError || e instanceof MediaError) return e.message;
@@ -117,15 +116,19 @@ export function uploadError(req: FastifyRequest, e: unknown): string {
   return 'Upload failed. The server log has the details.';
 }
 
-export async function ensureDiskRoom(ctx: Ctx, bytes: number): Promise<void> {
-  if (!ctx.cfg.minFreeDiskBytes) return;
+/** Refuses work that would leave the storage drive, after writing `bytes`, with less than `keep` (the configured free space). */
+export async function ensureDiskRoom(ctx: Ctx, bytes: number, keep = ctx.cfg.minFreeDiskBytes): Promise<void> {
+  if (!keep) return;
   await fsp.mkdir(ctx.cfg.tmpDir, { recursive: true });
   const st = await fsp.statfs(ctx.cfg.tmpDir);
   const free = st.bavail * st.bsize;
-  if (free - bytes < ctx.cfg.minFreeDiskBytes) {
-    throw new HttpError(507, `Not enough free disk space for this upload (${Math.round(free / 1048576)} MB free, ${Math.round(ctx.cfg.minFreeDiskBytes / 1048576)} MB is kept free).`, 'disk_full');
+  if (free - bytes < keep) {
+    throw new HttpError(507, `Not enough free disk space (${Math.round(free / 1048576)} MB free, ${Math.round(keep / 1048576)} MB is kept free). Delete exports or files you no longer need, then try again.`, 'disk_full');
   }
 }
+
+/** Before a render or a film stage: 1 GB free is enough to start; the configured floor, when higher, is for uploads. */
+export const ensureRenderRoom = (ctx: Ctx) => ensureDiskRoom(ctx, 0, Math.min(ctx.cfg.minFreeDiskBytes, 1024 ** 3));
 
 export function registerAssetRoutes(app: FastifyInstance, ctx: Ctx) {
   app.get('/api/projects/:id/assets', async (req) => {
@@ -326,11 +329,18 @@ export function registerAssetRoutes(app: FastifyInstance, ctx: Ctx) {
 
   app.post('/api/jobs/:id/retry', async (req) => {
     const id = z.string().uuid().parse((req.params as { id: string }).id);
-    const [job] = await ctx.db.query<{ project_id: string; status: string }>('SELECT project_id, status FROM jobs WHERE id=$1', [id]);
+    const [job] = await ctx.db.query<{ project_id: string; status: string; type: string }>('SELECT project_id, status, type FROM jobs WHERE id=$1', [id]);
     if (!job) throw new HttpError(404, 'Job not found', 'not_found');
     await requireProject(ctx, req, job.project_id, 'write');
     if (!['failed', 'cancelled'].includes(job.status)) throw new HttpError(409, 'Only failed or cancelled jobs can be retried', 'conflict');
-    await ctx.db.query(`UPDATE jobs SET status='queued', attempts=0, error=NULL, progress=0, run_after=now(), finished_at=NULL WHERE id=$1`, [id]);
+    // The stage no longer points at its old job, so running that would do nothing.
+    if (job.type === 'production_stage') throw new HttpError(409, "Run the stage again on the film's page.", 'conflict');
+    try {
+      await ctx.db.query(`UPDATE jobs SET status='queued', attempts=0, error=NULL, progress=0, run_after=now(), finished_at=NULL WHERE id=$1`, [id]);
+    } catch (e) {
+      if ((e as { code?: string }).code === '23505') throw new HttpError(409, 'The same work is already waiting or running.', 'conflict'); // jobs_dedupe_idx
+      throw e;
+    }
     return { ok: true };
   });
 

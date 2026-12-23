@@ -12,6 +12,7 @@ import { projectFrame } from './compose';
 import { recipeFor, type CriticId } from './recipes';
 import { briefBlock } from '../creative';
 import { brandFor } from './brand';
+import { ensureRenderRoom } from '../../routes/assets';
 import { runCritics, summarizeForCritic } from '../critique';
 
 /**
@@ -97,10 +98,18 @@ export function buildProductionHandler(providers: Providers, registry: StageRegi
         await pauseForMemory(jc, stageId, reason, new Date(Date.now() + MEMORY_BACKOFF_MIN[production.memory_pauses]! * 60_000));
         return { stage: stage.stage_key, paused: true };
       }
+      try { await ensureRenderRoom(jc); } catch (e) {
+        await failStage(jc, stageId, (e as Error).message);
+        return { stage: stage.stage_key, failed: true };
+      }
       if (production.memory_pauses) await jc.db.query('UPDATE productions SET memory_pauses=0 WHERE id=$1', [productionId]);
     }
     // Only a resume of a paused run may reuse shots; any other run starts the stage's shot cache afresh.
-    if (!stage.paused_run) await jc.db.query('DELETE FROM production_shot_cache WHERE production_id=$1 AND stage_key=$2', [productionId, stage.stage_key]);
+    // The mark goes on while it runs, so a run cut off by a closing server or a crash is a resume too when it runs again.
+    if (!stage.paused_run) {
+      await jc.db.query('DELETE FROM production_shot_cache WHERE production_id=$1 AND stage_key=$2', [productionId, stage.stage_key]);
+      await jc.db.query('UPDATE production_stages SET paused_run=true WHERE id=$1', [stageId]);
+    }
     const stages = await getStages(jc, productionId);
     const ec: ExecCtx = {
       ctx: jc, providers: mine, production, stage, signal: jc.signal,

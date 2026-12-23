@@ -12,6 +12,7 @@ import { retarget } from './framing';
 import { buildRenderPlan, QUALITY, type RenderAsset } from './plan';
 import { audible, limiterLevel, loudnessScore, masteringGainDb, needsMastering, onTarget } from './revise';
 import { exportKey } from '../storage';
+import { ensureRenderRoom } from '../routes/assets';
 
 export async function renderAssets(ctx: Ctx, projectId: string): Promise<Map<string, RenderAsset>> {
   const rows = await ctx.db.query<AssetRow>(`SELECT * FROM assets WHERE project_id=$1 AND deleted_at IS NULL AND status='ready'`, [projectId]);
@@ -127,6 +128,7 @@ export const renderHandler: Handler = async (jc) => {
   }
 
   try {
+    if (settings.where !== 'cloud') await ensureRenderRoom(jc).catch((e: Error) => { throw new PermanentError(e.message); });
     await jc.db.query(`UPDATE exports SET status='rendering' WHERE id=$1`, [exportId]);
     await jc.log(`Rendering at ${width}x${height} ${fps} fps…`);
     let best = await renderPass('out.mp4');

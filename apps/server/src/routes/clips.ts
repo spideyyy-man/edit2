@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { DELIVERY_PROFILES, ExportSettingsSchema, ProjectSettingsSchema } from '@cutroom/shared';
-import { clipTimeline, enqueueRun, type ClipRow, type ClipRun } from '../ai/clips/job';
+import { clipTimeline, enqueueRun, REEL_KEY, type ClipRow, type ClipRun } from '../ai/clips/job';
 import { audit, HttpError, parse, requireAsset, requireProject, requireUser, uuidParam, type Ctx } from '../http';
 import { enqueue, PermanentError } from '../jobs';
 import { providersFor, type Providers } from '../providers';
@@ -44,8 +44,9 @@ export function registerClipRoutes(app: FastifyInstance, ctx: Ctx, providers: Pr
     const [asset] = run!.asset_id ? await ctx.db.query<{ id: string; name: string; status: string; duration: number }>(
       `SELECT id, name, status, (metadata->>'duration')::float8 AS duration FROM assets WHERE id=$1 AND deleted_at IS NULL`, [run!.asset_id]) : [];
     const clips = await ctx.db.query(
-      `SELECT c.*, CASE WHEN e.id IS NULL THEN NULL ELSE json_build_object('id', e.id, 'status', e.status, 'error', e.error, 'size', e.size, 'progress', j.progress) END AS export
-         FROM clips c LEFT JOIN exports e ON e.id=c.export_id LEFT JOIN jobs j ON j.id=e.job_id WHERE c.run_id=$1 ORDER BY c.score DESC, c.start_sec`, [id]);
+      `SELECT c.*, CASE WHEN e.id IS NULL THEN NULL ELSE json_build_object('id', e.id, 'status', e.status, 'error', e.error, 'size', e.size, 'progress', j.progress) END AS export,
+              coalesce(c.export_id IS NOT NULL AND c.reel_key <> ${REEL_KEY}, false) AS reel_stale
+         FROM clips c JOIN clip_runs r ON r.id=c.run_id JOIN projects p ON p.id=r.project_id LEFT JOIN exports e ON e.id=c.export_id LEFT JOIN jobs j ON j.id=e.job_id WHERE c.run_id=$1 ORDER BY c.score DESC, c.start_sec`, [id]);
     return { run: shown(run!), asset: asset ?? null, clips };
   }
 
@@ -113,7 +114,8 @@ export function registerClipRoutes(app: FastifyInstance, ctx: Ctx, providers: Pr
     if (end - start < 3 || end - start > longest) throw new HttpError(400, `A clip is between 3 and ${longest} seconds long.`, 'validation');
     if (end > (asset?.duration ?? 0) + 0.05) throw new HttpError(400, 'That is past the end of the video.', 'validation');
     await ctx.db.query(
-      `UPDATE clips SET status=coalesce($2,status), title=coalesce($3,title), hook=coalesce($4,hook), show_hook=coalesce($5,show_hook), start_sec=$6, end_sec=$7 WHERE id=$1`,
+      `UPDATE clips SET status=coalesce($2,status), title=coalesce($3,title), hook=coalesce($4,hook), show_hook=coalesce($5,show_hook), start_sec=$6, end_sec=$7,
+         edited = edited OR title<>coalesce($3,title) OR hook<>coalesce($4,hook) OR show_hook<>coalesce($5,show_hook) OR start_sec<>$6 OR end_sec<>$7 WHERE id=$1`,
       [clip.id, b.status ?? null, b.title ?? null, b.hook ?? null, b.showHook ?? null, start, end]);
     return view(run.id);
   });
@@ -129,7 +131,7 @@ export function registerClipRoutes(app: FastifyInstance, ctx: Ctx, providers: Pr
       const [busy] = await t.query(`SELECT 1 FROM clips c JOIN exports e ON e.id=c.export_id WHERE c.id=$1 AND e.status IN ('queued','rendering') FOR UPDATE OF c`, [clip.id]);
       if (busy) throw new HttpError(409, 'This reel is already being made.', 'conflict');
       await t.query('INSERT INTO exports(id, project_id, settings, timeline_revision) VALUES ($1,$2,$3,$4)', [exportId, run.project_id, JSON.stringify(settings), revision]);
-      await t.query(`UPDATE clips SET export_id=$2, status='approved' WHERE id=$1`, [clip.id, exportId]);
+      await t.query(`UPDATE clips SET export_id=$2, status='approved', reel_key=NULL WHERE id=$1`, [clip.id, exportId]);
     });
     // Belongs to whoever pressed Make: a cloud render runs on that person's task, and making a reel needs no Claude.
     const job = await enqueue(ctx, 'clips', { projectId: run.project_id, userId: req.user!.id, payload: { clipId: clip.id, exportId } });

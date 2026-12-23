@@ -74,6 +74,11 @@ NODE_ENV=production npm run worker -w @cutroom/server                 # 1..n wor
 Migrations run automatically on start (append-only, transactional). Health: `GET /api/health`.
 
 ## Backup / rollback
+- **Embedded database** (no `DATABASE_URL`): EDIT2 makes a copy once a day in `DATA_DIR/backups/edit2-<date>.tar.gz` and keeps the newest 7. It waits until no work is running and about 400 MB of memory is free, so leave EDIT2 open for a while. Uploaded media and exports are not in it. To restore:
+  1. Stop EDIT2.
+  2. In the data folder (`data`), rename `pglite` to `pglite-old` and make a new, empty folder `pglite`.
+  3. In a terminal in that new folder, run `tar -xzf ../backups/edit2-<date>.tar.gz` (Windows 10 and later have `tar`).
+  4. Start EDIT2. When all is well, delete `pglite-old`.
 - Back up Postgres (PITR) and the storage volume together; restoring one without the other leaves dangling references (QC reports them as missing media).
 - `DATA_DIR/claude` holds each person's Claude sign-in (one folder per user). Protect and back it up like the database; it is not in the DB backups. Saved API keys are in the database, encrypted with `SETTINGS_KEY`.
 - Signing in with a Claude account works only from the computer the server runs on (it opens Anthropic's page in a browser there), and it is off whenever `TRUST_PROXY_HOPS` is above 0 or a request carries forwarding headers. On a hosted server people use an API key until part 4 of the design (`docs/superpowers/specs/2026-12-20-edit2-own-claude-design.md`).

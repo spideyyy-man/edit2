@@ -24,6 +24,8 @@ You need a computer with about 5 GB free, an internet connection for the first r
 | Stop | `STOP_EDIT2.bat` | `sh stop.sh` |
 | Check what works | `EDIT2_STATUS.bat` | `node scripts/launch.mjs status` |
 
+Forgot your password? Run `node scripts/launch.mjs reset-password you@example.com` in the EDIT2 folder; it shows a one-time code for the sign-in page.
+
 After getting a newer version, stop and start EDIT2: it updates its packages and the web app by itself.
 
 ### What the setup installs

@@ -290,6 +290,12 @@ export interface QualityReport {
   frozen: { start: number; end: number }[];
 }
 
+/** A small still of a picture or video, for lists. */
+export async function makeThumb(cfg: Config, file: string, meta: Pick<MediaMeta, 'kind' | 'duration'>, out: string, signal?: AbortSignal): Promise<void> {
+  const at = meta.kind === 'image' ? [] : ['-ss', String(Math.min(meta.duration * 0.1, 5))];
+  await ffmpeg(cfg, [...at, ...SAFE_INPUT, '-i', file, '-frames:v', '1', '-vf', 'scale=480:-2', '-q:v', '4', out], { signal, timeoutMs: 120_000 });
+}
+
 export async function detectQuality(cfg: Config, file: string, hasVideo: boolean, signal?: AbortSignal): Promise<QualityReport> {
   if (!hasVideo) return { black: [], frozen: [] };
   const r = await ffmpeg(cfg, [...SAFE_INPUT, '-i', file, '-an', '-vf', 'scale=320:-2,blackdetect=d=0.5:pix_th=0.10,freezedetect=n=0.003:d=2', '-f', 'null', '-'], {

@@ -18,6 +18,11 @@
 - **The same file is not worked on twice.** A file already analysed or transcribed in another project of the workspace reuses those results (migration 16); asking for either again still does the work again.
 - **Piper on any Windows language**: narration in UTF-8, and newer Piper versions that dropped `-q` work.
 - **Current Claude models**: Opus 5.6 and Sonnet 5.6 are the defaults where a step names a model.
+- **Work is not lost or left behind.** A film stage cut off by a closing server keeps the shots it finished; `STOP_EDIT2.bat` lets EDIT2 close properly before it ends it; deleting a project stops its work, and its films' folders go with it after 30 days; "Find again" keeps clips you renamed or trimmed.
+- **Daily database backups** in `data/backups` (the newest 7), made while nothing is running and enough memory is free. Restore steps: `DEPLOYMENT.md`.
+- **Forgotten password**: `node scripts/launch.mjs reset-password <email>` on the computer EDIT2 runs on gives a one-time code for the sign-in page.
+- **Exports can be deleted** to free disk space, unless a live review link or a delivery uses them. Renders and heavy film stages stop with a clear message when less than 1 GB of disk is free.
+- **Less waiting**: a new upload is read, and a paused film resumed, while long work runs; the film page is not sent again when nothing changed; generated pictures and videos get small previews; Settings opens faster.
 - **Rough edges**: the productions list shows a failed stage; the production header no longer overlaps between 768 and 1536 px; dialogs are named for screen readers; phone toasts no longer cover the buttons just pressed.
 
 **Upgrading**

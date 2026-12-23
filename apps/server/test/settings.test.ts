@@ -1,7 +1,8 @@
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { decrypt, encrypt } from '../src/settings';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { decrypt, encrypt, SettingsService } from '../src/settings';
+import type { Providers } from '../src/providers';
 import { makeFixtures } from './fixtures';
 import { multipart, session, testApp } from './helpers';
 
@@ -21,6 +22,19 @@ describe('instance settings', () => {
     flipped[0] = flipped[0]! ^ 1;
     expect(() => decrypt(key, [v, iv, tag, flipped.toString('base64')].join('.'))).toThrow();
   });
+
+  it('looks for installed tools again after two minutes, not on every opening of Settings', async () => {
+    await t.A.ctx.db.query('INSERT INTO app_settings(id) VALUES (1) ON CONFLICT DO NOTHING');
+    const providers = { ...t.A.providers } as Providers;
+    const service = new SettingsService({ ...t.A.ctx, cfg: { ...t.A.ctx.cfg } }, providers);
+    await service.refresh(true);
+    const found = providers.status;
+    await service.refresh(true);
+    expect(providers.status).toBe(found);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 121_000);
+    try { await service.refresh(true); } finally { clock.mockRestore(); }
+    expect(providers.status).not.toBe(found);
+  }, 60_000);
 
   it('first user is admin; admin edits apply live; keys are encrypted and never returned', async () => {
     const admin = await session(t.A, 'admin@example.com');

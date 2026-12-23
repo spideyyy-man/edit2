@@ -26,6 +26,7 @@ export interface Storage {
   exists(key: string): Promise<boolean>;
   /** Streams a small object (thumbnails, JSON) without touching the local cache. */
   read(key: string): Promise<Readable>;
+  /** Removes a folder with all in it, or one file. */
   remove(prefix: string): Promise<void>;
   /** Time-limited direct download URL (S3 only). */
   signedUrl?(key: string, o: { contentType: string; downloadName?: string }): Promise<string>;
@@ -161,6 +162,8 @@ export function s3Storage(o: S3Options): Storage {
     },
     async remove(prefix) {
       keyPath(o.cacheDir, prefix); // validate
+      // The list below finds only what is inside a folder.
+      if (path.posix.extname(prefix)) await s3.send(new DeleteObjectsCommand({ Bucket, Delete: { Objects: [{ Key: prefix }], Quiet: true } }));
       let token: string | undefined;
       do {
         const list = await s3.send(new ListObjectsV2Command({ Bucket, Prefix: prefix.replace(/\/?$/, '/'), ContinuationToken: token }));

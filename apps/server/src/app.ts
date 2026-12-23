@@ -1,16 +1,17 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, { LogController, type FastifyInstance } from 'fastify';
 import cookie from '@fastify/cookie';
 import multipart from '@fastify/multipart';
 import rateLimit from '@fastify/rate-limit';
 import fastifyStatic from '@fastify/static';
-import { ZodError } from 'zod';
+import { z, ZodError } from 'zod';
 import type { Config } from './config';
 import { migrate, openDb } from './db';
 import { HttpError, type Ctx } from './http';
 import { evictCache, makeStorage } from './storage';
+import { backupDatabase } from './backup';
 import { ensureSetupCode, purgeExpiredSessions, registerAuth, setupCodeFile } from './auth';
 import { registerProjectRoutes } from './routes/projects';
 import { registerAssetRoutes } from './routes/assets';
@@ -57,9 +58,14 @@ export async function buildApp(cfg: Config, opts: { startWorker?: boolean } = {}
 
   const app = Fastify({
     logger: cfg.env === 'test' ? false : { level: 'info', redact: ['req.headers.cookie', 'req.headers.authorization'] },
+    logController: new LogController({ disableRequestLogging: true }), // the hook below logs them, without the pages' polling
     bodyLimit: 1024 * 1024,
     // Trust only the configured proxy hops: X-Forwarded-For entries beyond them are the client's to forge.
     trustProxy: cfg.trustProxyHops > 0 ? (_addr: string, hop: number) => hop < cfg.trustProxyHops : false,
+  });
+  app.addHook('onResponse', async (req, reply) => {
+    const quiet = req.method === 'GET' && reply.statusCode < 400;
+    req.log[quiet ? 'debug' : 'info']({ method: req.method, url: req.url, status: reply.statusCode, ms: Math.round(reply.elapsedTime) }, 'request');
   });
   await app.register(cookie);
   await app.register(rateLimit, { max: 600, timeWindow: '1 minute' });
@@ -127,13 +133,16 @@ export async function buildApp(cfg: Config, opts: { startWorker?: boolean } = {}
     (app as unknown as { worker: Worker }).worker = worker;
   }
 
-  const sweep = setInterval(() => void maintenance(ctx).catch((e) => app.log.error(e)), 60 * 60_000);
+  const backup = () => void backupDatabase(ctx).catch((e) => app.log.error(e));
+  const sweep = setInterval(() => { void maintenance(ctx).catch((e) => app.log.error(e)); backup(); }, 60 * 60_000);
   void maintenance(ctx).catch((e) => app.log.error(e));
+  const firstBackup = setTimeout(backup, 5 * 60_000); // not while the computer is still starting everything
 
   return {
     app, ctx, worker, providers, connections,
     async close() {
       clearInterval(sweep);
+      clearTimeout(firstBackup);
       await worker?.stop();
       await app.close();
       await db.close();
@@ -163,6 +172,9 @@ export async function maintenance(ctx: Ctx) {
       `SELECT a.storage_key FROM assets a WHERE a.project_id=$1 AND NOT EXISTS (SELECT 1 FROM assets b WHERE b.storage_key=a.storage_key AND b.project_id<>$1 AND b.deleted_at IS NULL)`, [id]);
     for (const k of keys) await ctx.storage.remove(path.posix.dirname(k.storage_key));
     await ctx.storage.remove(`projects/${id}/exports`);
+    // The films' own working folders live outside the project's. Read before the rows go with the project.
+    const films = await ctx.db.query<{ id: string }>('SELECT id FROM productions WHERE project_id=$1', [id]);
+    for (const f of films) if (z.string().uuid().safeParse(f.id).success) await ctx.storage.remove(`productions/${f.id}`);
     await ctx.db.query('DELETE FROM projects WHERE id=$1', [id]);
   }
 }

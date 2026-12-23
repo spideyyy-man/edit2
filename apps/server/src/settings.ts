@@ -83,6 +83,7 @@ export class SettingsService {
   private readonly key: Buffer;
   private revision = -1;
   private checkedAt = 0;
+  private detectedAt = 0;
   private data: Partial<Settings> = {};
   private secretSet: Partial<Record<SecretKey, string>> = {};
 
@@ -91,12 +92,15 @@ export class SettingsService {
     this.key = loadKey(ctx.cfg.dataDir);
   }
 
-  /** Applies DB settings over the environment config. Cheap revision check, throttled unless forced. */
+  /**
+   * Applies DB settings over the environment config. Cheap revision check, throttled unless forced. Finding the tools
+   * starts Python and Claude Code, so a forced one does that again only for changed settings or after two minutes (a tool may have been installed).
+   */
   async refresh(force = false): Promise<void> {
     if (!force && Date.now() - this.checkedAt < 5000) return;
     this.checkedAt = Date.now();
     const [row] = await this.ctx.db.query<{ revision: number; data: Partial<Settings>; secrets: Record<string, string> }>('SELECT revision, data, secrets FROM app_settings WHERE id=1');
-    if (!row || (!force && row.revision === this.revision)) return;
+    if (!row || (row.revision === this.revision && (!force || Date.now() - this.detectedAt < 120_000))) return;
     this.data = row.data;
     this.secretSet = {};
     for (const k of SECRET_KEYS) if (row.secrets[k]) {
@@ -116,6 +120,7 @@ export class SettingsService {
       anthropicApiKey: this.secretSet.anthropicApiKey ?? this.base.anthropicApiKey,
     } satisfies Partial<Config>);
     Object.assign(this.providers, await detectProviders(this.ctx.cfg));
+    this.detectedAt = Date.now();
     this.revision = row.revision;
   }
 

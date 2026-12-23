@@ -1,6 +1,8 @@
 // Starts, stops and checks EDIT2 on Windows, macOS and Linux: node scripts/launch.mjs start | stop | status
 // START_EDIT2.bat, STOP_EDIT2.bat, EDIT2_STATUS.bat, start.sh and stop.sh only call this.
+// A forgotten password: node scripts/launch.mjs reset-password <email>
 import { spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -9,6 +11,7 @@ import { claudeSignedIn, ROOT, say, setup } from './setup.mjs';
 const WIN = process.platform === 'win32';
 const DATA = path.resolve(process.env.DATA_DIR ?? path.join(ROOT, 'data'));
 const PID_FILE = path.join(DATA, 'edit2-server.pid');
+const STOP_FILE = path.join(DATA, 'stop-request'); // see apps/server/src/stopFile.ts
 const LOG = path.join(ROOT, 'logs', 'server.log');
 const PORT = Number(process.env.PORT || 8799);
 const HOST = process.env.HOST || '127.0.0.1';
@@ -86,10 +89,13 @@ async function start() {
   say.head('Starting');
   fs.mkdirSync(DATA, { recursive: true });
   fs.mkdirSync(path.dirname(LOG), { recursive: true });
+  fs.rmSync(STOP_FILE, { force: true });
+  try { fs.renameSync(LOG, path.join(ROOT, 'logs', 'server.previous.log')); } catch { /* the first start, or the file is open */ }
   const log = fs.openSync(LOG, 'w');
   // The full path of main.ts is how serverPid() knows this process again.
   const child = spawn(fs.realpathSync(process.execPath), ['--import', 'tsx', path.join(ROOT, 'apps/server/src/main.ts')], {
-    cwd: ROOT, env: { ...process.env, PORT: String(PORT), HOST }, stdio: ['ignore', log, log], detached: true, windowsHide: true,
+    // DATA_DIR in full: a relative one means the folder this was started from, and the server runs in ROOT.
+    cwd: ROOT, env: { ...process.env, PORT: String(PORT), HOST, EDIT2_STOP_FILE: STOP_FILE, ...(process.env.DATA_DIR ? { DATA_DIR: DATA } : {}) }, stdio: ['ignore', log, log], detached: true, windowsHide: true,
   });
   let ended = false;
   child.once('exit', () => { ended = true; });
@@ -115,8 +121,15 @@ async function stop() {
   }
   // The server leads its own group, so its renders and their browsers end with it.
   const signal = (s) => { try { process.kill(-pid, s); } catch { try { process.kill(pid, s); } catch { /* gone */ } } };
-  if (WIN) spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true });
-  else signal('SIGTERM');
+  if (WIN) {
+    // Asked first, so running work goes back in the queue and the database closes; then the server and its tools are ended.
+    try {
+      fs.writeFileSync(STOP_FILE, String(pid));
+      for (let i = 0; i < 40 && fs.existsSync(STOP_FILE); i++) await sleep(500);
+    } catch { /* cannot be asked: ended below */ }
+    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true });
+    fs.rmSync(STOP_FILE, { force: true });
+  } else signal('SIGTERM');
   for (let i = 0; i < 40 && serverPid(); i++) {
     if (i === 30 && !WIN) signal('SIGKILL');
     await sleep(500);
@@ -138,7 +151,21 @@ async function status() {
   return 0;
 }
 
-const command = { start, stop, status }[process.argv[2]];
-if (!command) { console.error('Usage: node scripts/launch.mjs start | stop | status'); process.exit(2); }
+/** Leaves a one-time code's hash in the data folder and shows the code here, so only someone at this computer can use it. */
+async function resetPassword() {
+  const email = (process.argv[3] ?? '').trim().toLowerCase();
+  if (!email.includes('@')) { say.bad('Add the email address of the account: node scripts/launch.mjs reset-password you@example.com'); return 2; }
+  const code = crypto.randomBytes(12).toString('base64url');
+  const file = path.join(DATA, 'reset-code.json');
+  fs.mkdirSync(DATA, { recursive: true });
+  fs.rmSync(file, { force: true });
+  fs.writeFileSync(file, JSON.stringify({ email, hash: crypto.createHash('sha256').update(code).digest('hex'), createdAt: Date.now() }), { mode: 0o600 });
+  say.ok(`Code: ${code}`);
+  console.log(`  In EDIT2 (${URL_}), choose "Forgot your password?" on the sign-in page and enter ${email}, this code and a new password.\n  The code works once, within 30 minutes. It works only if that email has an account here.`);
+  return 0;
+}
+
+const command = { start, stop, status, 'reset-password': resetPassword }[process.argv[2]];
+if (!command) { console.error('Usage: node scripts/launch.mjs start | stop | status | reset-password <email>'); process.exit(2); }
 try { process.exit(await command()); }
 catch (e) { say.bad(e.message); process.exit(1); }

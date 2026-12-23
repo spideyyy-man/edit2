@@ -1282,14 +1282,17 @@ export async function regenerateSceneVisual(
     ?? stages.find((s) => s.stage_key === 'concept')?.outputs?.scenes ?? []) as any[];
   const scene = storyboard.find((s) => Number(s?.index) === sceneIndex) ?? storyboard[sceneIndex];
   if (!scene) return { ok: false, reason: `Scene ${sceneIndex + 1} not found in the storyboard.` };
+  if (visualsStage.status === 'PROCESSING') return { ok: false, reason: 'The visuals are being made; wait for them to finish.' };
   const tone = String(stages.find((s) => s.stage_key === 'concept')?.outputs?.toneAndStyle ?? '').slice(0, 300);
   const { width, height } = await projectFrame(ctx, production.project_id);
   const provider = selectImageProvider(ctx.cfg);
   const prompt = buildImagePrompt(scene, tone);
   const dir = path.join(ctx.cfg.tmpDir, `regen-${crypto.randomBytes(4).toString('hex')}`);
-  await fsp.mkdir(dir, { recursive: true });
-  const engine = resolveVisualEngine(ctx.cfg, { claudeAvailable: !!providers?.claude, browserAvailable: (await sceneRenderStatus(ctx.cfg)).available });
+  if (remaking.has(production.id)) return { ok: false, reason: 'A scene is already being re-made for this production.' };
+  remaking.add(production.id);
   try {
+    await fsp.mkdir(dir, { recursive: true });
+    const engine = resolveVisualEngine(ctx.cfg, { claudeAvailable: !!providers?.claude, browserAvailable: (await sceneRenderStatus(ctx.cfg)).available });
     let made: { assetId: string; provider: string; source: string; kind: 'image' | 'video'; fallback: boolean; durationSec: number } | null = null;
 
     // Prefer an animated local render (keeps a regenerated scene consistent with the rest).
@@ -1329,13 +1332,16 @@ export async function regenerateSceneVisual(
       made = { assetId: ing.assetId, provider: used.name, source: used.source, kind: 'image', fallback: used.source === 'rule', durationSec: Math.max(1, Number(scene.durationSec) || 3) };
     }
 
-    const items: any[] = Array.isArray(visualsStage.outputs?.items) ? [...visualsStage.outputs.items] : [];
+    // Making it takes minutes: what was written to the stage meanwhile is kept, and a run that finished meanwhile wins.
+    const [now] = await ctx.db.query<StageRow>('SELECT * FROM production_stages WHERE id=$1', [visualsStage.id]);
+    if (!now || now.version !== visualsStage.version || now.status !== visualsStage.status) return { ok: false, reason: 'The visuals changed while this scene was being re-made, so the new take was not kept. Try again.' };
+    const items: any[] = Array.isArray(now.outputs?.items) ? [...now.outputs.items] : [];
     const idx = items.findIndex((it) => Number(it.sceneIndex) === sceneIndex);
     const prev = idx >= 0 ? items[idx] : null;
     const alternates = [...(prev?.alternates ?? []), prev?.assetId].filter(Boolean).slice(-5);
     const newItem = { sceneIndex, assetId: made.assetId, kind: made.kind, durationSec: prev?.durationSec ?? made.durationSec, provider: made.provider, fallback: made.fallback, prompt, alternates };
     if (idx >= 0) items[idx] = newItem; else items.push(newItem);
-    await ctx.db.query('UPDATE production_stages SET outputs=$2, updated_at=now() WHERE id=$1', [visualsStage.id, JSON.stringify({ ...(visualsStage.outputs ?? {}), items })]);
+    await ctx.db.query('UPDATE production_stages SET outputs=$2, updated_at=now() WHERE id=$1', [visualsStage.id, JSON.stringify({ ...(now.outputs ?? {}), items })]);
     await ctx.db.query('INSERT INTO production_assets(production_id, stage_key, asset_id, provider, source, meta) VALUES ($1,$2,$3,$4,$5,$6)', [
       production.id, 'visuals', made.assetId, made.provider, made.source, JSON.stringify({ sceneIndex, prompt, fallback: made.fallback, regenerated: true })]);
     await logEvent(ctx, production.id, 'visuals', 'info', `Regenerated scene ${sceneIndex + 1} visual with ${made.provider}${made.fallback ? ' (local fallback)' : ''}.`);
@@ -1343,6 +1349,7 @@ export async function regenerateSceneVisual(
     if (visualsStage.status === 'APPROVED') await invalidateStages(ctx, production.id, ['compose', 'qc', 'export'], `Scene ${sceneIndex + 1} visual regenerated`);
     return { ok: true, reason: `Regenerated scene ${sceneIndex + 1} with ${made.provider}.`, assetId: made.assetId, provider: made.provider, fallback: made.fallback };
   } finally {
+    remaking.delete(production.id);
     await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
   }
 }

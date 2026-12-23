@@ -51,6 +51,27 @@ export async function ensureSetupCode(ctx: Ctx): Promise<string | null> {
   return fs.readFileSync(file, 'utf8').trim();
 }
 
+/** Written by `node scripts/launch.mjs reset-password <email>`; it holds the hash of the code, never the code. */
+export const resetCodeFile = (dataDir: string) => path.join(dataDir, 'reset-code.json');
+const RESET_MINUTES = 30, RESET_TRIES = 5;
+
+/**
+ * Whether this email and code match the reset the owner asked for on the server itself. A match uses the code up, and so
+ * do too many wrong tries. All in one go, without waiting, so two requests at once cannot both use it or skip the count.
+ */
+export function takeResetCode(dataDir: string, email: string, code: string): boolean {
+  const file = resetCodeFile(dataDir);
+  let r: { email: string; hash: string; createdAt: number; tries?: number };
+  try { r = JSON.parse(fs.readFileSync(file, 'utf8')) ?? {}; } catch { return false; } // nobody asked for a reset
+  const age = Date.now() - r.createdAt;
+  const usable = typeof r.email === 'string' && /^[0-9a-f]{64}$/.test(r.hash) && age >= 0 && age < RESET_MINUTES * 60_000;
+  const right = usable && crypto.timingSafeEqual(Buffer.from(tokenHash(code)), Buffer.from(r.hash)) && email === r.email;
+  const tries = (r.tries ?? 0) + 1;
+  if (!usable || right || tries >= RESET_TRIES) fs.rmSync(file, { force: true });
+  else fs.writeFileSync(file, JSON.stringify({ ...r, tries }), { mode: 0o600 });
+  return right;
+}
+
 export function registerAuth(app: FastifyInstance, ctx: Ctx) {
   const cookieOpts = { httpOnly: true, sameSite: 'lax' as const, secure: ctx.cfg.cookieSecure, path: '/' };
 
@@ -120,7 +141,8 @@ export function registerAuth(app: FastifyInstance, ctx: Ctx) {
     const [u] = await ctx.db.query<{ id: string; password_hash: string }>('SELECT id, password_hash FROM users WHERE email = $1', [email]);
     if (u) {
       const [{ n }] = await ctx.db.query<{ n: number }>(
-        `SELECT count(*)::int AS n FROM audit_log WHERE user_id=$1 AND action='auth.login_failed' AND at > now() - ($2 || ' minutes')::interval`, [u.id, String(LOCKOUT_MIN)]) as [{ n: number }];
+        `SELECT count(*)::int AS n FROM audit_log WHERE user_id=$1 AND action='auth.login_failed' AND at > now() - ($2 || ' minutes')::interval
+            AND at > coalesce((SELECT max(at) FROM audit_log WHERE user_id=$1 AND action='auth.password_reset'), '-infinity')`, [u.id, String(LOCKOUT_MIN)]) as [{ n: number }];
       if (n >= LOCKOUT_FAILS) throw new HttpError(429, `Too many failed sign-ins to this account. Try again in ${LOCKOUT_MIN} minutes.`, 'locked');
     }
     const ok = await verifyPassword(password, u?.password_hash ?? (await DUMMY_HASH));
@@ -131,6 +153,21 @@ export function registerAuth(app: FastifyInstance, ctx: Ctx) {
     await audit(ctx, u.id, null, 'auth.login');
     reply.setCookie(COOKIE, await startSession(u.id, req.headers['user-agent']), { ...cookieOpts, maxAge: ctx.cfg.sessionDays * 86400 });
     return { id: u.id, email };
+  });
+
+  // A forgotten password: the code comes from the computer EDIT2 runs on. Every failure gives the same answer.
+  app.post('/api/auth/reset', authLimit, async (req) => {
+    const b = parse(CredentialsSchema.extend({ code: z.string().trim().min(1).max(200) }), req.body);
+    const [u] = takeResetCode(ctx.cfg.dataDir, b.email, b.code)
+      ? await ctx.db.query<{ id: string }>('SELECT id FROM users WHERE email=$1', [b.email]) : [];
+    if (!u) throw new HttpError(400, 'That email and code do not work together, or the code has expired. Make a new code on the computer EDIT2 runs on.', 'reset_code');
+    const hash = await hashPassword(b.password);
+    await ctx.db.tx(async (t) => {
+      await t.query('UPDATE users SET password_hash=$2 WHERE id=$1', [u.id, hash]);
+      await t.query('DELETE FROM sessions WHERE user_id=$1', [u.id]);
+    });
+    await audit(ctx, u.id, null, 'auth.password_reset');
+    return { ok: true };
   });
 
   app.post('/api/auth/logout', async (req, reply) => {

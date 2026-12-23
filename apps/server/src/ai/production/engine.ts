@@ -341,7 +341,8 @@ export async function completeStage(ctx: Ctx, providers: Providers, stageId: str
 export async function failStage(ctx: Ctx, stageId: string, error: string, version?: number): Promise<void> {
   const [stage] = await ctx.db.query<StageRow>('SELECT * FROM production_stages WHERE id=$1', [stageId]);
   if (!isRunning(stage, version)) return;
-  await ctx.db.query(`UPDATE production_stages SET status='FAILED', paused_run=false, error=$2, job_id=NULL, updated_at=now() WHERE id=$1`, [stageId, error.slice(0, 2000)]);
+  // A failed visuals run keeps its mark, so running it again keeps the shots that were already made.
+  await ctx.db.query(`UPDATE production_stages SET status='FAILED', paused_run=paused_run AND stage_key='visuals', error=$2, job_id=NULL, updated_at=now() WHERE id=$1`, [stageId, error.slice(0, 2000)]);
   await logEvent(ctx, stage.production_id, stage.stage_key, 'error', `Stage "${stage.title}" failed: ${error}`);
 }
 
@@ -359,7 +360,7 @@ export async function pauseProduction(ctx: Ctx, stageId: string, e: UsageLimitEr
 
 /**
  * A heavy stage found too little free RAM before it started: the production waits and retries at `retryAt`.
- * No paused_run marker (the executor never ran, so there are no shots to keep). Returns false if the stage is gone.
+ * It adds no paused_run marker (the executor never ran), and keeps one an earlier run left. Returns false if the stage is gone.
  */
 export async function pauseForMemory(ctx: Ctx, stageId: string, reason: string, retryAt: Date): Promise<boolean> {
   return park(ctx, stageId, reason, retryAt, retryAt, false);
@@ -368,7 +369,7 @@ export async function pauseForMemory(ctx: Ctx, stageId: string, reason: string, 
 async function park(ctx: Ctx, stageId: string, reason: string, resumeAt: Date, jobAt: Date, pausedRun: boolean, version?: number): Promise<boolean> {
   const [stage] = await ctx.db.query<StageRow>('SELECT * FROM production_stages WHERE id=$1', [stageId]);
   if (!isRunning(stage, version)) return false; // cancelled or invalidated while it ran
-  await ctx.db.query(`UPDATE production_stages SET status='NOT_STARTED', paused_run=$2, job_id=NULL, error=NULL, updated_at=now() WHERE id=$1`, [stageId, pausedRun]);
+  await ctx.db.query(`UPDATE production_stages SET status='NOT_STARTED', paused_run=paused_run OR $2, job_id=NULL, error=NULL, updated_at=now() WHERE id=$1`, [stageId, pausedRun]);
   const [p] = await ctx.db.query<ProductionRow>(
     `UPDATE productions SET status='paused', pause_reason=$2, resume_at=$3, updated_at=now() WHERE id=$1 AND status<>'cancelled' RETURNING *`,
     [stage.production_id, reason, resumeAt.toISOString()]);
@@ -556,7 +557,7 @@ export async function restoreStageVersion(
   const reasoning = `Restored from v${version}. ${old.reasoning}`.trim();
   await ctx.db.tx(async (t) => {
     await t.query(
-      `UPDATE production_stages SET status=$2, version=$3, outputs=$4, reasoning=$5, needs_review=$6, stale=false, error=NULL, job_id=NULL, updated_at=now() WHERE id=$1`,
+      `UPDATE production_stages SET status=$2, version=$3, outputs=$4, reasoning=$5, needs_review=$6, stale=false, paused_run=false, error=NULL, job_id=NULL, updated_at=now() WHERE id=$1`,
       [stage.id, status, next, JSON.stringify(old.outputs ?? {}), reasoning, !approved && mode === 'review']);
     await t.query('INSERT INTO production_stage_versions(stage_id, version, outputs, reasoning) VALUES ($1,$2,$3,$4)', [stage.id, next, JSON.stringify(old.outputs ?? {}), reasoning]);
     // Approval carries over with the work it was given for, under the new version number.

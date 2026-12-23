@@ -46,6 +46,8 @@ export class TimeLimitError extends Error {
 /** Times a job may be found half-done after a crash, on top of its own attempts, before it is taken for the cause. */
 const CRASH_RETRIES = 2;
 const RECOVER_EVERY_MS = 60_000;
+/** Short jobs people wait for: one of them may run beside a full house of long film work. */
+const QUICK: JobType[] = ['probe', 'production_resume'];
 
 export interface EnqueueOpts {
   projectId: string;
@@ -93,6 +95,8 @@ export async function settleExport(db: Ctx['db'], exportId: string, error: strin
 export class Worker {
   readonly id = `${os.hostname()}:${process.pid}:${Math.random().toString(36).slice(2, 6)}`;
   private running = new Map<string, { ac: AbortController; done: Promise<void> }>();
+  /** The job in the extra place for QUICK ones, if any. */
+  private quick: string | null = null;
   /** Running jobs that wait for other jobs (their place is free), and those done waiting that want a place back. */
   private waiting = 0;
   private returning = 0;
@@ -145,7 +149,7 @@ export class Worker {
     return !!j;
   }
 
-  private get active() { return this.running.size - this.waiting - this.returning; }
+  private get active() { return this.running.size - this.waiting - this.returning - (this.quick ? 1 : 0); }
 
   private async whileWaiting<T>(signal: AbortSignal, fn: () => Promise<T>): Promise<T> {
     this.waiting++;
@@ -163,19 +167,28 @@ export class Worker {
       const gone = await this.ctx.db.query<{ id: string }>(`SELECT id FROM jobs WHERE id = ANY($1::uuid[]) AND status='cancelled'`, [[...this.running.keys()]]);
       for (const { id } of gone) this.cancel(id);
     }
-    while (!this.stopped && this.active + this.returning < this.concurrency) {
-      const [job] = await this.ctx.db.query<JobRow>(
-        `UPDATE jobs SET status='running', locked_at=now(), locked_by=$1, attempts=attempts+1, started_at=coalesce(started_at, now())
-          WHERE id = (SELECT id FROM jobs WHERE status='queued' AND run_after <= now() ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
-          RETURNING *`,
-        [this.id],
-      );
-      if (!job) return;
-      const ac = new AbortController();
-      const done = this.execute(job, ac).catch((e) => console.error(`job ${job.id}:`, e)).finally(() => this.running.delete(job.id));
-      this.running.set(job.id, { ac, done });
-      if (this.stopped) ac.abort(new ShutdownError()); // stop() ran while this job was being claimed
-    }
+    while (!this.stopped && this.active + this.returning < this.concurrency) if (!await this.claim(false)) return;
+    if (!this.stopped && !this.quick) await this.claim(true);
+  }
+
+  /** Starts the oldest job that is due, or the oldest QUICK one in the extra place. False when there is none. */
+  private async claim(quick: boolean): Promise<boolean> {
+    const [job] = await this.ctx.db.query<JobRow>(
+      `UPDATE jobs SET status='running', locked_at=now(), locked_by=$1, attempts=attempts+1, started_at=coalesce(started_at, now())
+        WHERE id = (SELECT id FROM jobs WHERE status='queued' AND run_after <= now() AND ($2::text[] IS NULL OR type = ANY($2)) ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+        RETURNING *`,
+      [this.id, quick ? QUICK : null],
+    );
+    if (!job) return false;
+    if (quick) this.quick = job.id;
+    const ac = new AbortController();
+    const done = this.execute(job, ac).catch((e) => console.error(`job ${job.id}:`, e)).finally(() => {
+      this.running.delete(job.id);
+      if (this.quick === job.id) this.quick = null;
+    });
+    this.running.set(job.id, { ac, done });
+    if (this.stopped) ac.abort(new ShutdownError()); // stop() ran while this job was being claimed
+    return true;
   }
 
   /** Runs queued jobs to completion (tests / CLI). */
@@ -229,7 +242,8 @@ export class Worker {
         await log(ac.signal.reason.message, 'warn');
         return;
       }
-      const retry = !(e instanceof PermanentError) && job.attempts < job.max_attempts;
+      // A second go at work that used all its time would only take as long again.
+      const retry = !(cause instanceof PermanentError) && !(cause instanceof TimeLimitError) && job.attempts < job.max_attempts;
       await log(`${retry ? 'Failed, will retry' : 'Failed'}: ${msg}`, 'error');
       if (retry) await db.query(`UPDATE jobs SET status='queued', error=$2, locked_at=NULL, locked_by=NULL, run_after = now() + interval '5 seconds' WHERE id=$1`, [job.id, msg.slice(0, 2000)]);
       else await this.fail(job, msg);

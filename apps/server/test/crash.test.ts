@@ -14,6 +14,7 @@ import { makeFixtures } from './fixtures';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const fx = makeFixtures(path.join(os.tmpdir(), 'cutroom-fixtures'));
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cutroom-crash-'));
+const stopFile = path.join(dataDir, 'stop-request');
 let child: ChildProcess | null = null;
 
 const freePort = () => new Promise<number>((r) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as net.AddressInfo).port; s.close(() => r(p)); }); });
@@ -26,7 +27,7 @@ function killTree(c: ChildProcess) {
 async function startServer(port: number) {
   const c = spawn(process.execPath, ['--import', 'tsx', 'apps/server/src/main.ts'], {
     cwd: root, detached: process.platform !== 'win32', stdio: 'ignore',
-    env: { ...process.env, NODE_ENV: 'test', PORT: String(port), DATA_DIR: dataDir, INLINE_WORKER: 'true', OPENAI_API_KEY: '', ANTHROPIC_API_KEY: '', WHISPER_PYTHON: '' },
+    env: { ...process.env, NODE_ENV: 'test', PORT: String(port), DATA_DIR: dataDir, EDIT2_STOP_FILE: stopFile, INLINE_WORKER: 'true', OPENAI_API_KEY: '', ANTHROPIC_API_KEY: '', WHISPER_PYTHON: '' },
   });
   for (let i = 0; i < 240; i++) {
     if (await fetch(`http://127.0.0.1:${port}/api/health`).then((r) => r.ok).catch(() => false)) return c;
@@ -99,4 +100,23 @@ describe('worker crash recovery', () => {
     expect(events.map((e) => e.message)).toEqual(expect.arrayContaining(['Started (attempt 1/2)', 'Started (attempt 2/2)', 'Succeeded']));
     killTree(child);
   }, 900_000);
+
+  it('closes by itself when the launcher asks, and not for a request left from an earlier run', async () => {
+    const port = await freePort();
+    const c = child = await startServer(port);
+    const gone = async (what: string) => {
+      for (let i = 0; i < 80 && fs.existsSync(stopFile); i++) await new Promise((r) => setTimeout(r, 250));
+      expect(fs.existsSync(stopFile), what).toBe(false);
+    };
+    fs.writeFileSync(stopFile, String(c.pid! + 1));
+    await gone('the old request is removed');
+    expect((await fetch(`http://127.0.0.1:${port}/api/health`)).ok).toBe(true);
+
+    const exited = new Promise<number | null>((r) => c.once('exit', r));
+    fs.writeFileSync(stopFile, String(c.pid));
+    await gone('the server says it has closed');
+    expect(await fetch(`http://127.0.0.1:${port}/api/health`).then(() => true).catch(() => false)).toBe(false);
+    expect(await exited).toBe(0);
+    child = null;
+  }, 300_000);
 });

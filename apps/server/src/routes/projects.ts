@@ -5,11 +5,30 @@ import {
   timelineDuration, UpdateProjectSchema, validateTimeline, type Timeline, type ProjectSettings,
 } from '@cutroom/shared';
 import { audit, HttpError, parse, requireProject, requireUser, uuidParam, type Ctx } from '../http';
+import { settleExport } from '../jobs';
+import { cancelProduction } from '../ai/production/engine';
 
 export async function loadTimeline(ctx: Ctx, projectId: string): Promise<{ revision: number; data: Timeline }> {
   const [row] = await ctx.db.query<{ revision: number; data: Timeline }>('SELECT revision, data FROM timelines WHERE project_id=$1', [projectId]);
   if (!row) throw new HttpError(404, 'Timeline not found', 'not_found');
   return { revision: row.revision, data: TimelineSchema.parse(row.data) };
+}
+
+/** Stops everything a project has queued or running, so a deleted one uses no more Claude, memory or disk. */
+async function stopProjectWork(ctx: Ctx, app: { worker?: { cancel(id: string): void } }, projectId: string) {
+  // Read first: a stopped stage may be marked failed before it is reached below.
+  const productions = await ctx.db.query<{ id: string }>(
+    `SELECT id FROM productions p WHERE project_id=$1 AND (status='paused' OR EXISTS (SELECT 1 FROM production_stages s WHERE s.production_id=p.id AND s.status='PROCESSING'))`, [projectId]);
+  const jobs = await ctx.db.query<{ id: string; type: string; asset_id: string | null }>(
+    `UPDATE jobs SET status='cancelled', finished_at=now() WHERE project_id=$1 AND status IN ('queued','running') RETURNING id, type, asset_id`, [projectId]);
+  for (const j of jobs) app.worker?.cancel(j.id);
+  // What waited for those jobs says so if the project is restored, instead of looking busy for ever.
+  await ctx.db.query(`UPDATE assets SET status='failed', error='Stopped when the project was deleted.', updated_at=now() WHERE id = ANY($1::uuid[]) AND status<>'ready'`,
+    [jobs.filter((j) => j.type === 'probe' && j.asset_id).map((j) => j.asset_id)]);
+  const exports = await ctx.db.query<{ id: string }>(
+    `UPDATE exports SET status='failed', error='Cancelled.', finished_at=now() WHERE project_id=$1 AND status IN ('queued','rendering') RETURNING id`, [projectId]);
+  for (const e of exports) await settleExport(ctx.db, e.id, 'Cancelled.');
+  for (const p of productions) await cancelProduction(ctx, app, p.id);
 }
 
 /** A project with its empty timeline, in the user's own workspace unless another one they can edit is named. */
@@ -128,6 +147,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: Ctx) {
     const p = await requireProject(ctx, req, (req.params as { id: string }).id, 'write');
     if (p.role !== 'owner') throw new HttpError(403, 'Only the owner can delete a project', 'forbidden');
     await ctx.db.query('UPDATE projects SET deleted_at=now() WHERE id=$1', [p.id]);
+    await stopProjectWork(ctx, app as unknown as { worker?: { cancel(id: string): void } }, p.id);
     await audit(ctx, req.user!.id, p.id, 'project.delete');
     return { ok: true };
   });

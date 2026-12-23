@@ -500,4 +500,10 @@ CREATE TABLE cloud_tasks (
 `,
   // 16: the same file found in another project of the workspace, so its analysis and transcript are not made twice.
   `CREATE INDEX assets_sha_idx ON assets(sha256) WHERE deleted_at IS NULL;`,
+  // 17: clips. edited: a person renamed or trimmed it, so "Find again" keeps it. reel_key: what the reel was made from,
+  // so the page can say when the clip has changed since.
+  `
+ALTER TABLE clips ADD COLUMN edited boolean NOT NULL DEFAULT false;
+ALTER TABLE clips ADD COLUMN reel_key text;
+`,
 ];

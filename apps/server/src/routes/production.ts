@@ -83,7 +83,8 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
               CASE WHEN c.id IS NULL THEN NULL ELSE json_build_object('id', c.id, 'name', c.name) END AS client,
               (SELECT count(*)::int FROM production_stages s WHERE s.production_id=pr.id AND s.status='APPROVED') AS approved_stages,
               (SELECT count(*)::int FROM production_stages s WHERE s.production_id=pr.id AND s.status NOT IN ('SKIPPED')) AS active_stages,
-              (SELECT s.title FROM production_stages s WHERE s.production_id=pr.id AND s.status='FAILED' ORDER BY s.seq LIMIT 1) AS failed_stage
+              (SELECT s.title FROM production_stages s WHERE s.production_id=pr.id AND s.status='FAILED' ORDER BY s.seq LIMIT 1) AS failed_stage,
+              (SELECT s.title FROM production_stages s WHERE s.production_id=pr.id AND s.status='AWAITING_APPROVAL' ORDER BY s.seq LIMIT 1) AS waiting_stage
          FROM productions pr
          JOIN projects p ON p.id=pr.project_id AND p.deleted_at IS NULL
          JOIN workspace_members m ON m.workspace_id=p.workspace_id AND m.user_id=$1
@@ -122,9 +123,14 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
     return production;
   });
 
-  app.get('/api/productions/:pid', async (req) => {
+  // The page asks for this every few seconds, so an answer it already has is not sent again. Checked and made for this person first.
+  app.get('/api/productions/:pid', async (req, reply) => {
     const production = await requireProduction(ctx, req, (req.params as Params).pid, 'read');
-    return productionView(ctx, providers, production);
+    const body = JSON.stringify(await productionView(ctx, providers, production));
+    const etag = `"${crypto.createHash('sha256').update(body).digest('base64url')}"`;
+    reply.header('Cache-Control', 'private, no-cache').header('ETag', etag);
+    if (req.headers['if-none-match']?.replace(/^W\//, '') === etag) return reply.status(304).send();
+    return reply.type('application/json; charset=utf-8').send(body);
   });
 
   // Its final video renders on its creator's task, whoever asks.

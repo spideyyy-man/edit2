@@ -65,6 +65,35 @@ describe('the worker', () => {
     expect(order).toEqual(['child', 'parent']);
   }, 30_000);
 
+  it('gives work that used all its time no second go', async () => {
+    const projectId = await newProject();
+    const w = new Worker(A.ctx, { analyze: async (jc) => untilAborted(jc.signal) }, 1);
+    const { id } = await enqueue(A.ctx, 'analyze', { projectId, maxAttempts: 2, timeoutMs: 100 });
+    await settle(w);
+    expect(await job(id)).toMatchObject({ status: 'failed', attempts: 1, error: expect.stringContaining('the longest this may take') });
+  }, 30_000);
+
+  it('reads one new upload while long work holds every place', async () => {
+    const projectId = await newProject();
+    let release!: () => void;
+    const held = new Promise<void>((r) => { release = r; });
+    let now = 0, most = 0;
+    const w = new Worker(A.ctx, {
+      render: async () => { await held; },
+      probe: async () => { most = Math.max(most, ++now); await sleep(50); now--; },
+    }, 1);
+    const long = await enqueue(A.ctx, 'render', { projectId });
+    const second = await enqueue(A.ctx, 'render', { projectId });
+    const probes = [await enqueue(A.ctx, 'probe', { projectId }), await enqueue(A.ctx, 'probe', { projectId })];
+    try {
+      await until('both uploads read', async () => { await w.tick(); return (await Promise.all(probes.map((p) => job(p.id)))).every((p) => p.status === 'succeeded'); });
+      expect(most).toBe(1); // the extra place holds one
+      expect((await job(long.id)).status).toBe('running');
+      expect((await job(second.id)).status).toBe('queued'); // and never a long job
+    } finally { release(); }
+    await settle(w);
+  }, 30_000);
+
   it('puts a stage back in the queue when the server closes, instead of failing it', async () => {
     const prod = await newProduction([stage('script')]);
     let started = false;
@@ -91,6 +120,30 @@ describe('the worker', () => {
     await w.stop();
     expect((await job(id)).status).toBe('failed');
     expect((await getStages(A.ctx, prod.id))[0]).toMatchObject({ status: 'FAILED', error: expect.stringContaining('stopped 3 times') });
+  }, 30_000);
+});
+
+describe('deleting a project', () => {
+  it('stops its running stage, its queued work and its export', async () => {
+    const prod = await newProduction([stage('script')]);
+    let stopped = false, started = false;
+    const w = workerFor({ script: async (ec) => { started = true; return untilAborted(ec.signal).catch((e) => { stopped = true; throw e; }); } });
+    await maybeAdvance(A.ctx, A.providers, prod);
+    await until('stage started', async () => { await w.tick(); return started; });
+    const exportId = crypto.randomUUID();
+    await A.ctx.db.query(`INSERT INTO exports(id, project_id, settings, timeline_revision) VALUES ($1,$2,'{}',1)`, [exportId, prod.project_id]);
+    await enqueue(A.ctx, 'render', { projectId: prod.project_id, payload: { exportId } });
+
+    expect((await call('DELETE', `/api/projects/${prod.project_id}`)).status).toBe(200);
+    await until('stage stopped', async () => { await w.tick(); return stopped; });
+    await settle(w);
+    const jobs = await A.ctx.db.query<{ status: string }>('SELECT status FROM jobs WHERE project_id=$1', [prod.project_id]);
+    expect(jobs.map((j) => j.status)).toEqual(['cancelled', 'cancelled']);
+    expect((await A.ctx.db.query<{ status: string }>('SELECT status FROM exports WHERE id=$1', [exportId]))[0]!.status).toBe('failed');
+    expect((await getProduction(A.ctx, prod.id))!.status).toBe('cancelled');
+    // Restored, the film can be carried on with: no step looks busy.
+    expect((await call('POST', `/api/projects/${prod.project_id}/restore`)).status).toBe(200);
+    expect((await getStages(A.ctx, prod.id))[0]!.status).toBe('NOT_STARTED');
   }, 30_000);
 });
 

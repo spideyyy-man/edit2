@@ -27,6 +27,11 @@ export interface ClipRow {
 export const enqueueRun = (ctx: Ctx, run: Pick<ClipRun, 'id' | 'project_id' | 'asset_id' | 'created_by'>, o: { runAfter?: Date; timeoutMs?: number; dedupeKey?: string } = {}) =>
   enqueue(ctx, 'clips', { projectId: run.project_id, userId: run.created_by, assetId: run.asset_id ?? undefined, payload: { runId: run.id }, ...o });
 
+/** Everything of clip `c`, its run `r` and project `p` that shows in its reel, as SQL text. */
+export const REEL_KEY = `concat_ws('|', c.start_sec, c.end_sec, CASE WHEN c.show_hook THEN coalesce(nullif(c.hook,''), c.title) END,
+  r.asset_id, p.settings->>'aspect', p.settings->>'resolution', p.settings->>'fps', p.settings->>'style',
+  (SELECT extract(epoch FROM t.updated_at) FROM transcripts t WHERE t.asset_id=r.asset_id))`;
+
 export const clipsHandler = (providers: Providers): Handler => async (jc) => {
   const { runId, clipId, exportId } = jc.job.payload as { runId?: string; clipId?: string; exportId?: string };
   return clipId ? makeReel(jc, clipId, exportId!) : walkRun(jc, providers, runId!);
@@ -71,8 +76,8 @@ async function walkRun(jc: JobContext, providers: Providers, runId: string) {
     const found = await findClips(claude, segs, duration, jc.signal, connect && 'Your Claude is not connected (you can connect it in Settings, under "Your Claude")');
     if (!found.ideas.length) throw new PermanentError(`No stretch of speech is at least ${CLIP_MIN_SEC} seconds long.`);
     await jc.db.tx(async (t) => {
-      // Finding again replaces only what nobody has decided on.
-      await t.query(`DELETE FROM clips WHERE run_id=$1 AND status='proposed' AND export_id IS NULL`, [run.id]);
+      // Finding again replaces only what nobody has decided on or changed.
+      await t.query(`DELETE FROM clips WHERE run_id=$1 AND status='proposed' AND export_id IS NULL AND NOT edited`, [run.id]);
       const kept = await t.query<ClipRow>('SELECT * FROM clips WHERE run_id=$1', [run.id]);
       for (const i of found.ideas.filter((x) => !kept.some((k) => x.start < k.end_sec && x.end > k.start_sec)))
         await t.query('INSERT INTO clips(run_id, start_sec, end_sec, title, hook, reason, score) VALUES ($1,$2,$3,$4,$5,$6,$7)', [run.id, i.start, i.end, i.title, i.hook, i.reason, i.score]);
@@ -144,6 +149,7 @@ async function makeReel(jc: JobContext, clipId: string, exportId: string) {
   try {
     const [e] = await jc.db.query<{ settings: ExportSettings; project_id: string }>('SELECT settings, project_id FROM exports WHERE id=$1', [exportId]);
     if (!e) return { gone: true };
+    await jc.db.query(`UPDATE clips c SET reel_key=${REEL_KEY} FROM clip_runs r JOIN projects p ON p.id=r.project_id WHERE r.id=c.run_id AND c.id=$1`, [clipId]);
     const { timeline } = await clipTimeline(jc, clipId);
     const job = await enqueue(jc, 'render', { projectId: e.project_id, payload: { exportId, settings: e.settings, timeline }, maxAttempts: 2, dedupeKey: `reel:${exportId}` });
     await jc.db.query('UPDATE exports SET job_id=$2 WHERE id=$1', [exportId, job.id]);

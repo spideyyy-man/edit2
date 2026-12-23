@@ -10,7 +10,7 @@ import type { StudioJob, StudioResult } from '../src/claude/studio';
 import { Worker } from '../src/jobs';
 import { buildHandlers } from '../src/processing';
 import { buildProductionHandler, buildProductionResumeHandler } from '../src/ai/production/handler';
-import { createProductionRecord, decideStage, enqueueStage, getProduction, getStages, maybeAdvance, pauseProduction, type ExecCtx, type StageRegistry } from '../src/ai/production/engine';
+import { createProductionRecord, decideStage, enqueueStage, failStage, getProduction, getStages, maybeAdvance, pauseProduction, type ExecCtx, type StageRegistry } from '../src/ai/production/engine';
 import { ideaVisuals, shotMaker } from '../src/ai/production/ideaVisuals';
 import type { StudioShotDeps } from '../src/ai/production/studioShot';
 
@@ -123,6 +123,41 @@ describe('keeping finished shots across a usage-limit pause', () => {
     expect((done.outputs as { items: unknown[] }).items).toHaveLength(4);
     const assets = await A.ctx.db.query('SELECT 1 FROM production_assets WHERE production_id=$1', [t.prod.id]);
     expect(assets).toHaveLength(4); // one record per shot, none doubled by the kept ones
+  }, 180_000);
+
+  it('a run cut off by a closing server keeps the shots it had made', async () => {
+    const jobs: StudioJob[] = [];
+    const make = studio(jobs);
+    let closing: Promise<void> | undefined;
+    const t = await visualsProduction({ shots: 3, deps: { preflight: () => ({ ok: true }), staticSpan, runStudio: async (ctl, cfg, job) => {
+      if (jobs.length === 2 && !closing) { closing = t.w.stop(); throw new UsageLimitError(new Date(), LIMIT); } // the server closes during shot 3
+      return make(ctl, cfg, job);
+    } } });
+    await maybeAdvance(A.ctx, A.providers, t.prod);
+    await t.w.tick();
+    for (let i = 0; i < 600 && !closing; i++) await sleep(100);
+    await closing;
+    expect(await t.stage()).toMatchObject({ status: 'PROCESSING', paused_run: true });
+    expect(await t.cached()).toBe(2);
+
+    (t.w as unknown as { stopped: boolean }).stopped = false; // the server starts again
+    await settle(t.w);
+    expect(shotsAsked(jobs)).toEqual([1, 2, 3]);
+    expect(await t.stage()).toMatchObject({ status: 'APPROVED', paused_run: false });
+  }, 180_000);
+
+  it('a failed run keeps them too, when it is run again', async () => {
+    const jobs: StudioJob[] = [];
+    const t = await visualsProduction({ shots: 2, deps: { preflight: () => ({ ok: true }), runStudio: studio(jobs), staticSpan } });
+    await maybeAdvance(A.ctx, A.providers, t.prod);
+    await settle(t.w);
+    // As if the run had failed after its last shot.
+    await A.ctx.db.query(`UPDATE production_stages SET status='PROCESSING', paused_run=true WHERE id=$1`, [(await t.stage()).id]);
+    await failStage(A.ctx, (await t.stage()).id, 'The disk is full.');
+    expect(await t.stage()).toMatchObject({ status: 'FAILED', paused_run: true });
+    expect((await enqueueStage(A.ctx, (await getProduction(A.ctx, t.prod.id))!, 'visuals')).ok).toBe(true);
+    await settle(t.w);
+    expect(shotsAsked(jobs)).toEqual([1, 2]); // nothing made twice
   }, 180_000);
 
   it("a person's change request after a completed run makes every shot again", async () => {

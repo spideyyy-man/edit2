@@ -31,13 +31,14 @@ interface LiveLink {
   probe: { duration?: number; width?: number; height?: number } | null;
 }
 
-/** A link by its token. Unknown, revoked and expired links all answer the same 404. */
+/** A link by its token. Unknown, revoked and expired links, and those of a deleted project, all answer the same 404. */
 async function liveLink(ctx: Ctx, token: string): Promise<LiveLink> {
   if (!/^[\w-]{20,100}$/.test(token)) throw notFound();
   const [l] = await ctx.db.query<LiveLink>(
     `SELECT l.id, l.production_id, p.project_id, l.expires_at, l.decision, l.decided_by, l.decision_note, l.decided_at,
             p.title, c.name AS client, e.storage_key, e.probe
        FROM review_links l JOIN productions p ON p.id=l.production_id JOIN exports e ON e.id=l.export_id
+       JOIN projects pr ON pr.id=p.project_id AND pr.deleted_at IS NULL
        LEFT JOIN clients c ON c.id=p.client_id
       WHERE l.token_hash=$1 AND l.revoked_at IS NULL AND l.expires_at > now() AND e.storage_key IS NOT NULL`, [hash(token)]);
   if (!l) throw notFound();

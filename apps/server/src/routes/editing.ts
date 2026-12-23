@@ -261,14 +261,15 @@ export function registerEditingRoutes(app: FastifyInstance, ctx: Ctx, providers:
   app.post('/api/projects/:id/broll/apply', async (req) => {
     const p = await requireProject(ctx, req, (req.params as P).id, 'write');
     const rows = await ctx.db.query<{ id: string; payload: { start: number; end: number; assetId: string } }>(
-      `SELECT id, payload FROM suggestions WHERE project_id=$1 AND kind='broll' AND status='accepted'`, [p.id]);
+      `SELECT id, payload FROM suggestions WHERE project_id=$1 AND kind='broll' AND status='accepted'
+         AND batch=(SELECT batch FROM suggestions WHERE project_id=$1 AND kind='broll' ORDER BY created_at DESC LIMIT 1)`, [p.id]);
     const tl = await loadTimeline(ctx, p.id);
     let data = tl.data;
     const track = data.tracks.find((t) => t.kind === 'broll');
     if (!track) throw new HttpError(409, 'No B-roll track', 'conflict');
     const assets = new Map((await ctx.db.query<AssetRow>('SELECT * FROM assets WHERE project_id=$1 AND deleted_at IS NULL', [p.id])).map((a) => [a.id, a]));
     const skipped: string[] = [];
-    let placed = 0;
+    const placed: string[] = [];
     for (const s of rows) {
       const a = assets.get(s.payload.assetId);
       if (!a) { skipped.push(s.id); continue; }
@@ -280,14 +281,14 @@ export function registerEditingRoutes(app: FastifyInstance, ctx: Ctx, providers:
       try {
         data = addClip(data, track.id, makeClip({ type: 'media', assetId: a.id, start, duration: dur, sourceIn: a.kind === 'image' ? 0 : secondsToFrames(Math.max(0, (srcDur - Math.min(want, srcDur)) / 2), fps),
           volume: 0, fadeIn: Math.round(fps * 0.2), fadeOut: Math.round(fps * 0.2), label: a.name, origin: 'rule', suggestionId: s.id }));
-        await ctx.db.query(`UPDATE suggestions SET status='applied' WHERE id=$1`, [s.id]);
-        placed++;
+        placed.push(s.id);
       } catch {
         skipped.push(s.id); // overlaps an existing B-roll clip
       }
     }
     const saved = await saveTimeline(ctx, p.id, data, { snapshotLabel: 'Before B-roll', userId: req.user!.id });
-    return { ...saved, placed, skipped: skipped.length };
+    await ctx.db.query(`UPDATE suggestions SET status='applied' WHERE id = ANY($1::uuid[])`, [placed]); // only once they are on the saved timeline
+    return { ...saved, placed: placed.length, skipped: skipped.length };
   });
 
   // ----- Captions -----
@@ -362,6 +363,30 @@ export function registerEditingRoutes(app: FastifyInstance, ctx: Ctx, providers:
     await ctx.db.query('UPDATE exports SET job_id=$2 WHERE id=$1', [exportId, job.id]);
     await audit(ctx, req.user!.id, p.id, 'export.create', { exportId, revision: tl.revision, preview: settings.preview });
     return { exportId, jobId: job.id, revision: tl.revision };
+  });
+
+  // Frees the disk space of one export or preview. One that a client can still open, or that was delivered, stays.
+  app.delete('/api/exports/:eid', async (req, reply) => {
+    const eid = uuidParam((req.params as { eid: string }).eid);
+    const [found] = await ctx.db.query<{ project_id: string }>('SELECT project_id FROM exports WHERE id=$1', [eid]);
+    if (!found) throw new HttpError(404, 'Export not found', 'not_found');
+    const p = await requireProject(ctx, req, found.project_id, 'write');
+    await ctx.db.tx(async (t) => {
+      const [e] = await t.query<{ status: string; storage_key: string | null; job_id: string | null }>('SELECT status, storage_key, job_id FROM exports WHERE id=$1 FOR UPDATE', [eid]);
+      if (!e) return; // deleted meanwhile
+      if (e.status === 'queued' || e.status === 'rendering') throw new HttpError(409, 'This export is still being made. Cancel it first, or wait for it to finish.', 'conflict');
+      const [link] = await t.query('SELECT 1 FROM review_links WHERE export_id=$1 AND revoked_at IS NULL AND expires_at > now() LIMIT 1', [eid]);
+      if (link) throw new HttpError(409, 'A review link still shows this export. Withdraw the link first.', 'conflict');
+      const [sent] = await t.query(`SELECT 1 FROM productions WHERE project_id=$1 AND delivered->>'exportId'=$2 LIMIT 1`, [p.id, eid]);
+      if (sent) throw new HttpError(409, 'This export was marked as delivered, so it is kept.', 'conflict');
+      await t.query('DELETE FROM exports WHERE id=$1', [eid]);
+      if (e.job_id) await t.query('DELETE FROM jobs WHERE id=$1', [e.job_id]); // a retry would have nothing to fill
+      if (e.storage_key) await ctx.storage.remove(e.storage_key).catch((err: NodeJS.ErrnoException) => { // last: a file that stays keeps its row
+        throw ['EBUSY', 'EPERM', 'EACCES'].includes(err.code ?? '') ? new HttpError(409, 'The file is open right now. Stop playing or downloading it, then try again.', 'conflict') : err;
+      });
+    });
+    await audit(ctx, req.user!.id, p.id, 'export.delete', { exportId: eid });
+    return reply.status(204).send();
   });
 
   app.get('/api/exports/:eid/file', async (req, reply) => {

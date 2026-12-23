@@ -169,7 +169,7 @@ describe('the clips section', () => {
     expect((await call('PATCH', url, { startSec: 5, endSec: 6 })).status).toBe(400);
     expect((await call('PATCH', url, { startSec: 45, endSec: 59 })).body.error).toMatch(/past the end/);
     const edited = await call('PATCH', url, { startSec: 1, endSec: 7, hook: 'Finish it' });
-    expect(edited.body.clips.find((c: any) => c.id === clip.id)).toMatchObject({ start_sec: 1, end_sec: 7, hook: 'Finish it', title: clip.title });
+    expect(edited.body.clips.find((c: any) => c.id === clip.id)).toMatchObject({ start_sec: 1, end_sec: 7, hook: 'Finish it', title: clip.title, reel_stale: false });
 
     await call('PATCH', url, { status: 'dismissed' });
     expect((await call('POST', `${url}/make`, {})).status).toBe(409);
@@ -194,10 +194,24 @@ describe('the clips section', () => {
     expect((await call('POST', `${url}/edit`)).body).toEqual({ projectId: project_id });
     expect((await loadTimeline(A.ctx, project_id)).data.tracks.find((t) => t.kind === 'video')!.clips.length).toBeGreaterThan(0);
 
-    // Finding again keeps the clip somebody decided on.
+    // The reel is out of date once its clip changes, and not when the change is taken back.
+    const stale = (r: { body: any }) => r.body.clips.find((c: any) => c.id === clip.id).reel_stale;
+    expect(stale(await call('GET', `/api/clips/${id}`))).toBe(false);
+    expect(stale(await call('PATCH', url, { hook: 'Something else' }))).toBe(true);
+    expect(stale(await call('PATCH', url, { hook: 'Finish it' }))).toBe(false);
+    expect(stale(await call('PATCH', url, { endSec: 8 }))).toBe(true);
+    expect(stale(await call('PATCH', url, { endSec: 7 }))).toBe(false);
+
+    // Finding again keeps the clip somebody decided on, and one that was only renamed.
+    const [mine, untouched] = await A.ctx.db.query<{ id: string }>(
+      `INSERT INTO clips(run_id, start_sec, end_sec, title) VALUES ($1,48,51,'One'), ($1,44,47,'Two') RETURNING id`, [id]);
+    await call('PATCH', `/api/clips/${id}/clips/${mine!.id}`, { title: 'My name for it' });
     await call('POST', `/api/clips/${id}/find`, {});
     await A.worker!.drain(120_000);
     expect((await call('GET', `/api/clips/${id}`)).body.clips.find((c: any) => c.id === clip.id)).toMatchObject({ status: 'approved', hook: 'Finish it' });
+    const after = (await call('GET', `/api/clips/${id}`)).body.clips;
+    expect(after.find((c: any) => c.id === mine!.id)).toMatchObject({ title: 'My name for it', status: 'proposed' });
+    expect(after.some((c: any) => c.id === untouched!.id)).toBe(false);
     const list = (await call('GET', '/api/clips')).body;
     expect(list.runs).toMatchObject([{ id, name: 'A long talk', reels: 1 }]);
     expect(list.can.youtube.available).toBe(false);

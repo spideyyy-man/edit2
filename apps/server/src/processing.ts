@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import type { AssetRow } from './http';
 import { enqueue, PermanentError, type Handler, type JobContext } from './jobs';
 import {
-  adaptiveNoiseFloorDb, classify, detectQuality, detectScenes, detectSilence, decodePcm, ffmpeg, loudnessEnvelope,
+  adaptiveNoiseFloorDb, classify, detectQuality, detectScenes, detectSilence, decodePcm, ffmpeg, loudnessEnvelope, makeThumb,
   measureLoudness, measureLoudnessR128, probe, run, SAFE_INPUT, waveformPeaks,
 } from './media/ffmpeg';
 import { align, onsetEnvelope } from './media/correlate';
@@ -57,9 +57,8 @@ const probeHandler: Handler = async (jc) => {
   // Derived files are written to a temp dir, then committed to storage (uploads them in S3 mode).
   await withTmp(jc, async (dir) => {
   if (meta.hasVideo) {
-    const at = meta.kind === 'image' ? [] : ['-ss', String(Math.min(meta.duration * 0.1, 5))];
     const thumbPath = path.join(dir, 'thumb.jpg');
-    await ffmpeg(jc.cfg, [...at, ...SAFE_INPUT, '-i', file, '-frames:v', '1', '-vf', 'scale=480:-2', '-q:v', '4', thumbPath], { signal: jc.signal, timeoutMs: 120_000 });
+    await makeThumb(jc.cfg, file, meta, thumbPath, jc.signal);
     await jc.storage.putFile(sibling(a.storage_key, 'thumb.jpg'), thumbPath);
   }
   await jc.progress(0.25);

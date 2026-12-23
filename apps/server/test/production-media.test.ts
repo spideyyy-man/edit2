@@ -98,6 +98,9 @@ describe('per-scene visual regeneration', () => {
     expect(res.assetId).toBeTruthy();
     expect(res.assetId).not.toBe(seed.assetId);
 
+    const thumb = await call('GET', `/api/assets/${res.assetId}/file?variant=thumb`);
+    expect([thumb.status, thumb.raw.headers['content-type']]).toEqual([200, 'image/jpeg']); // a made picture has a small one, as an upload has
+
     const stages = await getStages(A.ctx, prod.id);
     const vis = stages.find((s) => s.stage_key === 'visuals')!;
     const item = (vis.outputs!.items as any[])[0];

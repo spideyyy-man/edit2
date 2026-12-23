@@ -7,7 +7,7 @@ import {
 } from '@cutroom/shared';
 import type { AssetRow, Ctx } from '../../http';
 import { assetKey } from '../../storage';
-import { classify, probe } from '../../media/ffmpeg';
+import { classify, makeThumb, probe } from '../../media/ffmpeg';
 import { buildRoughCut, captionClips, timelineWords, type TranscriptSeg } from '../../editing';
 import { loadTimeline, saveTimeline } from '../../routes/projects';
 import { ideaShotTimings, type NarrationLine } from './ideaTiming';
@@ -38,6 +38,15 @@ export async function ingestGenerated(
   const meta = classify(await probe(ctx.cfg, tmpPath));
   const id = crypto.randomUUID();
   const key = assetKey(projectId, id, `original.${meta.ext}`);
+  if (meta.hasVideo) { // the same small picture an upload gets; without it the page shows the original
+    await fsp.mkdir(ctx.cfg.tmpDir, { recursive: true });
+    const thumb = path.join(ctx.cfg.tmpDir, `thumb-${id}.jpg`);
+    try {
+      await makeThumb(ctx.cfg, tmpPath, meta, thumb);
+      await ctx.storage.putFile(assetKey(projectId, id, 'thumb.jpg'), thumb);
+    } catch (e) { console.warn(`no thumbnail for "${displayName}": ${(e as Error).message}`); }
+    finally { await fsp.rm(thumb, { force: true }); }
+  }
   await ctx.storage.putFile(key, keep ? await copyToTmp(ctx, tmpPath) : tmpPath);
   await ctx.db.query(
     `INSERT INTO assets(id, project_id, kind, role, name, original_name, storage_key, size, sha256, mime, status, metadata)

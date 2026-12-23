@@ -26,14 +26,16 @@ Browser ↔ API (untrusted input), uploaded media (untrusted bytes parsed by ffm
 - **Headers**: CSP (`default-src 'self'`, no inline scripts), `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy`.
 - **Secrets**: only from environment; never sent to the client; request logs redact cookie/authorization.
 - **Audit log**: register/login/failed login, project create/update/delete/restore/duplicate, uploads, deletes, sync approval, exports/downloads.
-- **Retention**: expired sessions purged; temp files >24 h removed; projects deleted >30 days ago have media, exports and rows purged (shared files kept while referenced).
+- **Forgotten password**: only someone at the server can start a reset: `node scripts/launch.mjs reset-password <email>` shows a random code and leaves only its SHA-256 hash in `DATA_DIR/reset-code.json`. `POST /api/auth/reset` does nothing without that file, compares in constant time, and accepts the code once, for that email, within 30 minutes; five wrong tries delete it. It is rate-limited like sign-in, every failure gives the same answer, and success signs the person out everywhere. The code is never logged.
+- **Database backups**: with the embedded database, `DATA_DIR/backups` holds up to 7 daily copies. They contain accounts and password hashes: protect them like the database. They stay in the git-ignored data folder.
+- **Retention**: expired sessions purged; temp files >24 h removed; deleting a project stops its work and closes its review links at once; projects deleted >30 days ago have media, exports, their films' working folders and rows purged (shared files kept while referenced). Database backups can still hold a purged project's rows until they are replaced.
 
 ## Known gaps (accepted for now, must be addressed before public launch)
 - No malware scanning of uploads (media is only ever parsed by ffmpeg, never executed or served with active content types).
 - No OS-level sandbox/cgroup memory limit around ffmpeg on Windows; run workers in containers with CPU/memory limits in production.
 - Signed S3 URLs work for anyone holding them until they expire (standard presigned-URL behaviour); keep the TTL short.
 - Invite links are delivered by the owner (no email sending); anyone who obtains a link still needs the invited account.
-- No email verification, password reset, or MFA.
+- No email verification or MFA. A password reset needs someone at the server (no reset by email).
 - `/api/health` is public and reports only whether Claude Code is available.
 - Without `SETTINGS_KEY`, the key that encrypts saved API keys lives in the data folder, so a backup of that folder can decrypt them. Set `SETTINGS_KEY` in production (refusing to start without it would lock existing installs out of their saved keys).
 - Not yet verified: that HyperFrames' Chrome (run with `--no-sandbox`) blocks network and `file://` reads for worker-written pages, and that the `load(` check before Sculta covers every way a script can read a file.
