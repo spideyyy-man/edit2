@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { ASSET_ROLES, parseSubtitles, UpdateAssetSchema, type AssetRole } from '@cutroom/shared';
 import { audit, HttpError, parse, requireAsset, requireProject, type AssetRow, type Ctx } from '../http';
 import { classify, MediaError, probe } from '../media/ffmpeg';
-import { enqueue } from '../jobs';
+import { enqueue, settleExport } from '../jobs';
 import { assetKey } from '../storage';
 
 const VARIANTS = { original: null, thumb: 'thumb.jpg', proxy: 'proxy.mp4', waveform: 'waveform.json' } as const;
@@ -340,6 +340,10 @@ export function registerAssetRoutes(app: FastifyInstance, ctx: Ctx) {
     if (!job) throw new HttpError(404, 'Job not found', 'not_found');
     await requireProject(ctx, req, job.project_id, 'write');
     await ctx.db.query(`UPDATE jobs SET status='cancelled', finished_at=now() WHERE id=$1 AND status IN ('queued','running')`, [id]);
+    // Whatever waits for the job stops waiting; without this a stage or export would show as busy for ever.
+    await ctx.db.query(`UPDATE production_stages SET status='FAILED', error='Cancelled.', job_id=NULL, updated_at=now() WHERE job_id=$1 AND status='PROCESSING'`, [id]);
+    const [e] = await ctx.db.query<{ id: string }>(`UPDATE exports SET status='failed', error='Cancelled.', finished_at=now() WHERE job_id=$1 AND status IN ('queued','rendering') RETURNING id`, [id]);
+    if (e) await settleExport(ctx.db, e.id, 'Cancelled.');
     (app as unknown as { worker?: { cancel(id: string): void } }).worker?.cancel(id);
     return { ok: true };
   });

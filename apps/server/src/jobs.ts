@@ -24,12 +24,28 @@ export interface JobContext extends Ctx {
   signal: AbortSignal;
   log(message: string, level?: 'info' | 'warn' | 'error'): Promise<void>;
   progress(fraction: number): Promise<void>;
+  /** Runs `fn`, which only waits for other jobs, without holding this job's place: those jobs may need it to start. */
+  whileWaiting?<T>(fn: () => Promise<T>): Promise<T>;
 }
 
 export type Handler = (jc: JobContext) => Promise<unknown>;
 
 /** Errors that retrying cannot fix (bad input, missing provider). */
 export class PermanentError extends Error {}
+
+/** Why a job's signal is aborted when the server is closing: the job goes back to the queue, as if it had not run. */
+export class ShutdownError extends Error {
+  constructor() { super('EDIT2 is closing; this runs again when it starts.'); }
+}
+
+/** Why a job's signal is aborted when it has used its time. */
+export class TimeLimitError extends Error {
+  constructor(ms: number) { super(`Stopped after ${Math.round(ms / 60_000)} minutes, the longest this may take.`); }
+}
+
+/** Times a job may be found half-done after a crash, on top of its own attempts, before it is taken for the cause. */
+const CRASH_RETRIES = 2;
+const RECOVER_EVERY_MS = 60_000;
 
 export interface EnqueueOpts {
   projectId: string;
@@ -58,10 +74,30 @@ export async function enqueue(ctx: Ctx, type: JobType, o: EnqueueOpts): Promise<
   return existing!;
 }
 
+/**
+ * A production's export step is done once its render is queued. A render that then fails opens the step again, so the
+ * production does not call itself finished without a film; a retry of that render that works closes it.
+ */
+export async function settleExport(db: Ctx['db'], exportId: string, error: string | null): Promise<void> {
+  const [s] = await db.query<{ production_id: string }>(
+    `UPDATE production_stages SET status=$2, error=$3, updated_at=now()
+      WHERE stage_key='export' AND status=$4 AND outputs->>'exportId'=$1 RETURNING production_id`,
+    [exportId, error ? 'FAILED' : 'APPROVED', error?.slice(0, 2000) ?? null, error ? 'APPROVED' : 'FAILED']);
+  if (!s) return;
+  await db.query('UPDATE productions SET status=$2, updated_at=now() WHERE id=$1 AND status=$3',
+    [s.production_id, error ? 'active' : 'completed', error ? 'completed' : 'active']);
+  await db.query(`INSERT INTO production_events(production_id, stage_key, level, message) VALUES ($1,'export',$2,$3)`,
+    [s.production_id, error ? 'error' : 'info', error ? `The export could not be rendered: ${error}`.slice(0, 2000) : 'The export was rendered.']);
+}
+
 export class Worker {
   readonly id = `${os.hostname()}:${process.pid}:${Math.random().toString(36).slice(2, 6)}`;
-  private running = new Map<string, AbortController>();
+  private running = new Map<string, { ac: AbortController; done: Promise<void> }>();
+  /** Running jobs that wait for other jobs (their place is free), and those done waiting that want a place back. */
+  private waiting = 0;
+  private returning = 0;
   private timer: NodeJS.Timeout | null = null;
+  private recoveredAt = 0;
   private stopped = false;
 
   constructor(
@@ -71,30 +107,63 @@ export class Worker {
   ) {}
 
   async start(opts: { recoverAll?: boolean } = {}) {
-    // Recovery: jobs left 'running' by a dead worker go back to the queue (counted as an attempt).
-    await this.ctx.db.query(
-      `UPDATE jobs SET status='queued', locked_at=NULL, locked_by=NULL
-        WHERE status='running' AND ($1 OR locked_at < now() - (timeout_ms + 60000) * interval '1 millisecond')`,
-      [!!opts.recoverAll],
-    );
-    this.timer = setInterval(() => void this.tick(), 750);
+    await this.recover(!!opts.recoverAll);
+    this.timer = setInterval(() => void this.poll().catch((e) => console.error('worker:', e)), 750);
   }
 
+  /** Jobs left 'running' by a dead worker go back to the queue (counted as an attempt), unless they keep bringing it down. */
+  private async recover(all: boolean) {
+    this.recoveredAt = Date.now();
+    const left = await this.ctx.db.query<JobRow>(
+      `UPDATE jobs SET status='queued', locked_at=NULL, locked_by=NULL
+        WHERE status='running' AND NOT (id = ANY($2::uuid[])) AND ($1 OR locked_at < now() - (timeout_ms + 60000) * interval '1 millisecond') RETURNING *`,
+      [all, [...this.running.keys()]],
+    );
+    for (const job of left) if (job.attempts >= job.max_attempts + CRASH_RETRIES)
+      await this.fail(job, `EDIT2 stopped ${job.attempts} times while this was running, so it was not started again. Close other apps, then run it again.`);
+  }
+
+  private async poll() {
+    if (Date.now() - this.recoveredAt > RECOVER_EVERY_MS) await this.recover(false); // another worker may have died since
+    await this.tick();
+  }
+
+  /** Stops claiming, puts running jobs back in the queue and waits a little for them, so the database can close after. */
   async stop() {
     this.stopped = true;
     if (this.timer) clearInterval(this.timer);
-    for (const c of this.running.values()) c.abort();
+    const jobs = [...this.running.values()];
+    for (const j of jobs) j.ac.abort(new ShutdownError());
+    let t: NodeJS.Timeout | undefined;
+    await Promise.race([Promise.allSettled(jobs.map((j) => j.done)), new Promise((r) => { t = setTimeout(r, 5000); })]);
+    clearTimeout(t);
   }
 
   cancel(jobId: string): boolean {
-    const c = this.running.get(jobId);
-    c?.abort();
-    return !!c;
+    const j = this.running.get(jobId);
+    j?.ac.abort();
+    return !!j;
+  }
+
+  private get active() { return this.running.size - this.waiting - this.returning; }
+
+  private async whileWaiting<T>(signal: AbortSignal, fn: () => Promise<T>): Promise<T> {
+    this.waiting++;
+    try { return await fn(); } finally {
+      this.waiting--;
+      this.returning++; // tick starts nothing new until this job has its place back
+      while (this.active >= this.concurrency && !signal.aborted) await new Promise((r) => setTimeout(r, 200));
+      this.returning--;
+    }
   }
 
   /** Claims and runs jobs until concurrency is full. Exposed for tests. */
   async tick(): Promise<void> {
-    while (!this.stopped && this.running.size < this.concurrency) {
+    if (this.running.size) { // cancelled in the database: by another process, or because an earlier step is made again
+      const gone = await this.ctx.db.query<{ id: string }>(`SELECT id FROM jobs WHERE id = ANY($1::uuid[]) AND status='cancelled'`, [[...this.running.keys()]]);
+      for (const { id } of gone) this.cancel(id);
+    }
+    while (!this.stopped && this.active + this.returning < this.concurrency) {
       const [job] = await this.ctx.db.query<JobRow>(
         `UPDATE jobs SET status='running', locked_at=now(), locked_by=$1, attempts=attempts+1, started_at=coalesce(started_at, now())
           WHERE id = (SELECT id FROM jobs WHERE status='queued' AND run_after <= now() ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
@@ -103,8 +172,9 @@ export class Worker {
       );
       if (!job) return;
       const ac = new AbortController();
-      this.running.set(job.id, ac);
-      void this.execute(job, ac).finally(() => this.running.delete(job.id));
+      const done = this.execute(job, ac).catch((e) => console.error(`job ${job.id}:`, e)).finally(() => this.running.delete(job.id));
+      this.running.set(job.id, { ac, done });
+      if (this.stopped) ac.abort(new ShutdownError()); // stop() ran while this job was being claimed
     }
   }
 
@@ -132,40 +202,53 @@ export class Worker {
       lastProgress = p;
       await db.query('UPDATE jobs SET progress=$2, locked_at=now() WHERE id=$1', [job.id, p]);
     };
-    const timer = setTimeout(() => ac.abort(), job.timeout_ms);
+    const timer = setTimeout(() => ac.abort(new TimeLimitError(job.timeout_ms)), job.timeout_ms);
     const handler = this.handlers[job.type];
     try {
       if (!handler) throw new PermanentError(`No handler for job type ${job.type}`);
       await this.beforeJob?.();
       await log(`Started (attempt ${job.attempts}/${job.max_attempts})`);
-      const result = await handler({ ...this.ctx, job, signal: ac.signal, log, progress });
+      const result = await handler({ ...this.ctx, job, signal: ac.signal, log, progress, whileWaiting: (fn) => this.whileWaiting(ac.signal, fn) });
       const [cur] = await db.query<{ status: string }>('SELECT status FROM jobs WHERE id=$1', [job.id]);
       if (cur?.status === 'cancelled') return;
       await db.query(`UPDATE jobs SET status='succeeded', result=$2, progress=1, error=NULL, finished_at=now(), locked_at=NULL WHERE id=$1`, [
         job.id, JSON.stringify(result ?? null),
       ]);
+      if (job.type === 'render' && job.payload.exportId) await settleExport(db, job.payload.exportId, null);
       await log('Succeeded');
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
+      const cause = ac.signal.reason instanceof TimeLimitError ? ac.signal.reason : e;
+      const msg = cause instanceof Error ? cause.message : String(cause);
       const [cur] = await db.query<{ status: string }>('SELECT status FROM jobs WHERE id=$1', [job.id]);
       if (cur?.status === 'cancelled') {
         await log('Cancelled', 'warn');
         return;
       }
+      if (ac.signal.reason instanceof ShutdownError) {
+        await db.query(`UPDATE jobs SET status='queued', attempts=greatest(attempts-1, 0), locked_at=NULL, locked_by=NULL WHERE id=$1`, [job.id]);
+        await log(ac.signal.reason.message, 'warn');
+        return;
+      }
       const retry = !(e instanceof PermanentError) && job.attempts < job.max_attempts;
       await log(`${retry ? 'Failed, will retry' : 'Failed'}: ${msg}`, 'error');
-      await db.query(
-        retry
-          ? `UPDATE jobs SET status='queued', error=$2, locked_at=NULL, locked_by=NULL, run_after = now() + interval '5 seconds' WHERE id=$1`
-          : `UPDATE jobs SET status='failed', error=$2, finished_at=now(), locked_at=NULL WHERE id=$1`,
-        [job.id, msg.slice(0, 2000)],
-      );
-      if (!retry && job.type === 'probe' && job.asset_id)
-        await db.query(`UPDATE assets SET status='failed', error=$2, updated_at=now() WHERE id=$1`, [job.asset_id, msg.slice(0, 500)]);
-      if (!retry && job.type === 'render' && job.payload.exportId)
-        await db.query(`UPDATE exports SET status='failed', error=$2, finished_at=now() WHERE id=$1`, [job.payload.exportId, msg.slice(0, 500)]);
+      if (retry) await db.query(`UPDATE jobs SET status='queued', error=$2, locked_at=NULL, locked_by=NULL, run_after = now() + interval '5 seconds' WHERE id=$1`, [job.id, msg.slice(0, 2000)]);
+      else await this.fail(job, msg);
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /** A job that will not run again: whatever waits for it says so, too. */
+  private async fail(job: JobRow, msg: string) {
+    const db = this.ctx.db;
+    await db.query(`UPDATE jobs SET status='failed', error=$2, finished_at=now(), locked_at=NULL WHERE id=$1`, [job.id, msg.slice(0, 2000)]);
+    if (job.type === 'probe' && job.asset_id)
+      await db.query(`UPDATE assets SET status='failed', error=$2, updated_at=now() WHERE id=$1`, [job.asset_id, msg.slice(0, 500)]);
+    if (job.type === 'render' && job.payload.exportId) {
+      await db.query(`UPDATE exports SET status='failed', error=$2, finished_at=now() WHERE id=$1`, [job.payload.exportId, msg.slice(0, 500)]);
+      await settleExport(db, job.payload.exportId, msg);
+    }
+    if (job.type === 'production_stage')
+      await db.query(`UPDATE production_stages SET status='FAILED', error=$2, job_id=NULL, updated_at=now() WHERE job_id=$1 AND status='PROCESSING'`, [job.id, msg.slice(0, 2000)]);
   }
 }

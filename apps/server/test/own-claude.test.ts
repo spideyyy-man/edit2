@@ -6,7 +6,7 @@ import { makeFixtures } from './fixtures';
 import { multipart, session, testApp } from './helpers';
 import type { App } from '../src/app';
 import {
-  ClaudeController, ClaudeRefusedError, childEnv, isRefusedLogin, rethrowIfLimit, UsageLimitError, type ClaudeSpawner,
+  ClaudeController, ClaudeRefusedError, childEnv, extractJsonObject, isRefusedLogin, rawSpawn, rethrowIfLimit, UsageLimitError, type ClaudeSpawner,
 } from '../src/claude/controller';
 import { ClaudeConnections, CONNECT_CLAUDE } from '../src/claude/connections';
 import { CloudTasks } from '../src/claude/cloudTasks';
@@ -103,9 +103,21 @@ describe('a controller for one person', () => {
     expect(busy.ok).toBe(false);
   });
 
-  it("reports the computer's own refused login as a result, as before", async () => {
-    const r = await new ClaudeController('claude', null, fakeClaude(refused('Not logged in · Please run /login')).spawner).run('hi');
-    expect(r.ok).toBe(false);
+  it("stops on the computer's own refused login too, and says where to sign in", async () => {
+    const ctl = new ClaudeController('claude', null, fakeClaude(refused('Not logged in · Please run /login')).spawner);
+    const e = await ctl.run('hi').catch((x) => x);
+    expect(e).toBeInstanceOf(ClaudeRefusedError);
+    expect(e.message).toMatch(/on this computer.*Not logged in.*terminal/);
+    expect(await ctl.checkStatus()).toMatchObject({ available: true, authenticated: false, reason: e.message });
+  });
+
+  it('finds the answer after a sentence that has braces of its own, and takes no part of a cut-off one', () => {
+    expect(extractJsonObject('The {shape} you asked for: {"a": {"b": 1}} done')).toEqual({ a: { b: 1 } });
+    expect(extractJsonObject('{"scenes": [{"id": 1}, {"id"')).toBeNull();
+  });
+
+  it('starts nothing for work that was already stopped', async () => {
+    await expect(rawSpawn(process.execPath, ['-e', ''], { timeoutMs: 1000, signal: AbortSignal.abort() })).rejects.toThrow('Aborted');
   });
 
   it('a check says whether the login works, and that a usage limit is not a bad login', async () => {

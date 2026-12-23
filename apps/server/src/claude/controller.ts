@@ -37,7 +37,7 @@ export interface ClaudeStatus {
 export interface ClaudeRunOptions {
   /** Allow the agent to use the Read tool (needed for vision: reading image frames by path). */
   allowReadFiles?: boolean;
-  /** Override the model (e.g. 'claude-sonnet-5-5' for cheaper tasks). */
+  /** Override the model (e.g. 'claude-sonnet-5-6' for cheaper tasks). */
   model?: string;
   /** Hard timeout; the process is killed when it elapses. Default 120s. */
   timeoutMs?: number;
@@ -180,7 +180,7 @@ export class ClaudeController {
     try {
       res = await this.run('Reply with exactly the word READY and nothing else.', { timeoutMs: 60_000 });
     } catch (e) {
-      if (!this.ownEnv) throw e;
+      if (!this.ownEnv && !(e instanceof ClaudeRefusedError)) throw e;
       return (this.lastStatus = {
         available: true, authenticated: e instanceof UsageLimitError, path: exe, version, model: null,
         credentialExpiresAt: null, checkedAt, reason: (e as Error).message,
@@ -206,7 +206,7 @@ export class ClaudeController {
 
   private lastRaw: ClaudeCliJson | null = null;
 
-  /** Run a single headless task and return structured, validated output. Task errors come back as a result; only the usage limit throws (UsageLimitError). */
+  /** Run a single headless task and return structured, validated output. Task errors come back as a result; only the usage limit (UsageLimitError) and a refused login (ClaudeRefusedError) throw. */
   async run(prompt: string, opts: ClaudeRunOptions = {}): Promise<ClaudeRunResult> {
     // Isolate from the operator's own Claude Code setup: their CLAUDE.md, hooks, plugins, skills and MCP
     // servers otherwise load into every call (~6x the tokens) and can append prose to bare-code replies.
@@ -273,7 +273,7 @@ export class ClaudeController {
       const text = (json.result ?? '').trim().slice(0, 300);
       throw (this.limit = new UsageLimitError(parseUsageLimitReset(text), text));
     }
-    if (!ok && this.ownEnv && isRefusedLogin(json.result)) throw new ClaudeRefusedError((json.result ?? '').trim().slice(0, 300));
+    if (!ok && isRefusedLogin(json.result)) throw new ClaudeRefusedError((json.result ?? '').trim().slice(0, 300), !this.ownEnv);
     return {
       // On failure `result` holds the CLI's reason (e.g. a usage limit); surface it instead of a generic "no output".
       ...(ok ? {} : { error: `Claude Code reported an error (${json.subtype ?? 'unknown'}): ${(json.result ?? '').trim().slice(0, 300) || 'no detail'}` }),
@@ -290,7 +290,7 @@ export class ClaudeController {
   /**
    * Run a task that must return a JSON object, and parse it. Returns null (not throws) on any failure,
    * so callers degrade gracefully rather than presenting fabricated output. The exceptions are the usage
-   * limit (UsageLimitError) and a person's refused login (ClaudeRefusedError): no later call can succeed, so no
+   * limit (UsageLimitError) and a refused login (ClaudeRefusedError): no later call can succeed, so no
    * caller may degrade past them.
    */
   async runJson<T = unknown>(prompt: string, opts: ClaudeRunOptions = {}): Promise<{ data: T | null; result: ClaudeRunResult }> {
@@ -319,10 +319,13 @@ export function isRefusedLogin(reason: string | null | undefined): boolean {
   return /invalid api key|not logged in|login expired|oauth token|failed to authenticate|run \/login|does not have access to claude|organization has been disabled|disabled organization|credit balance/i.test(reason ?? '');
 }
 
-/** A person's own Claude refused their login: the step stops and says so, instead of making a weaker film without Claude. */
+/** Claude refused the login, a person's own or this computer's: the step stops and says so, instead of making a weaker film without Claude. */
 export class ClaudeRefusedError extends Error {
-  constructor(detail: string) {
-    super(`Your Claude refused the request: ${detail.replace(/\.$/, '')}. Check the connection in Settings, under "Your Claude".`);
+  constructor(detail: string, computers = false) {
+    const why = detail.replace(/\.$/, '');
+    super(computers
+      ? `Claude Code on this computer refused the request: ${why}. Run "claude" in a terminal on it once to sign in, or connect your own Claude in Settings, under "Your Claude".`
+      : `Your Claude refused the request: ${why}. Check the connection in Settings, under "Your Claude".`);
     this.name = 'ClaudeRefusedError';
   }
 }
@@ -385,9 +388,9 @@ function extractCliJson(stdout: string): ClaudeCliJson | null {
   return obj ? (obj as ClaudeCliJson) : null;
 }
 
-/** Extract the first balanced top-level JSON object from arbitrary text. */
+/** The first balanced JSON object in arbitrary text that parses (a sentence before it may have braces of its own). */
 export function extractJsonObject(text: string): unknown | null {
-  const start = text.indexOf('{');
+  let start = text.indexOf('{');
   if (start < 0) return null;
   let depth = 0, inStr = false, esc = false;
   for (let i = start; i < text.length; i++) {
@@ -398,7 +401,7 @@ export function extractJsonObject(text: string): unknown | null {
       else if (c === '"') inStr = false;
     } else if (c === '"') inStr = true;
     else if (c === '{') depth++;
-    else if (c === '}') { depth--; if (depth === 0) { try { return JSON.parse(text.slice(start, i + 1)); } catch { return null; } } }
+    else if (c === '}') { depth--; if (depth === 0) { try { return JSON.parse(text.slice(start, i + 1)); } catch { start = text.indexOf('{', i + 1); if (start < 0) return null; i = start - 1; } } }
   }
   return null;
 }
@@ -433,6 +436,7 @@ export function childEnv(extra: Record<string, string> = {}, own = false): NodeJ
 
 export function rawSpawn(cmd: string, args: string[], opts: SpawnOpts): Promise<SpawnResult> {
   return new Promise((resolve, reject) => {
+    if (opts.signal?.aborted) return reject(new Error('Aborted')); // no more of the person's plan for work already stopped
     const child = spawn(cmd, args, {
       cwd: opts.cwd,
       windowsHide: true,

@@ -118,9 +118,9 @@ export async function findClips(ctl: ClaudeController | null, segs: TranscriptSe
   const max = wanted(duration);
   if (ctl && sents.length) {
     try {
-      const { data, result } = await ctl.runJson<{ clips?: unknown }>(clipPrompt(sents, max), { model: 'claude-sonnet-5-5', timeoutMs: 300_000, signal });
+      const { data, result } = await ctl.runJson<{ clips?: unknown }>(clipPrompt(sents, max), { model: 'claude-sonnet-5-6', timeoutMs: 300_000, signal });
       const ideas = checkPicks(data?.clips, sents, duration, max);
-      if (ideas.length) return { ideas, method: 'claude', note: `Chosen by local Claude Code (${result.model ?? 'claude-sonnet-5-5'}).` };
+      if (ideas.length) return { ideas, method: 'claude', note: `Chosen by local Claude Code (${result.model ?? 'claude-sonnet-5-6'}).` };
       why = result.error || 'Claude returned no usable clip';
     } catch (e) {
       // Finding clips has an honest fallback, so a usage limit does not stop it; the note says what happened.

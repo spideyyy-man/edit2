@@ -24,7 +24,7 @@ import { parseTimeline, type FilmTimeline, type WordsFile } from './timeline';
  * preview. A passing preview is ingested and cached like an idea-film shot; a scene that fails twice becomes a labelled card.
  */
 
-const PICK_MODEL = 'claude-sonnet-5-5';
+const PICK_MODEL = 'claude-sonnet-5-6';
 /** Not 'broll': the b-roll stage treats every 'broll' asset as the person's own upload and skips its stock search. */
 const ASSET_ROLE = 'scene-preview';
 export const STILL_MAX_SEC = 1.5;

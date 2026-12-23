@@ -165,9 +165,9 @@ export async function proposeRevision(
     '',
     'Reply with ONLY a JSON object, no markdown fences: {"explanation":"<one or two sentences for the client>","ops":[…]}',
   ].join('\n');
-  const { data, result } = await ctl.runJson<{ explanation?: unknown; ops?: unknown }>(prompt, { model: 'claude-sonnet-5-5', timeoutMs: 180_000, signal });
+  const { data, result } = await ctl.runJson<{ explanation?: unknown; ops?: unknown }>(prompt, { model: 'claude-sonnet-5-6', timeoutMs: 180_000, signal });
   if (!data) return { ok: false, reason: result.error || 'Claude Code returned no usable revision.', explanation: '', ops: [] };
   const ops = z.array(RevisionOpSchema).max(40).safeParse(data.ops ?? []);
   if (!ops.success) return { ok: false, reason: `Claude proposed an operation EDIT2 cannot apply (${ops.error.issues[0]?.message ?? 'invalid'}).`, explanation: '', ops: [] };
-  return { ok: true, reason: `Proposed by local Claude Code (${result.model ?? 'claude-sonnet-5-5'}).`, explanation: String(data.explanation ?? '').slice(0, 1000), ops: ops.data };
+  return { ok: true, reason: `Proposed by local Claude Code (${result.model ?? 'claude-sonnet-5-6'}).`, explanation: String(data.explanation ?? '').slice(0, 1000), ops: ops.data };
 }

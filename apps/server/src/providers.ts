@@ -126,7 +126,7 @@ function claudeCodeVision(cfg: Config, ctl: ClaudeController): VisionProvider {
           allowReadFiles: true,
           addDirs: [dir],
           cwd: dir,
-          model: cfg.claudeModel || 'claude-sonnet-5-5',
+          model: cfg.claudeModel || 'claude-sonnet-5-6',
           timeoutMs: Math.min(cfg.jobTimeoutMs, 5 * 60_000),
           signal,
         });

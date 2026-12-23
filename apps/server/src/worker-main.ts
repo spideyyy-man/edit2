@@ -5,6 +5,7 @@ import { makeStorage } from './storage';
 import { Worker } from './jobs';
 import { buildHandlers } from './processing';
 import { clipsHandler } from './ai/clips/job';
+import { buildProductionHandler, buildProductionResumeHandler } from './ai/production/handler';
 import { renderHandler } from './render/render';
 import { detectProviders } from './providers';
 import { ClaudeConnections } from './claude/connections';
@@ -20,7 +21,7 @@ const connections = new ClaudeConnections(ctx);
 providers.forUser = (base, userId) => connections.forUser(base, userId);
 const settings = new SettingsService(ctx, providers);
 await settings.refresh(true);
-const worker = new Worker(ctx, buildHandlers(providers, { render: renderHandler, clips: clipsHandler(providers) }), cfg.workerConcurrency, () => settings.refresh());
+const worker = new Worker(ctx, buildHandlers(providers, { render: renderHandler, clips: clipsHandler(providers), production_stage: buildProductionHandler(providers), production_resume: buildProductionResumeHandler(providers) }), cfg.workerConcurrency, () => settings.refresh());
 await worker.start();
 console.log(`worker ${worker.id} started, concurrency ${cfg.workerConcurrency}`);
 for (const sig of ['SIGINT', 'SIGTERM'] as const)

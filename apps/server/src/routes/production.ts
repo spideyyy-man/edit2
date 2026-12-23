@@ -9,7 +9,7 @@ import { cloudRoute } from '../render/cloud';
 import { mediaCapabilities } from '../providers/media';
 import {
   cancelProduction, consumingStages, createProductionRecord, decideStage, enqueueStage, firstApplicableStage, getProduction,
-  getStages, invalidateStages, isDepartment, maybeAdvance, resetFrom, restoreStageVersion, resumeProduction, reviewStage, setStageMode, stageVersions, type ProductionRow, type StageRow,
+  getStages, invalidateStages, isDepartment, maybeAdvance, plannedSkip, resetFrom, restoreStageVersion, resumeProduction, reviewStage, setStageMode, stageVersions, type ProductionRow, type StageRow,
 } from '../ai/production/engine';
 import { intakeForProject, planProductionStages, regenerateSceneVisual, sceneBeingRemade } from '../ai/production/stages';
 import { changeItem, type ItemChange } from '../ai/production/itemActions';
@@ -45,18 +45,22 @@ export async function requireProduction(ctx: Ctx, req: FastifyRequest, pid: stri
 
 /** Full production view: core row, stages, recent events, media capabilities and generated assets. */
 async function productionView(ctx: Ctx, providers: Providers, production: ProductionRow) {
-  const stages = await getStages(ctx, production.id);
-  const events = await ctx.db.query('SELECT stage_key, level, message, at FROM production_events WHERE production_id=$1 ORDER BY id DESC LIMIT 100', [production.id]);
-  const producedAssets = await ctx.db.query(
-    `SELECT pa.stage_key, pa.provider, pa.source, pa.meta, pa.created_at, a.id AS asset_id, a.name, a.kind
-       FROM production_assets pa LEFT JOIN assets a ON a.id=pa.asset_id WHERE pa.production_id=$1 ORDER BY pa.created_at`, [production.id]);
-  const approvals = await ctx.db.query(
-    `SELECT s.stage_key, ap.decision, ap.feedback, ap.stage_version, ap.created_at
-       FROM production_approvals ap JOIN production_stages s ON s.id=ap.stage_id WHERE s.production_id=$1 ORDER BY ap.created_at DESC LIMIT 100`, [production.id]);
-  const [client] = production.client_id ? await ctx.db.query<{ id: string; name: string }>('SELECT id, name FROM clients WHERE id=$1', [production.client_id]) : [];
-  const [proj] = await ctx.db.query<{ workspace_id: string }>('SELECT workspace_id FROM projects WHERE id=$1', [production.project_id]);
+  // The page polls this, so on a remote database the queries share one round trip's wait.
+  const [stages, events, producedAssets, approvals, [client], [proj], capabilities] = await Promise.all([
+    getStages(ctx, production.id),
+    ctx.db.query('SELECT stage_key, level, message, at FROM production_events WHERE production_id=$1 ORDER BY id DESC LIMIT 100', [production.id]),
+    ctx.db.query(
+      `SELECT pa.stage_key, pa.provider, pa.source, pa.meta, pa.created_at, a.id AS asset_id, a.name, a.kind
+         FROM production_assets pa LEFT JOIN assets a ON a.id=pa.asset_id WHERE pa.production_id=$1 ORDER BY pa.created_at`, [production.id]),
+    ctx.db.query(
+      `SELECT s.stage_key, ap.decision, ap.feedback, ap.stage_version, ap.created_at
+       FROM production_approvals ap JOIN production_stages s ON s.id=ap.stage_id WHERE s.production_id=$1 ORDER BY ap.created_at DESC LIMIT 100`, [production.id]),
+    ctx.db.query<{ id: string; name: string }>('SELECT id, name FROM clients WHERE id=$1', [production.client_id]),
+    ctx.db.query<{ workspace_id: string }>('SELECT workspace_id FROM projects WHERE id=$1', [production.project_id]),
+    providersFor(providers, production.created_by).then((p) => mediaCapabilities(ctx.cfg, p)),
+  ]);
   return {
-    production, workspaceId: proj?.workspace_id ?? null, client: client ?? null, events, producedAssets, approvals, capabilities: await mediaCapabilities(ctx.cfg, await providersFor(providers, production.created_by)),
+    production, workspaceId: proj?.workspace_id ?? null, client: client ?? null, events, producedAssets, approvals, capabilities,
     stages: stages.map((s) => ({ ...s, mode_locked: s.approval_mode !== null && !isDepartment(s) })),
     reviewCount: stages.filter((s) => s.needs_review).length,
   };
@@ -344,8 +348,8 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
 
   // What a reset would invalidate, WITHOUT executing it — so the UI can explain it first.
   const planReset = (stages: StageRow[], role?: string, stageKey?: string): { reset: string[]; from: string | null } => {
-    const applicable = new Set(stages.filter((s) => s.status !== 'SKIPPED').map((s) => s.stage_key));
-    const progressed = (k: string) => stages.find((s) => s.stage_key === k && s.status !== 'SKIPPED' && s.status !== 'NOT_STARTED');
+    const applicable = new Set(stages.filter((s) => !plannedSkip(s)).map((s) => s.stage_key));
+    const progressed = (k: string) => stages.find((s) => s.stage_key === k && !plannedSkip(s) && s.status !== 'NOT_STARTED');
     if (role) {
       const keys = consumingStages(role).filter((k) => applicable.has(k) && progressed(k));
       return { reset: keys, from: null };
@@ -353,7 +357,7 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
     const from = stageKey ?? firstApplicableStage(stages);
     if (!from) return { reset: [], from: null };
     const start = stages.find((s) => s.stage_key === from);
-    const reset = stages.filter((s) => start && s.seq >= start.seq && s.status !== 'SKIPPED' && s.status !== 'NOT_STARTED').map((s) => s.stage_key);
+    const reset = stages.filter((s) => start && s.seq >= start.seq && !plannedSkip(s) && s.status !== 'NOT_STARTED').map((s) => s.stage_key);
     return { reset, from };
   };
 
@@ -372,7 +376,7 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
     const b = parse(z.object({ stageKey: z.string().max(40).optional(), role: z.string().max(40).optional(), advance: z.boolean().default(false) }).default({}), req.body ?? {});
     let reset: string[];
     if (b.role) {
-      const keys = consumingStages(b.role).filter((k) => stages.some((s) => s.stage_key === k && s.status !== 'SKIPPED'));
+      const keys = consumingStages(b.role).filter((k) => stages.some((s) => s.stage_key === k && !plannedSkip(s)));
       reset = await invalidateStages(ctx, production.id, keys, `Changed ${b.role} media`);
     } else {
       const from = b.stageKey ?? firstApplicableStage(stages);

@@ -42,7 +42,7 @@ export function ownsPath(owner: OwnerId, rel: string, scene?: number): boolean {
 /** One crew member: its model, whole skills, craft packs, helper verbs and turn cap. Cost tuning edits this table, not code. */
 export interface RoleSpec { id: RoleId; model: string; skills: string[]; craft: CraftPackId[]; verbs: string[]; maxTurns: number }
 
-const OPUS = 'claude-opus-5-5';
+const OPUS = 'claude-opus-5-6';
 
 /** Skills per spec §5.1. A scene's are `kitSkills(kit)` (hyperframes-animation included), added per job; the director's `explainer-producer` is `ad-promo` for a promo. */
 export const ROLES: Record<RoleId, RoleSpec> = {

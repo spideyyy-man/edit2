@@ -248,7 +248,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     brandName: process.env.BRAND_NAME ?? 'EDIT2',
     openaiApiKey: process.env.OPENAI_API_KEY ?? '',
     anthropicApiKey: process.env.ANTHROPIC_API_KEY ?? '',
-    anthropicModel: process.env.ANTHROPIC_MODEL ?? 'claude-sonnet-5-5',
+    anthropicModel: process.env.ANTHROPIC_MODEL ?? 'claude-sonnet-5-6',
     whisperPython: detectWhisperPython(),
     whisperModel: process.env.WHISPER_MODEL ?? 'base',
     captionScript: (process.env.CAPTION_SCRIPT ?? 'auto').toLowerCase(),

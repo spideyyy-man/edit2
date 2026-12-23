@@ -498,4 +498,6 @@ CREATE TABLE cloud_tasks (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 `,
+  // 16: the same file found in another project of the workspace, so its analysis and transcript are not made twice.
+  `CREATE INDEX assets_sha_idx ON assets(sha256) WHERE deleted_at IS NULL;`,
 ];

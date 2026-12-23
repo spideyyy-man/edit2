@@ -12,6 +12,12 @@
 - **Security hardening** after a pre-release review: see `SECURITY.md`. A studio worker can no longer get the helper to load a file it wrote; workers no longer inherit the server's secrets.
 - **Each person's own Claude.** Settings has a *Your Claude* card: sign in with a Claude account (on Anthropic's own page, on the computer EDIT2 runs on) or save an API key. Productions, clips, shot descriptions and "revise by description" run on the Claude of the person whose work it is, also when a teammate approves a step; one person's usage limit pauses only their work.
 - **Render on your own Claude.** With a storage bucket set up, a person can save a task on claude.ai once, and their cloud renders run there and count toward their plan. Not proven on a real account yet; see the README.
+- **Jobs survive more.** Closing EDIT2 puts a running job back in the queue without using up a try; a job that keeps crashing the server is given up on after two more tries; cancelling a job stops it and shows its stage as cancelled; a stage waiting for other jobs no longer holds their place in the queue. A separate worker process can now run productions.
+- **Production stages recover.** A failed or cancelled final render reopens the Export stage, so it can be run again; a stage skipped while running (no voice set up, for example) can be run once that is fixed; Transcribe fails with the reason when nothing could be transcribed.
+- **A signed-out Claude says so.** AI steps on this computer's Claude stop with how to sign in, where some used to go on and make a weaker film.
+- **The same file is not worked on twice.** A file already analysed or transcribed in another project of the workspace reuses those results (migration 16); asking for either again still does the work again.
+- **Piper on any Windows language**: narration in UTF-8, and newer Piper versions that dropped `-q` work.
+- **Current Claude models**: Opus 5.6 and Sonnet 5.6 are the defaults where a step names a model.
 - **Rough edges**: the productions list shows a failed stage; the production header no longer overlaps between 768 and 1536 px; dialogs are named for screen readers; phone toasts no longer cover the buttons just pressed.
 
 **Upgrading**

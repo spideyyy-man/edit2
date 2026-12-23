@@ -4,7 +4,7 @@ import path from 'node:path';
 import { RoughCutRequestSchema, type AssetRole } from '@cutroom/shared';
 import type { AssetRow, Ctx } from '../../http';
 import type { Providers } from '../../providers';
-import { enqueue } from '../../jobs';
+import { enqueue, type JobContext } from '../../jobs';
 import { rethrowIfLimit } from '../../claude/controller';
 import { loadTimeline } from '../../routes/projects';
 import { projectQc } from '../../qc';
@@ -192,16 +192,26 @@ export function cutRanges(rc: any): CutRange[] | undefined {
  * Waits for the given jobs to reach a terminal state, so a stage does not report completion while a
  * required upstream job (analysis/transcription) is still running. Bounded; proceeds on timeout.
  */
-async function waitForJobs(ctx: Ctx, jobIds: string[], signal: AbortSignal, timeoutMs = 10 * 60_000): Promise<void> {
+async function waitForJobs(ctx: Ctx, jobIds: string[], signal: AbortSignal, timeoutMs = ctx.cfg.jobTimeoutMs): Promise<void> {
   if (!jobIds.length) return;
-  const until = Date.now() + timeoutMs;
-  for (;;) {
-    if (signal.aborted) return;
-    const [{ n } = { n: 0 }] = await ctx.db.query<{ n: number }>(
-      `SELECT count(*)::int AS n FROM jobs WHERE id = ANY($1::uuid[]) AND status IN ('queued','running')`, [jobIds]);
-    if (n === 0 || Date.now() > until) return;
-    await new Promise((r) => setTimeout(r, 400));
-  }
+  const wait = async () => {
+    const until = Date.now() + timeoutMs;
+    for (;;) {
+      if (signal.aborted) return;
+      const [{ n } = { n: 0 }] = await ctx.db.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM jobs WHERE id = ANY($1::uuid[]) AND status IN ('queued','running')`, [jobIds]);
+      if (n === 0 || Date.now() > until) return;
+      await new Promise((r) => setTimeout(r, 400));
+    }
+  };
+  const { whileWaiting } = ctx as Partial<JobContext>; // a stage runs inside a job
+  return whileWaiting ? whileWaiting(wait) : wait();
+}
+
+/** Why jobs a stage waited for did not work, or '' when all did. */
+async function jobErrors(ctx: Ctx, jobIds: string[]): Promise<string> {
+  const bad = await ctx.db.query<{ error: string | null }>(`SELECT error FROM jobs WHERE id = ANY($1::uuid[]) AND status <> 'succeeded'`, [jobIds]);
+  return bad.length ? `${bad.length} of ${jobIds.length} did not work: ${bad[0]!.error ?? 'cancelled or still running'}` : '';
 }
 
 async function transcriptsFor(ctx: Ctx, projectId: string): Promise<Map<string, TranscriptSeg[]>> {
@@ -223,9 +233,11 @@ const analyze: StageExecutor = async (ec) => {
   await waitForJobs(ec.ctx, jobs, ec.signal); // don't complete until analysis actually finishes (roughcut depends on it)
   const after = await ec.ctx.db.query<{ asset_id: string }>(
     `SELECT DISTINCT asset_id FROM analysis_results r JOIN assets a ON a.id=r.asset_id WHERE a.project_id=$1`, [ec.production.project_id]);
+  const trouble = await jobErrors(ec.ctx, jobs);
+  if (trouble) await ec.log(`Analysis: ${trouble}`, 'warn');
   return {
     outputs: { assets: summaries(list), analysed: after.map((d) => d.asset_id) },
-    reasoning: `Analysed ${after.length} of ${media.length} media asset(s) (scenes, silence, loudness, quality).`,
+    reasoning: `Analysed ${after.length} of ${media.length} media asset(s) (scenes, silence, loudness, quality).${trouble ? ` ${trouble}` : ''}`,
   };
 };
 
@@ -246,9 +258,13 @@ const transcribe: StageExecutor = async (ec) => {
   await waitForJobs(ec.ctx, jobs, ec.signal); // captions depend on the transcript existing
   const after = await ec.ctx.db.query<{ asset_id: string }>(
     `SELECT t.asset_id FROM transcripts t JOIN assets a ON a.id=t.asset_id WHERE a.project_id=$1`, [ec.production.project_id]);
+  const trouble = await jobErrors(ec.ctx, jobs);
+  // Going on without a word of it would make a film with no captions and cuts blind to what is said.
+  if (trouble && !after.length) throw new Error(`Transcription failed (${trouble}). Run this again, or import an SRT or VTT file first.`);
+  if (trouble) await ec.log(`Transcription: ${trouble}`, 'warn');
   return {
     outputs: { provider: ec.providers.transcription.name, transcribed: after.map((a) => a.asset_id) },
-    reasoning: `Transcribed ${after.length} asset(s) via ${ec.providers.transcription.name}.`,
+    reasoning: `Transcribed ${after.length} asset(s) via ${ec.providers.transcription.name}.${trouble ? ` ${trouble}` : ''}`,
   };
 };
 

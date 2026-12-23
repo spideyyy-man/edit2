@@ -158,7 +158,7 @@ export async function reviewShot(
     'Reply with ONLY JSON, no fences: {"score": <1-10>, "textInFrame": <true|false>, "notes": "<the 2-4 most important concrete fixes, or \\"ok\\">"}',
   ].filter(Boolean).join('\n');
   const { data } = await ctl.runJson<{ score?: unknown; notes?: unknown; textInFrame?: unknown }>(prompt, {
-    allowReadFiles: true, addDirs: [dir], cwd: dir, model: 'claude-sonnet-5-5', timeoutMs: 180_000, signal,
+    allowReadFiles: true, addDirs: [dir], cwd: dir, model: 'claude-sonnet-5-6', timeoutMs: 180_000, signal,
   });
   if (!data) return null;
   const score = Math.max(1, Math.min(10, Number(data.score) || 1));

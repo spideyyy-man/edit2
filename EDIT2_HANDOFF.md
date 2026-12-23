@@ -1,5 +1,9 @@
 # EDIT2 — Morning Handoff
 
+> **Historical (November 2026).** Sections 3 to 10 describe the first build. Since then: narration runs keyless on local
+> Piper or Kokoro, music and sound effects are synthesised locally, idea films are made by the film crew, a client can
+> review a film by link, and the first account needs a one-time code. Current state: `CHANGELOG.md` and `PROJECT.md`.
+
 **▶ To launch: double-click `START_EDIT2.bat` (in this folder).** It runs preflight checks, first-run
 setup, starts the server, waits until healthy, and opens `http://127.0.0.1:8799` in your browser.
 Stop with `STOP_EDIT2.bat`; inspect with `EDIT2_STATUS.bat`.
@@ -234,7 +238,7 @@ code is **sanitised** (no network/import/eval/HTML-injection) and runs in the Ch
 
 ## 11. How to launch (exact)
 1. **Run `START_EDIT2.bat`.** (First run auto-installs deps / builds the UI if needed.)
-2. Browser opens at `http://127.0.0.1:8799`. Register a local account (first user becomes admin).
+2. Browser opens at `http://127.0.0.1:8799`. Register a local account (first user becomes admin; the launcher passes the one-time code from `DATA_DIR/setup-code.txt`).
 3. Create a project, upload media (or enter an idea), and use the stages; AI features use local Claude.
 4. `EDIT2_STATUS.bat` to check health incl. Claude auth; `STOP_EDIT2.bat` to stop cleanly.
 

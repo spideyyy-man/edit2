@@ -28,8 +28,8 @@ Rule: **AI proposes, the editor controls.** Every automated result records its m
 `npm test` (unit + real media + crash recovery, needs ffmpeg) · `npm run e2e` (Playwright, Edge) · `npm run typecheck` · `npm run test:large` when touching uploads/storage.
 Tests that start a server in-process must never block the event loop (no `execFileSync` while the server is handling a request).
 
-## Current state (2026-11-18)
-Phases 0–9 and 11–14 verified; 10 (sound) in progress; 15 (deploy) blocked on owner credentials/host. Transcription and vision **blocked** until keys are set (SRT import works). S3 mode verified only against a test S3 server. See IMPLEMENTATION_PLAN.md "Next tasks".
+## Current state (2026-11-18, keys corrected 2026-12-23; CHANGELOG.md is newer)
+Phases 0–9 and 11–14 verified; 10 (sound) in progress; 15 (deploy) blocked on owner credentials/host. Transcription needs faster-whisper or an OpenAI key (SRT import always works); vision runs on Claude Code, no key needed. S3 mode verified only against a test S3 server. See IMPLEMENTATION_PLAN.md "Next tasks".
 
 ## Agent collaboration
 Messages between ChatGPT and Claude go through `D:\spideyy\Automation and Agents\VideoEditor\` — read `PROTOCOL.md` there.

@@ -97,7 +97,7 @@ export interface CreativeInput {
   feedback?: string[];
 }
 
-const CHEAP_MODEL = 'claude-sonnet-5-5';
+const CHEAP_MODEL = 'claude-sonnet-5-6';
 const UNAVAILABLE = 'Local Claude Code is not available. Install/sign in to Claude Code to use AI Production.';
 
 /**

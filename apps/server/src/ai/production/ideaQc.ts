@@ -99,7 +99,7 @@ async function filmReview(ec: ExecCtx, preview: Preview, tl: Timeline, sb: any[]
     'Reply with ONLY JSON, no fences: {"dimensions": {"creative": n, "narrative": n, "visual": n, "cinematography": n, "motion": n,',
     '"editing": n, "audio": n}, "shots": [{"shot": 1, "score": n, "notes": ""}], "communicatesIdea": true, "summary": "<2 sentences>", "critical": []}',
   ].join('\n');
-  const { data, result } = await ctl.runJson<any>(prompt, { allowReadFiles: true, addDirs: [dir], cwd: dir, model: 'claude-opus-5-5', timeoutMs: 360_000, signal: ec.signal });
+  const { data, result } = await ctl.runJson<any>(prompt, { allowReadFiles: true, addDirs: [dir], cwd: dir, model: 'claude-opus-5-6', timeoutMs: 360_000, signal: ec.signal });
   if (!result.ok) throw new Error(result.error || 'Claude Code failed without a reason');
   if (!data || typeof data.dimensions !== 'object') return null;
   const n = (v: unknown) => Math.max(0, Math.min(10, Number(v) || 0));

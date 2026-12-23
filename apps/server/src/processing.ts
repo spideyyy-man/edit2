@@ -128,6 +128,24 @@ export async function detectFaces(jc: Pick<JobContext, 'cfg' | 'signal'>, file: 
   });
 }
 
+/** The same file, already in another project of this workspace: what was measured or heard there holds here too. $1 asset, $2 its hash. */
+const SAME_FILE = `FROM assets b JOIN projects p ON p.id=b.project_id
+   WHERE b.sha256=$2 AND b.id<>$1::uuid AND b.deleted_at IS NULL
+     AND p.workspace_id=(SELECT q.workspace_id FROM assets x JOIN projects q ON q.id=x.project_id WHERE x.id=$1::uuid)`;
+
+/** Copies default-settings results for a file analysed before, and returns their kinds. Only for a first analysis: asking again measures again. */
+async function reuseAnalysis(jc: JobContext, a: AssetRow): Promise<Set<string>> {
+  if (jc.job.payload.sceneThreshold !== undefined || jc.job.payload.noiseDb != null) return new Set();
+  const rows = await jc.db.query<{ kind: string }>(
+    `INSERT INTO analysis_results(asset_id, kind, method, provider, source, data)
+     SELECT DISTINCT ON (r.kind) $1::uuid, r.kind, r.method, r.provider, r.source, r.data FROM analysis_results r
+      WHERE r.asset_id IN (SELECT b.id ${SAME_FILE}) AND r.source='real' AND NOT EXISTS (SELECT 1 FROM analysis_results WHERE asset_id=$1)
+        AND (r.kind IN ('quality','loudness','faces','vision') OR (r.kind='scenes' AND r.method LIKE '%> 0.3') OR (r.kind='silence' AND r.method LIKE '%(auto)%'))
+      ORDER BY r.kind, r.created_at DESC RETURNING kind`, [a.id, a.sha256]);
+  if (rows.length) await jc.log('This file was analysed before in this workspace; used those results.');
+  return new Set(rows.map((r) => r.kind));
+}
+
 /** Scenes, silence, black/frozen frames, loudness; plus AI shot descriptions when a vision provider exists. */
 export const analyzeHandler = (providers: Providers): Handler => async (jc) => {
   const a = await loadAsset(jc);
@@ -138,7 +156,8 @@ export const analyzeHandler = (providers: Providers): Handler => async (jc) => {
   const reqNoise = jc.job.payload.noiseDb;
   const autoNoise = reqNoise === undefined || reqNoise === null;
   const summary: Record<string, unknown> = {};
-  if (m.hasVideo) {
+  const had = await reuseAnalysis(jc, a);
+  if (m.hasVideo && !(had.has('scenes') && had.has('quality'))) {
     const cuts = await detectScenes(jc.cfg, file, sceneThreshold, jc.signal);
     const bounds = [0, ...cuts.map((c) => c.time), m.duration];
     const shots = bounds.slice(0, -1).map((s, i) => ({ start: s, end: bounds[i + 1]!, score: i ? cuts[i - 1]!.score : null }));
@@ -150,7 +169,7 @@ export const analyzeHandler = (providers: Providers): Handler => async (jc) => {
     await saveResult(jc, a.id, 'quality', 'ffmpeg blackdetect + freezedetect', 'ffmpeg', 'real', { black: q.black.map(clamp), frozen: q.frozen.map(clamp) });
     await jc.progress(0.6);
   }
-  if (m.hasAudio) {
+  if (m.hasAudio && !(had.has('silence') && had.has('loudness'))) {
     // Auto (default): place the silence gate relative to THIS clip's own level, so quiet recordings
     // aren't read as all-silence and loud ones aren't read as all-speech. Falls back to -35 if the
     // envelope is too short to decide. An explicit noiseDb from the caller always wins.
@@ -170,7 +189,7 @@ export const analyzeHandler = (providers: Providers): Handler => async (jc) => {
   }
   await jc.progress(0.8);
   // Faces, so a vertical or square cut can keep the speaker in frame. Optional: needs OpenCV in the Python venv.
-  if (m.hasVideo && a.kind === 'video') {
+  if (m.hasVideo && a.kind === 'video' && !had.has('faces')) {
     if (!jc.cfg.whisperPython) await saveResult(jc, a.id, 'faces', 'none', 'none', 'unavailable', { reason: 'No Python venv (WHISPER_PYTHON) for OpenCV.' });
     else {
       try {
@@ -185,7 +204,7 @@ export const analyzeHandler = (providers: Providers): Handler => async (jc) => {
       }
     }
   }
-  if (m.hasVideo && a.kind === 'video') {
+  if (m.hasVideo && a.kind === 'video' && !had.has('vision')) {
     const { vision, status } = await providersFor(providers, jc.job.user_id);
     if (!vision) {
       await saveResult(jc, a.id, 'vision', 'none', 'none', 'unavailable', { reason: status.vision.reason });
@@ -205,6 +224,7 @@ export const analyzeHandler = (providers: Providers): Handler => async (jc) => {
         const d = await vision.describe(images, jc.signal);
         await saveResult(jc, a.id, 'vision', 'keyframe description', vision.name, 'real', d);
       } catch (e) {
+        if (jc.signal.aborted) throw e;
         await jc.log(`Vision failed: ${(e as Error).message}`, 'warn');
         await saveResult(jc, a.id, 'vision', 'keyframe description', vision.name, 'unavailable', {}, (e as Error).message);
       }
@@ -217,6 +237,21 @@ export const transcribeHandler = (providers: Providers): Handler => async (jc) =
   const a = await loadAsset(jc);
   if (!providers.transcription) throw new PermanentError(providers.status.transcription.reason);
   const t = providers.transcription;
+  // A first transcription only: asking again, or for one language, listens again.
+  // shortcut: CAPTION_SCRIPT is not stored with a transcript, so after changing it transcribe again by hand; store it if people change it often.
+  if (!jc.job.payload.language) {
+    const [same] = await jc.db.query<{ segments: unknown[] }>(
+      `INSERT INTO transcripts(asset_id, provider, source, language, text, segments)
+       SELECT $1::uuid, t.provider, t.source, t.language, t.text, t.segments FROM transcripts t
+        WHERE t.asset_id IN (SELECT b.id ${SAME_FILE}) AND t.source='real' AND t.provider=$3 AND t.updated_at=t.created_at
+          AND NOT EXISTS (SELECT 1 FROM transcripts WHERE asset_id=$1)
+          AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.asset_id=t.asset_id AND j.type='transcribe' AND coalesce(j.payload->>'language','')<>'')
+        ORDER BY t.created_at DESC LIMIT 1 RETURNING segments`, [a.id, a.sha256, t.name]);
+    if (same) {
+      await jc.log('This file was transcribed before in this workspace; used that transcript.');
+      return { segments: same.segments.length, reused: true };
+    }
+  }
   await jc.log(`Transcribing with ${t.name}`);
   const src = await jc.storage.ensureLocal(a.storage_key);
   const result = await withTmp(jc, (dir) => t.transcribe(src, String(jc.job.payload.language ?? ''), jc.signal, dir));

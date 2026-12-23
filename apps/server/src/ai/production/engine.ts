@@ -113,6 +113,9 @@ export type StageRegistry = Record<string, StageExecutor>;
 
 const SATISFIED: StageState[] = ['APPROVED', 'SKIPPED'];
 
+/** Left out by the plan, so it never runs. A stage that ran and found nothing to do (version > 0) can run again, e.g. once a voice is installed. */
+export const plannedSkip = (s: Pick<StageRow, 'status' | 'version'>): boolean => s.status === 'SKIPPED' && s.version === 0;
+
 /** Film-level gates: always the person's, whatever the preset. Every other gate is a department with a mode. */
 const FILM_STAGES = ['concept', 'qc'];
 export const isDepartment = (s: Pick<StageRow, 'stage_key' | 'approval_mode'>): boolean => s.approval_mode !== null && !FILM_STAGES.includes(s.stage_key);
@@ -226,28 +229,32 @@ export async function enqueueStage(ctx: Ctx, production: ProductionRow, stageKey
   const stages = await getStages(ctx, production.id);
   const stage = stages.find((s) => s.stage_key === stageKey);
   if (!stage) return { ok: false, reason: 'Unknown stage' };
-  if (stage.status === 'SKIPPED') return { ok: false, reason: 'Stage is skipped for this scenario' };
+  if (plannedSkip(stage)) return { ok: false, reason: 'Stage is skipped for this scenario' };
   if (stage.status === 'PROCESSING') return { ok: false, reason: 'Stage is already running' };
   if (!depsSatisfied(stages, stage)) return { ok: false, reason: 'Upstream stages are not approved yet' };
 
-  const wasApproved = stage.status === 'APPROVED';
+  const wasUsed = SATISFIED.includes(stage.status);
   const nextVersion = stage.version + 1;
-  const job = await enqueue(ctx, 'production_stage', {
-    projectId: production.project_id, userId: production.created_by,
-    payload: { productionId: production.id, stageId: stage.id, version: nextVersion },
-    dedupeKey: `prodstage:${stage.id}:v${nextVersion}`,
-    maxAttempts: 1,
-    timeoutMs: stageTimeoutMs(ctx, production, stageKey, stages),
+  // Together: a worker that takes the job first would find a stage that is not running, and leave it running for ever.
+  const job = await ctx.db.tx(async (t) => {
+    const j = await enqueue({ ...ctx, db: t }, 'production_stage', {
+      projectId: production.project_id, userId: production.created_by,
+      payload: { productionId: production.id, stageId: stage.id, version: nextVersion },
+      dedupeKey: `prodstage:${stage.id}:v${nextVersion}`,
+      maxAttempts: 1,
+      timeoutMs: stageTimeoutMs(ctx, production, stageKey, stages),
+    });
+    await t.query(
+      `UPDATE production_stages SET status='PROCESSING', version=$2, job_id=$3, error=NULL, stale=false, needs_review=false, updated_at=now() WHERE id=$1`,
+      [stage.id, nextVersion, j.id],
+    );
+    return j;
   });
-  await ctx.db.query(
-    `UPDATE production_stages SET status='PROCESSING', version=$2, job_id=$3, error=NULL, stale=false, needs_review=false, updated_at=now() WHERE id=$1`,
-    [stage.id, nextVersion, job.id],
-  );
   await ctx.db.query('UPDATE productions SET current_stage=$2, status=$3, updated_at=now() WHERE id=$1', [
     production.id, stageKey, production.status === 'completed' ? 'active' : production.status,
   ]);
   await logEvent(ctx, production.id, stageKey, 'info', `Stage "${stage.title}" started (v${nextVersion}).`);
-  if (wasApproved) await invalidateDownstream(ctx, production.id, stageKey, stages);
+  if (wasUsed) await invalidateDownstream(ctx, production.id, stageKey, stages);
   return { ok: true, jobId: job.id };
 }
 
@@ -268,6 +275,15 @@ function dependentKeys(all: StageRow[], key: string): Set<string> {
   return dependents;
 }
 
+/** Back to NOT_STARTED. A run in progress is cancelled: its result would be about work that no longer exists. */
+async function resetStage(ctx: Ctx, s: StageRow): Promise<void> {
+  if (s.status === 'PROCESSING' && s.job_id)
+    await ctx.db.query(`UPDATE jobs SET status='cancelled', finished_at=now() WHERE id=$1 AND status IN ('queued','running')`, [s.job_id]);
+  await ctx.db.query(
+    `UPDATE production_stages SET status='NOT_STARTED', stale=true, needs_review=false, paused_run=false, outputs=NULL, reasoning='', error=NULL, job_id=NULL, updated_at=now() WHERE id=$1`,
+    [s.id]);
+}
+
 /**
  * Resets stages that (transitively) depend on `changedKey` and had already progressed, so a changed
  * upstream decision never leaves stale approved work in place. They return to NOT_STARTED with a flag.
@@ -278,23 +294,23 @@ export async function invalidateDownstream(ctx: Ctx, productionId: string, chang
   const reset: string[] = [];
   for (const s of all) {
     if (!dependents.has(s.stage_key)) continue;
-    if (s.status === 'SKIPPED' || s.status === 'NOT_STARTED') continue;
-    await ctx.db.query(
-      `UPDATE production_stages SET status='NOT_STARTED', stale=true, needs_review=false, paused_run=false, outputs=NULL, reasoning='', error=NULL, job_id=NULL, updated_at=now() WHERE id=$1`,
-      [s.id],
-    );
+    if (plannedSkip(s) || s.status === 'NOT_STARTED') continue;
+    await resetStage(ctx, s);
     reset.push(s.stage_key);
   }
   if (reset.length) await logEvent(ctx, productionId, changedKey, 'warn', `Re-running "${changedKey}" invalidated downstream: ${reset.join(', ')}.`);
   return reset;
 }
 
+/** True while the run that asks is still the stage's own: not cancelled, reset, or started again (`version`) since. */
+const isRunning = (s: StageRow | undefined, version?: number): s is StageRow =>
+  !!s && s.status === 'PROCESSING' && (version === undefined || s.version === version);
+
 /** Called by the job handler when an executor finishes. Persists outputs, versions and next state. */
-export async function completeStage(ctx: Ctx, providers: Providers, stageId: string, outcome: StageOutcome): Promise<void> {
+export async function completeStage(ctx: Ctx, providers: Providers, stageId: string, outcome: StageOutcome, version?: number): Promise<void> {
   const [stage] = await ctx.db.query<StageRow>('SELECT * FROM production_stages WHERE id=$1', [stageId]);
-  if (!stage) return;
   // If the stage was cancelled/invalidated while running, don't clobber it.
-  if (stage.status !== 'PROCESSING') return;
+  if (!isRunning(stage, version)) return;
   // A gate waits for the person only in 'decide' mode; a gate with no stored mode stays a decide (the safe default).
   const mode = stage.requires_approval ? stage.approval_mode ?? 'decide' : null;
   const status: StageState = outcome.skip ? 'SKIPPED' : mode === 'decide' ? 'AWAITING_APPROVAL' : 'APPROVED';
@@ -322,9 +338,9 @@ export async function completeStage(ctx: Ctx, providers: Providers, stageId: str
   if (prod) await maybeAdvance(ctx, providers, prod);
 }
 
-export async function failStage(ctx: Ctx, stageId: string, error: string): Promise<void> {
+export async function failStage(ctx: Ctx, stageId: string, error: string, version?: number): Promise<void> {
   const [stage] = await ctx.db.query<StageRow>('SELECT * FROM production_stages WHERE id=$1', [stageId]);
-  if (!stage || stage.status !== 'PROCESSING') return;
+  if (!isRunning(stage, version)) return;
   await ctx.db.query(`UPDATE production_stages SET status='FAILED', paused_run=false, error=$2, job_id=NULL, updated_at=now() WHERE id=$1`, [stageId, error.slice(0, 2000)]);
   await logEvent(ctx, stage.production_id, stage.stage_key, 'error', `Stage "${stage.title}" failed: ${error}`);
 }
@@ -336,9 +352,9 @@ const RESUME_GRACE_MS = 2 * 60_000;
  * A stage hit Claude's usage limit: it goes back to NOT_STARTED (not failed, version kept), the production is
  * paused, and a job resumes it once the limit resets. Nothing else advances while it is paused.
  */
-export async function pauseProduction(ctx: Ctx, stageId: string, e: UsageLimitError): Promise<void> {
+export async function pauseProduction(ctx: Ctx, stageId: string, e: UsageLimitError, version?: number): Promise<void> {
   const at = e.resetsAt.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
-  await park(ctx, stageId, `Claude usage limit reached — resumes automatically at ${at}`, e.resetsAt, new Date(e.resetsAt.getTime() + RESUME_GRACE_MS), true);
+  await park(ctx, stageId, `Claude usage limit reached — resumes automatically at ${at}`, e.resetsAt, new Date(e.resetsAt.getTime() + RESUME_GRACE_MS), true, version);
 }
 
 /**
@@ -349,9 +365,9 @@ export async function pauseForMemory(ctx: Ctx, stageId: string, reason: string, 
   return park(ctx, stageId, reason, retryAt, retryAt, false);
 }
 
-async function park(ctx: Ctx, stageId: string, reason: string, resumeAt: Date, jobAt: Date, pausedRun: boolean): Promise<boolean> {
+async function park(ctx: Ctx, stageId: string, reason: string, resumeAt: Date, jobAt: Date, pausedRun: boolean, version?: number): Promise<boolean> {
   const [stage] = await ctx.db.query<StageRow>('SELECT * FROM production_stages WHERE id=$1', [stageId]);
-  if (!stage || stage.status !== 'PROCESSING') return false; // cancelled or invalidated while it ran
+  if (!isRunning(stage, version)) return false; // cancelled or invalidated while it ran
   await ctx.db.query(`UPDATE production_stages SET status='NOT_STARTED', paused_run=$2, job_id=NULL, error=NULL, updated_at=now() WHERE id=$1`, [stageId, pausedRun]);
   const [p] = await ctx.db.query<ProductionRow>(
     `UPDATE productions SET status='paused', pause_reason=$2, resume_at=$3, updated_at=now() WHERE id=$1 AND status<>'cancelled' RETURNING *`,
@@ -384,7 +400,7 @@ export async function resumeProduction(ctx: Ctx, providers: Providers, productio
  * production is marked completed.
  */
 export async function maybeAdvance(ctx: Ctx, providers: Providers, production: ProductionRow): Promise<void> {
-  if (production.status === 'paused') return;
+  if (production.status === 'paused' || production.status === 'cancelled') return;
   const stages = await getStages(ctx, production.id);
   if (stages.some((s) => s.status === 'PROCESSING')) return;
   if (stages.some((s) => s.status === 'AWAITING_APPROVAL')) {
@@ -416,10 +432,8 @@ export async function resetFrom(ctx: Ctx, productionId: string, stageKey: string
   if (!start) return [];
   const reset: string[] = [];
   for (const s of stages) {
-    if (s.seq < start.seq || s.status === 'SKIPPED' || s.status === 'NOT_STARTED') continue;
-    await ctx.db.query(
-      `UPDATE production_stages SET status='NOT_STARTED', stale=true, needs_review=false, paused_run=false, outputs=NULL, reasoning='', error=NULL, job_id=NULL, updated_at=now() WHERE id=$1`,
-      [s.id]);
+    if (s.seq < start.seq || plannedSkip(s) || s.status === 'NOT_STARTED') continue;
+    await resetStage(ctx, s);
     reset.push(s.stage_key);
   }
   if (reset.length) {
@@ -431,7 +445,7 @@ export async function resetFrom(ctx: Ctx, productionId: string, stageKey: string
 
 /** The first applicable (non-skipped) stage in the plan — where a media change must re-run from. */
 export function firstApplicableStage(stages: StageRow[]): string | null {
-  return stages.find((s) => s.status !== 'SKIPPED')?.stage_key ?? null;
+  return stages.find((s) => !plannedSkip(s))?.stage_key ?? null;
 }
 
 /**
@@ -463,10 +477,8 @@ export async function invalidateStages(ctx: Ctx, productionId: string, keys: str
   const set = new Set(keys);
   const reset: string[] = [];
   for (const s of stages) {
-    if (!set.has(s.stage_key) || s.status === 'SKIPPED' || s.status === 'NOT_STARTED') continue;
-    await ctx.db.query(
-      `UPDATE production_stages SET status='NOT_STARTED', stale=true, needs_review=false, paused_run=false, outputs=NULL, reasoning='', error=NULL, job_id=NULL, updated_at=now() WHERE id=$1`,
-      [s.id]);
+    if (!set.has(s.stage_key) || plannedSkip(s) || s.status === 'NOT_STARTED') continue;
+    await resetStage(ctx, s);
     reset.push(s.stage_key);
   }
   if (reset.length) {

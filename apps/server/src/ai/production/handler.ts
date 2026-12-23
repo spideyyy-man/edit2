@@ -1,9 +1,9 @@
 import os from 'node:os';
-import { PermanentError, type Handler } from '../../jobs';
+import { PermanentError, settleExport, ShutdownError, TimeLimitError, type Handler } from '../../jobs';
 import { rethrowIfLimit, UsageLimitError } from '../../claude/controller';
 import { providersFor, type Providers } from '../../providers';
 import {
-  completeStage, failStage, getProduction, getStages, logEvent, pauseForMemory, pauseProduction, resumeProduction, upstreamOutputs,
+  completeStage, failStage, getProduction, getStages, logEvent, maybeAdvance, pauseForMemory, pauseProduction, resumeProduction, upstreamOutputs,
   type ExecCtx, type StageExecutor, type StageOutcome, type StageRegistry, type StageRow,
 } from './engine';
 import { isCrew } from '../crew/voice';
@@ -62,11 +62,15 @@ const MEMORY_BACKOFF_MIN = [2, 5, 10, 15, 30, 30];
  */
 export function buildProductionHandler(providers: Providers, registry: StageRegistry = defaultRegistry, freeMemBytes: () => number = os.freemem): Handler {
   return async (jc) => {
-    const { productionId, stageId } = jc.job.payload as { productionId: string; stageId: string };
+    const { productionId, stageId, version } = jc.job.payload as { productionId: string; stageId: string; version?: number };
     const production = await getProduction(jc, productionId);
     const [stage] = await jc.db.query<StageRow>('SELECT * FROM production_stages WHERE id=$1', [stageId]);
     if (!production || !stage) throw new PermanentError('Production or stage no longer exists');
-    if (stage.status !== 'PROCESSING') return { skipped: stage.status }; // cancelled or invalidated while queued
+    if (stage.status !== 'PROCESSING' || (version !== undefined && stage.version !== version)) { // cancelled or invalidated while queued
+      // Or finished by this very job, just before a crash kept the chain from going on.
+      if (stage.version === version && (stage.status === 'APPROVED' || stage.status === 'SKIPPED') && production.status === 'active') await maybeAdvance(jc, providers, production);
+      return { skipped: stage.status };
+    }
 
     const exec = registry[stage.stage_key];
     if (!exec) {
@@ -108,14 +112,22 @@ export function buildProductionHandler(providers: Providers, registry: StageRegi
       let outcome = await exec(ec);
       const critics = stage.requires_approval && !outcome.skip ? recipeFor(production.scenario)?.critics?.[stage.stage_key] ?? [] : [];
       if (critics.length) outcome = await critiqueAndRevise(ec, exec, outcome, critics);
-      await completeStage(jc, mine, stageId, outcome);
+      // Work cut off by the signal may have come back as a poorer result instead of an error.
+      if (jc.signal.aborted) throw jc.signal.reason;
+      await completeStage(jc, mine, stageId, outcome, version);
+      if (outcome.outputs?.exportId) { // the render may have failed before this step was marked done
+        const [x] = await jc.db.query<{ error: string | null }>(`SELECT error FROM exports WHERE id=$1 AND status='failed'`, [outcome.outputs.exportId]);
+        if (x) await settleExport(jc.db, String(outcome.outputs.exportId), x.error ?? 'The render failed.');
+      }
       return { stage: stage.stage_key, ok: true };
     } catch (e) {
+      if (jc.signal.reason instanceof ShutdownError) throw e; // the worker queues it again
       if (e instanceof UsageLimitError) {
-        await pauseProduction(jc, stageId, e);
+        await pauseProduction(jc, stageId, e, version);
         return { stage: stage.stage_key, paused: true };
       }
-      await failStage(jc, stageId, e instanceof Error ? e.message : String(e));
+      const cause = jc.signal.reason instanceof TimeLimitError ? jc.signal.reason : e;
+      await failStage(jc, stageId, cause instanceof Error ? cause.message : String(cause), version);
       return { stage: stage.stage_key, failed: true };
     }
   };

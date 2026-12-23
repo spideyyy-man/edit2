@@ -294,7 +294,7 @@ export function blueprintProblems(c: CreativeConcept, targetSec: number, caps: C
   return out;
 }
 
-const CREATIVE_MODEL = 'claude-opus-5-5';
+const CREATIVE_MODEL = 'claude-opus-5-6';
 
 /**
  * Plans an idea-only production. One rewrite is allowed when the first draft breaks the contract;

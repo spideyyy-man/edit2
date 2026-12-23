@@ -304,7 +304,7 @@ describe('researcher', () => {
     stubFetch();
     const run = vi.fn(async () => ({ ok: true, text: '{"pick": 0}' }));
     await crewVisuals(execCtx({ claude: { run } }), { where: 'fake', lint: noLint, onlyScenes: [0], stock: [pexels('The sea breathes at dusk')] });
-    expect(run).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ model: 'claude-sonnet-5-5' }));
+    expect(run).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ model: 'claude-sonnet-5-6' }));
     const names = fs.readdirSync(path.join(film(), 'assets/scene-0/found')).sort();
     expect(names).toEqual(['credits.txt', expect.stringMatching(/^stock\.(mp4|mov)$/)]); // the extension comes from the probe, as for any download
     const stock = names[1]!;
