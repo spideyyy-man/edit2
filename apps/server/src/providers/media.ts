@@ -248,7 +248,8 @@ export function openAiTtsProvider(): TtsProvider {
  * Local, keyless TTS via a bundled Piper voice model. Reads text on stdin, writes a WAV, then transcodes
  * to the mp3 the caller expects. Fully offline — no API key, nothing leaves the machine.
  */
-export function piperTtsProvider(cfg: Config): TtsProvider {
+export function piperTtsProvider(cfg: Config, deps: { run?: typeof run } = {}): TtsProvider {
+  const exec = deps.run ?? run;
   const voiceName = path.basename(cfg.piperVoice).replace(/\.onnx$/i, '') || 'voice';
   return {
     name: `piper:${voiceName}`,
@@ -257,12 +258,13 @@ export function piperTtsProvider(cfg: Config): TtsProvider {
     async synthesize(req, outPath, cfg, signal) {
       await fsp.mkdir(path.dirname(outPath), { recursive: true });
       const wav = `${outPath.replace(/\.[^.]+$/, '')}.piper.wav`;
-      const args = ['-m', cfg.piperVoice, '-f', wav, '-q'];
+      const args = ['-m', cfg.piperVoice, '-f', wav]; // no -q: the piper-tts Python package has none and would speak it
       const espeak = path.join(path.dirname(cfg.piperPath), 'espeak-ng-data');
       if (await fsp.access(espeak).then(() => true, () => false)) args.push('--espeak_data', espeak);
       const text = req.text.replace(/\s+/g, ' ').trim().slice(0, 8000);
       try {
-        const r = await run(cfg.piperPath, args, {
+        const r = await exec(cfg.piperPath, args, {
+          env: { PYTHONUTF8: '1' }, // the Python package reads the text as UTF-8 on Windows too
           input: text, cwd: path.dirname(cfg.piperPath), signal, timeoutMs: Math.min(cfg.jobTimeoutMs, 10 * 60_000),
         });
         if (r.code !== 0) throw new Error(`Piper TTS failed: ${r.stderr.trim().split('\n').slice(-2).join(' | ') || `exit ${r.code}`}`);

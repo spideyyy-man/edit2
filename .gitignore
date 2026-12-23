@@ -7,6 +7,7 @@ test-results/
 playwright-report/
 apps/web/dist/
 # Local runtimes / models (large, machine-specific; reinstall per DEPLOYMENT.md)
+.tools/
 .piper/
 .sculta/
 .venv-whisper/

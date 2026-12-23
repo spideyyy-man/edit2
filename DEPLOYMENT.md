@@ -40,7 +40,7 @@ API keys, local Whisper, vision model, product name and upload limits can be set
 | `INLINE_WORKER` | no | true | set `false` on API when running a separate worker |
 | `WORKER_CONCURRENCY` | no | 2 | parallel jobs per worker |
 | `JOB_TIMEOUT_MIN` | no | 60 | per-job hard timeout |
-| `FFMPEG_PATH`, `FFPROBE_PATH`, `FFMPEG_THREADS` | no | ffmpeg, ffprobe, 0 | media tools |
+| `FFMPEG_PATH`, `FFPROBE_PATH`, `FFMPEG_THREADS` | no | `.tools/ffmpeg/` from `npm run setup`, then PATH; 0 | media tools |
 | `STORAGE` | no | local | `s3` stores media in an S3-compatible bucket (AWS S3, Cloudflare R2, MinIO…); `DATA_DIR/storage` becomes a local cache |
 | `S3_BUCKET`, `S3_REGION` | with s3 | —, auto | bucket and region (`auto` for R2) |
 | `S3_ENDPOINT`, `S3_FORCE_PATH_STYLE` | with non-AWS s3 | —, false | custom endpoint (R2/MinIO); path-style for MinIO |
@@ -49,13 +49,13 @@ API keys, local Whisper, vision model, product name and upload limits can be set
 | `STORAGE_CACHE_DAYS` | no | 3 | S3 mode: local cached copies unused this long are evicted |
 | `SETTINGS_KEY` | prod | key file in DATA_DIR | 32-byte base64 key that encrypts API keys saved on the Settings page (`node -e "console.log(crypto.randomBytes(32).toString('base64'))"`). Keep it out of the DB backups |
 | `OPENAI_API_KEY` | optional | — | enables Whisper transcription |
-| `WHISPER_PYTHON`, `WHISPER_MODEL` | optional | —, base | local faster-whisper instead of OpenAI. That interpreter also runs the film crew's audio tools, which need `scipy` and `soxr` (`pip install scipy soxr`), and the face check that keeps the speaker in frame in vertical and square cuts, which needs `opencv-python-headless` (without it framing stays centred) |
-| `YT_DLP_PATH` | no | `yt-dlp` on PATH, then `python -m yt_dlp` | imports YouTube links in Clips; `off` disables them |
+| `WHISPER_PYTHON`, `WHISPER_MODEL` | optional | auto-detect `.venv-whisper/` (made by `npm run setup`), base | local faster-whisper instead of OpenAI. That interpreter also runs the film crew's audio tools, which need `scipy` and `soxr` (`pip install scipy soxr`), and the face check that keeps the speaker in frame in vertical and square cuts, which needs `opencv-python-headless` (without it framing stays centred) |
+| `YT_DLP_PATH` | no | `.tools/yt-dlp/` from `npm run setup`, then PATH, then `python -m yt_dlp` | imports YouTube links in Clips; `off` disables them |
 | `CLOUD_RENDER_REPO` | no | — | private GitHub repository (`owner/name`) for cloud renders, prepared with `npm run cloud:setup`. The server needs the GitHub CLI (`gh`), signed in with access to it |
 | `SAMPLES_DIR` | no | DATA_DIR/samples | instrument sample banks for the composer (about 1.4 GB, CC0/CC-BY); fill it with `npx tsx apps/server/scripts/fetch-samples.mts all` |
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | optional | —, claude-sonnet-5-5 | enables shot descriptions (or run keyless via the local Claude Code CLI) |
-| `PIPER_PATH`, `PIPER_VOICE` | optional | auto-detect `.piper/` | local, keyless TTS for generated narration (Piper binary + `.onnx` voice); used when no `OPENAI_API_KEY` |
-| `SCULTA_PATH` | optional | auto-detect `.sculta/` | [Sculta](https://github.com/wrong-nebula/sculta) 0.4.7, the 3D modeller crew scenes use for hero objects (`model3d`). Put the release's `sculta` (Linux, `sculta-linux-x86_64-musl.tar.gz`, sha256 `6372c368…107f29`) or `sculta.exe` (Windows, `sculta-windows-x86_64.zip`, sha256 `e3219806…30eea`) in `.sculta/`. It is GPL-3.0: EDIT2 only runs it as a separate program; an image that ships it must carry its licence and source link. Without it, scenes build their 3D in three.js alone |
+| `PIPER_PATH`, `PIPER_VOICE` | optional | auto-detect `.piper/`, then Piper in `.venv-whisper/` | local, keyless TTS for generated narration (Piper binary + `.onnx` voice); used when no `OPENAI_API_KEY` |
+| `SCULTA_PATH` | optional | auto-detect `.sculta/` | [Sculta](https://github.com/wrong-nebula/sculta) 0.4.7, the 3D modeller crew scenes use for hero objects (`model3d`). `npm run setup` puts the pinned release in `.sculta/`. It is GPL-3.0: EDIT2 only runs it as a separate program; an image that ships it must carry its licence and source link. Without it, scenes build their 3D in three.js alone |
 | `VISUAL_ENGINE` | optional | auto | AI-Production scene visuals: `render` (animated Three.js scenes), `image` (one still/card per scene), or `auto` (render when a Chromium is present, else image) |
 | `SCENE_HW_TIMEOUT_MS`, `SCENE_SW_TIMEOUT_MS` | optional | 45000, 90000 | per-scene render budgets: the renderer tries hardware WebGL within the first, then lean software WebGL within the second, then falls back to a still card — so a stalled GPU/GL context degrades gracefully instead of hanging |
 | `SCENE_AUTHOR_TIMEOUT_MS` | optional | 60000 | per-scene budget for Claude to author the Three.js scene code; a stalled generation is killed and falls back to a still |

@@ -1,0 +1,95 @@
+# A person with a new computer and only Node: get the code, run the launcher, use everything. On real clean machines.
+name: One run
+on:
+  push:
+    paths:
+      - .github/workflows/one-run.yml
+      - scripts/**
+      - '*.bat'
+      - '*.sh'
+      - package.json
+      - package-lock.json
+      - apps/server/src/config.ts
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: one-run-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  one-run:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, start: '.\START_EDIT2.bat', stop: '.\STOP_EDIT2.bat' }
+          - { os: macos-latest, start: sh start.sh, stop: sh stop.sh }
+          - { os: ubuntu-latest, start: sh start.sh, stop: sh stop.sh }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: EDIT2 one run
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: EDIT2 one run
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: EDIT2 one run/package-lock.json
+      - name: Keep Python downloads where the cache finds them
+        run: Add-Content $env:GITHUB_ENV "UV_CACHE_DIR=$HOME/.uv-cache-edit2"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.uv-cache-edit2
+            ~/.cache/huggingface
+          key: one-run-${{ matrix.os }}-${{ hashFiles('EDIT2 one run/scripts/setup.mjs') }}
+          restore-keys: one-run-${{ matrix.os }}-
+      - name: Check mode changes nothing
+        run: |
+          node scripts/setup.mjs --check
+          if ($LASTEXITCODE -ne 1) { throw 'a fresh clone must be reported as not ready' }
+          if ((Test-Path .tools) -or (Test-Path node_modules)) { throw '--check wrote files' }
+          exit 0
+      - name: First run
+        run: ${{ matrix.start }}
+      - name: Everything was set up, and each tool does its job
+        run: |
+          node scripts/setup.mjs --check
+          if ($LASTEXITCODE -ne 0) { throw 'setup is not complete' }
+          node --import tsx scripts/prove-tools.mts
+      - name: Second run is quick and starts nothing twice
+        run: |
+          $before = Get-Content data/edit2-server.pid
+          $took = Measure-Command { ${{ matrix.start }} | Tee-Object -Variable said | Out-Host }
+          if ($LASTEXITCODE -ne 0) { throw 'the second run failed' }
+          if (-not ($said -match 'already running')) { throw 'it did not see the running server' }
+          if ((Get-Content data/edit2-server.pid) -ne $before) { throw 'it started a second server' }
+          if ($took.TotalSeconds -gt 20) { throw "it took $($took.TotalSeconds) s" }
+      - name: Stop, and the port is free
+        run: |
+          ${{ matrix.stop }}
+          if ($LASTEXITCODE -ne 0) { throw 'stopping failed' }
+          node -e "require('net').createServer().on('error', e => { console.error(e.message); process.exit(1) }).listen(8799, '127.0.0.1', () => process.exit(0))"
+      - name: Starting again downloads nothing
+        run: |
+          ${{ matrix.start }} | Tee-Object -Variable said
+          if ($LASTEXITCODE -ne 0) { throw 'the restart failed' }
+          if ($said -match 'Downloading|could not be set up') { throw 'it set something up again' }
+          ${{ matrix.stop }}
+      - name: Logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: one-run-${{ matrix.os }}
+          path: |
+            EDIT2 one run/logs/
+            EDIT2 one run/.tools/installed.json
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 5

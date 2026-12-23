@@ -1,6 +1,14 @@
 @echo off
-REM Safely stops the EDIT2 server that START_EDIT2.bat launched (and nothing else).
+REM Stops the EDIT2 server that START_EDIT2.bat started, and nothing else.
 title EDIT2 Stop
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\stop.ps1"
+where node >nul 2>nul
+if errorlevel 1 (
+  echo EDIT2 needs Node.js 22 or newer. Install the LTS version from https://nodejs.org and double-click this file again.
+  if not defined CI pause
+  exit /b 1
+)
+node "%~dp0scripts\launch.mjs" stop
+set RC=%errorlevel%
 echo.
-pause
+if not defined CI pause
+exit /b %RC%

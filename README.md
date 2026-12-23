@@ -6,24 +6,44 @@ cut, caption, add graphics, mix, check and export a real MP4. Every AI/rule deci
 editable. Built as an isolated fork of the proven `EDIT` engine; see **`EDIT2_HANDOFF.md`** for exactly
 what works, what is scaffolded, and what is blocked.
 
-## Run locally (Windows, one click)
+## Run it
 
-**Double-click `START_EDIT2.bat`** — it checks Node/ffmpeg/Claude, does first-run setup, starts the
-server, waits for health, and opens `http://127.0.0.1:8799`. Then `STOP_EDIT2.bat` / `EDIT2_STATUS.bat`.
+You need a computer with about 5 GB free, an internet connection for the first run, and a Claude account.
 
-Requirements: Node 22+, ffmpeg/ffprobe on PATH (or `FFMPEG_PATH`/`FFPROBE_PATH`), and the `claude` CLI
-installed & signed in for AI features (the manual editor works without it).
+1. Install **Node.js 22 or newer** (the LTS version) from [nodejs.org](https://nodejs.org).
+2. Get EDIT2: on GitHub choose **Code → Download ZIP** and unpack it, or `git clone` it.
+3. Start it:
+   - **Windows**: double-click `START_EDIT2.bat`.
+   - **macOS and Linux**: open a terminal in the folder and run `sh start.sh`.
+4. The first start downloads what is missing (up to 1.5 GB) and takes several minutes. Then your browser opens EDIT2.
+   Create your account there; the first one is the administrator.
+5. Go to **Settings → Your Claude** and sign in.
 
-### Manual / cross-platform
+| | Windows | macOS and Linux |
+|---|---|---|
+| Stop | `STOP_EDIT2.bat` | `sh stop.sh` |
+| Check what works | `EDIT2_STATUS.bat` | `node scripts/launch.mjs status` |
+
+After getting a newer version, stop and start EDIT2: it updates its packages and the web app by itself.
+
+### What the setup installs
+
+Setup uses what your computer already has and fetches the rest into the EDIT2 folder, without administrator rights: ffmpeg,
+Claude Code, Python with the transcription tools, a voice (Piper), yt-dlp and Sculta. The browser for rendering scenes and the
+speech model go to `.cache` in your home folder. If an optional tool cannot be installed, EDIT2 still starts, and the window says
+which feature is missing and what to do. Run `npm run setup` to try again, or `npm run setup -- --check` to only look.
+
+Each download is a fixed version from its project's own site. ffmpeg, yt-dlp, Sculta, uv (which installs Python) and the voice are
+checked against the sha256 in `scripts/setup.mjs`; npm, uv and HyperFrames check or fetch the rest their own way.
+
+### For development
 ```bash
-npm install
-npm run build          # builds the web app into apps/web/dist
+npm run setup
 npm start              # API + inline worker + built UI on http://127.0.0.1:8799
-# or, for development with hot reload:
-npm run dev            # API on :8799, Vite on :5273 (proxies /api)
+npm run dev            # or with hot reload: API on :8799, Vite on :5273 (proxies /api)
 ```
 
-With no `DATABASE_URL`, an embedded Postgres (PGlite) is created under `./data`. First start takes ~1 minute while it initialises. Internal package scope is `@cutroom/*`; brand is `BRAND_NAME` (default `EDIT2`).
+With no `DATABASE_URL`, an embedded Postgres (PGlite) is created under `./data`. Its first start takes about a minute. Internal package scope is `@cutroom/*`; brand is `BRAND_NAME` (default `EDIT2`).
 
 ## Your own Claude
 
@@ -42,7 +62,7 @@ Sign-ins are kept in `DATA_DIR/claude/<user id>`, one folder per person.
 
 **Clips** turns one long video into captioned vertical reels. Upload a file, paste a YouTube link or a direct `https` link to a
 video. Claude picks the moments from the transcript (simple rules do it when Claude is not connected); you approve, change or
-dismiss each one and make the reels. It needs transcription, and YouTube links need `yt-dlp` (`pip install yt-dlp`, or set `YT_DLP_PATH`).
+dismiss each one and make the reels. It needs transcription, and YouTube links need `yt-dlp`; setup installs both.
 
 ## Cloud rendering (optional)
 

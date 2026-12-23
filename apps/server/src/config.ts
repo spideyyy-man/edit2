@@ -1,9 +1,39 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertIsolated } from './isolation';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+
+/**
+ * Lets this process, and everything it starts, find the tools scripts/setup.mjs put in `.tools`. They go before PATH,
+ * because setup installs one only when PATH has none that is good enough. Claude Code goes after it: a person's own
+ * installation keeps itself up to date.
+ */
+export function localToolsPath(base: string, current: string, home = os.homedir()): string {
+  const tools = path.join(base, '.tools');
+  const claude = path.join(tools, 'claude/node_modules', process.platform === 'win32' ? '@anthropic-ai/claude-code/bin' : '.bin');
+  const have = current.split(path.delimiter);
+  const add = (dirs: string[]) => dirs.filter((d) => !have.includes(d) && fs.existsSync(d));
+  return [...add([path.join(tools, 'ffmpeg'), path.join(tools, 'yt-dlp')]), ...have, ...add([path.join(home, '.local/bin'), claude])].filter(Boolean).join(path.delimiter);
+}
+
+/**
+ * The browser setup fetched for HyperFrames, for offline scene rendering on a computer without Playwright's own
+ * Chromium (which sceneRender.ts finds, and prefers, by itself).
+ */
+function detectChrome(): string {
+  const fromEnv = process.env.CHROME_PATH ?? process.env.PLAYWRIGHT_CHROME_PATH;
+  if (fromEnv !== undefined) return fromEnv;
+  const list = (dir: string) => { try { return fs.readdirSync(dir); } catch { return []; } };
+  const home = os.homedir();
+  const playwright = [process.env.PLAYWRIGHT_BROWSERS_PATH ?? '', ...['AppData/Local', '.cache', 'Library/Caches'].map((d) => path.join(home, d, 'ms-playwright'))];
+  if (playwright.some((d) => d && list(d).some((e) => e.startsWith('chromium')))) return '';
+  const shells = path.join(process.env.HYPERFRAMES_CACHE_DIR ?? path.join(home, '.cache/hyperframes'), 'chrome/chrome-headless-shell');
+  return list(shells).flatMap((v) => list(path.join(shells, v)).map((d) => path.join(shells, v, d, process.platform === 'win32' ? 'chrome-headless-shell.exe' : 'chrome-headless-shell')))
+    .find((p) => fs.existsSync(p)) ?? '';
+}
 
 /**
  * Local, keyless speech-to-text runs faster-whisper in a Python interpreter. If WHISPER_PYTHON is not
@@ -20,16 +50,16 @@ function detectWhisperPython(): string {
 }
 
 /**
- * Local, keyless text-to-speech via a bundled Piper binary + voice model. If PIPER_PATH is not set,
- * auto-detect a `.piper` folder in the repo root (the Piper executable and the first .onnx voice in it),
+ * Local, keyless text-to-speech via Piper + a voice model. If PIPER_PATH is not set, auto-detect the Piper executable
+ * in a `.piper` folder in the repo root, or the one setup installs in `.venv-whisper`, and the first .onnx voice in `.piper`,
  * so generated narration can be voiced offline with no API key. Empty = no local TTS (narration stays
  * a written script unless an OpenAI key is set).
  */
 function detectPiper(): { path: string; voice: string } {
   const binFromEnv = process.env.PIPER_PATH;
-  const candidates = binFromEnv ? [binFromEnv] : ['.piper/piper/piper.exe', '.piper/piper/piper', '.piper/piper.exe', '.piper/piper'].map((r) => path.join(root, r));
+  const candidates = binFromEnv ? [binFromEnv] : ['.piper/piper/piper.exe', '.piper/piper/piper', '.piper/piper.exe', '.piper/piper', '.venv-whisper/Scripts/piper.exe', '.venv-whisper/bin/piper'].map((r) => path.join(root, r));
   let bin = '';
-  for (const p of candidates) { try { if (fs.existsSync(p)) { bin = p; break; } } catch { /* ignore */ } }
+  for (const p of candidates) { try { if (fs.statSync(p).isFile()) { bin = p; break; } } catch { /* ignore */ } }
   let voice = process.env.PIPER_VOICE ?? '';
   if (bin && !voice) {
     try {
@@ -176,7 +206,7 @@ export interface Config {
   visualEngine: string;
   /**
    * Chromium executable for offline scene rendering. Empty = auto-resolve (Playwright's bundled
-   * browser, or any installed ms-playwright chrome build). Never a remote download at render time.
+   * browser, any installed ms-playwright chrome build, or HyperFrames' browser). Never a remote download at render time.
    */
   chromePath: string;
   storage: 'local' | 's3';
@@ -186,6 +216,7 @@ export interface Config {
 }
 
 export function loadConfig(overrides: Partial<Config> = {}): Config {
+  process.env.PATH = localToolsPath(root, process.env.PATH ?? '');
   const env = (process.env.NODE_ENV as Config['env']) ?? 'development';
   const dataDir = path.resolve(process.env.DATA_DIR ?? path.join(root, 'data'));
   const cfg: Config = {
@@ -243,7 +274,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     pexelsApiKey: process.env.PEXELS_API_KEY ?? '',
     jamendoClientId: process.env.JAMENDO_CLIENT_ID ?? '',
     visualEngine: (process.env.VISUAL_ENGINE ?? 'auto').toLowerCase(),
-    chromePath: process.env.CHROME_PATH ?? process.env.PLAYWRIGHT_CHROME_PATH ?? '',
+    chromePath: detectChrome(),
     storage: process.env.STORAGE === 's3' ? 's3' : 'local',
     s3: {
       bucket: process.env.S3_BUCKET ?? '',

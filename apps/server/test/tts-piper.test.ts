@@ -12,6 +12,25 @@ import { piperTtsProvider, selectTtsProvider } from '../src/providers/media';
 const cfg = loadConfig({ openaiApiKey: '', kokoroPython: '' }); // Kokoro, when installed, is chosen before Piper
 const havePiper = !!cfg.piperPath && !!cfg.piperVoice;
 
+describe('how Piper is started', () => {
+  it('passes nothing the piper-tts Python package would read aloud, and asks it for UTF-8', async () => {
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'piper-args-'));
+    const calls: { args: string[]; opts: { env?: Record<string, string>; input?: unknown } }[] = [];
+    const run = (async (_bin: string, args: string[], opts: object) => {
+      calls.push({ args, opts });
+      return { code: 1, stdout: '', stdoutBuf: Buffer.alloc(0), stderr: 'stopped here' };
+    }) as never;
+    try {
+      const c = { ...cfg, piperPath: path.join(dir, 'piper.exe'), piperVoice: path.join(dir, 'v.onnx') };
+      await expect(piperTtsProvider(c, { run }).synthesize({ text: 'Hé  là' }, path.join(dir, 'out.mp3'), c, AbortSignal.timeout(5000))).rejects.toThrow('stopped here');
+      expect(calls[0]!.args).toEqual(['-m', c.piperVoice, '-f', path.join(dir, 'out.piper.wav')]);
+      expect(calls[0]!.opts).toMatchObject({ env: { PYTHONUTF8: '1' }, input: 'Hé là' });
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe.skipIf(!havePiper)('local Piper TTS (keyless)', () => {
   it('is selected when no OpenAI key is set, and is marked local (not remote)', () => {
     const tts = selectTtsProvider(cfg)!;
