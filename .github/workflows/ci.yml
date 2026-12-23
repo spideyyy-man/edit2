@@ -140,3 +140,35 @@ jobs:
             test-results/e2e/
           if-no-files-found: ignore
           retention-days: 5
+
+  # The production image (Dockerfile, used by render.yaml): it builds, starts, and takes its first account with the setup code.
+  container:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ci-only
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker build -t edit2 .
+      - name: Start it and create the first account
+        run: |
+          docker run -d --name edit2 --network host -e SETTINGS_KEY="$(openssl rand -hex 32)" \
+            -e DATABASE_URL=postgres://postgres:ci-only@127.0.0.1:5432/postgres edit2
+          curl -sSf --retry 60 --retry-delay 2 --retry-all-errors http://127.0.0.1:8787/api/health && echo
+          code=$(docker exec edit2 cat /data/setup-code.txt)
+          register() {
+            curl -sS -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -H 'X-Requested-With: cutroom' \
+              -d "{\"email\":\"owner@example.com\",\"password\":\"a-long-test-password\"$1}" http://127.0.0.1:8787/api/auth/register
+          }
+          test "$(register '')" = 403
+          test "$(register ",\"setupCode\":\"$code\"")" = 200
+          curl -sSf http://127.0.0.1:8787/ | grep -q '<div id="root"'
+      - if: failure()
+        run: docker logs edit2

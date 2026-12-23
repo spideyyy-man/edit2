@@ -134,8 +134,8 @@ test('editor journey: upload → sync → rough cut → captions → graphics �
   await page.getByRole('link', { name: 'Team' }).click();
   await page.getByPlaceholder('name@company.com').fill('e2e-editor@example.com');
   await page.getByRole('button', { name: 'Create invite link' }).click();
-  await expect(page.getByLabel('Invite link')).toHaveValue(/\/invite\/[\w-]{40,}$/);
-  const link = await page.getByLabel('Invite link').inputValue();
+  await expect(page.getByLabel('Invite link', { exact: true })).toHaveValue(/\/invite\/[\w-]{40,}$/);
+  const link = await page.getByLabel('Invite link', { exact: true }).inputValue();
   const mate = await browser.newContext();
   const mp = await mate.newPage();
   await mp.goto(link);

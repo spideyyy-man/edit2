@@ -7,3 +7,14 @@ apps/web/dist
 .git
 .env
 *.log
+.env.*
+!.env.example
+.venv-whisper
+.piper
+.sculta
+.beads
+.serena
+.superpowers
+.impeccable
+.playwright-mcp
+e2e-artifacts
