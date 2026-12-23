@@ -100,10 +100,17 @@ jobs:
           if-no-files-found: ignore
           retention-days: 5
 
-  # The crew film's approval screens and the "Your Claude" card in a real browser at desktop and phone widths (stand-ins: no Claude).
+  # In a real browser at desktop and phone widths: the approval screens and the "Your Claude" card (stand-ins: no Claude),
+  # and the whole editor journey from upload to export.
   browser:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: screens, specs: e2e/crew-screens.spec.ts e2e/own-claude.spec.ts }
+          - { name: journey, specs: e2e/journey.spec.ts }
     steps:
       - uses: actions/checkout@v4
         with:
@@ -119,15 +126,15 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npx playwright install --with-deps chromium
       - run: npm run build
-      - name: Approval screens and the Your Claude card
-        run: npx playwright test e2e/crew-screens.spec.ts e2e/own-claude.spec.ts
+      - name: Browser tests (${{ matrix.name }})
+        run: npx playwright test ${{ matrix.specs }}
         env:
           E2E_CHANNEL: chromium
       - name: Screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: crew-screens
+          name: browser-${{ matrix.name }}
           path: |
             e2e-artifacts/
             test-results/e2e/
