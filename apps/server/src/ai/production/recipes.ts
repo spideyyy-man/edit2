@@ -111,6 +111,9 @@ export const RECIPES: Record<Exclude<Scenario, 'empty'>, Recipe> = {
   },
 };
 
+/** A film the crew makes from a finished recording: its words are the script, so there is no script stage to approve. */
+export const CREW_RECORDING_STAGES = ['transcribe', ...RECIPES.idea_only.stages.filter((k) => k !== 'script')];
+
 export function recipeFor(s: Scenario): Recipe | null {
   return s === 'empty' ? null : RECIPES[s];
 }

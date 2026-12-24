@@ -39,6 +39,76 @@ export async function alignLine(
   }
 }
 
+type Said = { text: string; start: number; end: number };
+const UNSPACED = /[\u0E00-\u0EFF\u1000-\u109F\u1780-\u17FF\u2E80-\u9FFF\uF900-\uFAFF]/; // as in align_words.py
+/** Text as it is compared with speech: letters and digits only, lowercase. */
+export const plain = (t: string): string => t.toLowerCase().replace(/[^\p{L}\p{N}\p{M}]/gu, '');
+/** The text's words, or its characters when the script writes no spaces. */
+const units = (t: string): string[] => (UNSPACED.test(t) ? [...t] : t.split(/\s+/)).filter(plain);
+/** Parts of a phrase timed over its span by their length. */
+export function spread(parts: string[], start: number, end: number): Said[] {
+  const total = parts.reduce((n, p) => n + p.length, 0) || 1;
+  let seen = 0;
+  const at = () => start + ((end - start) * seen) / total;
+  return parts.map((text) => { const from = at(); seen += text.length; return { text, start: from, end: at() }; });
+}
+
+/** How much of the recording is kept around a line, where nothing else is said (s). */
+const LINE_PAD = 0.25;
+
+/**
+ * Finds each narration line in a recording of someone reading them in order: where to cut it out, and its words (the
+ * script's own spelling) with times from that cut. A line read twice gives its last take, and what is said between lines
+ * is left out. `missing` lists the lines of which less than half was heard.
+ */
+export function linesInRecording(texts: string[], heard: Said[], durationSec: number): { lines: { start: number; end: number; words: Words }[]; missing: number[] } {
+  const said = heard.filter((w) => plain(w.text)).flatMap((w) => (UNSPACED.test(w.text) ? spread(units(w.text), w.start, w.end) : [w]));
+  const perLine = texts.map(units);
+  const script = perLine.flat().map(plain), keys = said.map((w) => plain(w.text));
+  // Longest common subsequence, read back from the end so the last take wins.
+  const best = Array.from({ length: script.length + 1 }, () => new Uint16Array(keys.length + 1));
+  script.forEach((x, i) => keys.forEach((y, j) => { best[i + 1]![j + 1] = x === y ? best[i]![j]! + 1 : Math.max(best[i]![j + 1]!, best[i + 1]![j]!); }));
+  const at: number[] = new Array(script.length).fill(-1);
+  for (let i = script.length, j = keys.length; i && j;) {
+    if (script[i - 1] === keys[j - 1]) at[--i] = --j;
+    else if (best[i - 1]![j]! >= best[i]![j - 1]!) i--;
+    else j--;
+  }
+
+  const lines: { start: number; end: number; words: Words }[] = [], missing: number[] = [];
+  let k = 0, free = 0; // the next script unit, and the next heard word no line has taken
+  perLine.forEach((parts, line) => {
+    const hits = at.slice(k, (k += parts.length));
+    const found = hits.filter((h) => h >= 0);
+    if (!found.length || found.length < parts.length / 2) { missing.push(line); return; }
+    // Words heard wrong at either end of the line still belong to it, up to the lines beside it.
+    const next = at.slice(k).find((h) => h >= 0) ?? said.length;
+    const lo = Math.max(free, found[0]! - hits.indexOf(found[0]!));
+    const hi = Math.min(next - 1, found.at(-1)! + (hits.length - 1 - hits.indexOf(found.at(-1)!)));
+    free = hi + 1;
+    const from = said[lo]!.start, to = Math.max(said[hi]!.end, from + 0.05);
+    const start = lo ? Math.min(from, Math.max(from - LINE_PAD, (said[lo - 1]!.end + from) / 2)) : Math.max(0, from - LINE_PAD);
+    const end = said[hi + 1] ? Math.max(to, Math.min(to + LINE_PAD, (to + said[hi + 1]!.start) / 2)) : Math.max(to, Math.min(durationSec, to + LINE_PAD));
+
+    const words: Said[] = [];
+    for (let i = 0; i < parts.length;) {
+      if (hits[i]! >= 0) { words.push({ ...said[hits[i]!]!, text: parts[i]! }); i++; continue; }
+      let run: string[] = [];
+      while (i < parts.length && hits[i]! < 0) run.push(parts[i++]!);
+      let a = words.at(-1)?.end ?? from, b = i < parts.length ? said[hits[i]!]!.start : to;
+      if (b - a < 0.05 * run.length) { // no room between the heard words: share the time of the one beside it
+        const beside = words.pop();
+        if (beside) { run = [beside.text, ...run]; a = beside.start; b = Math.max(b, beside.end); }
+        else if (i < parts.length) { run.push(parts[i]!); b = said[hits[i]!]!.end; i++; }
+      }
+      words.push(...spread(run, a, b));
+    }
+    const r3 = (n: number) => Math.round(n * 1000) / 1000;
+    lines.push({ start, end, words: words.map((w, i) => ({ id: `l${line}w${i}`, text: w.text, start: r3(Math.max(0, w.start - start)), end: r3(Math.max(w.end, w.start + 0.01) - start) })) });
+  });
+  return { lines, missing };
+}
+
 /** Starts a fresh `audio/voice` for this voicing, so lines of an earlier, longer script do not linger. */
 export async function resetVoiceDir(film: string): Promise<string> {
   const dir = path.join(film, 'audio', 'voice');

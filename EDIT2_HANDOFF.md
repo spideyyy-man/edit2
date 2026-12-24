@@ -226,8 +226,8 @@ code is **sanitised** (no network/import/eval/HTML-injection) and runs in the Ch
 2. **Stock photos & clips** are real via **Pexels** (`PEXELS_API_KEY`) and **music** via **Jamendo** CC
    (`JAMENDO_CLIENT_ID`) — searched/selected in the workspace, licence recorded. Music/SFX *generation* and
    generative *video* remain unavailable (scenes use image cards / footage / stock clips / graphics).
-3. The AI→Manual handoff is one-way today (compose writes the project timeline; open it in Manual
-   Studio to fine-tune). A round-trip back into a running production is not implemented.
+3. Hand edits do not flow back into a running production's stages. *Back to the automatic film* on the
+   timeline undoes them in one step (the edit is kept as a version).
 4. Remote image generation (Pollinations) is implemented but off by default; no in-UI toggle yet
    (set `MEDIA_REMOTE_ENABLED=true`).
 5. Post-start media management is implemented (add/remove/role/preview in the workspace, then "Re-run"

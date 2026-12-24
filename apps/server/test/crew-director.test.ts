@@ -106,6 +106,23 @@ describe('crewConcept', () => {
     await expect(crewConcept(execCtx(), { where: 'fake', fixtures })).rejects.toThrow(/Learn:[\s\S]*Avoid:/);
   });
 
+  it('films a finished recording: its length is the target, and its words must be the narration', async () => {
+    briefs.length = 0;
+    const film = (text: string) => {
+      const ec = execCtx();
+      const db = ec.ctx.db as unknown as { query: (sql: string) => Promise<unknown[]> }, before = db.query;
+      db.query = async (sql) => sql.includes('FROM transcripts') ? [{ asset_id: 'r', segments: [{ start: 0, end: 8, text }] }]
+        : sql.includes('FROM assets') ? [{ id: 'r', kind: 'audio', role: 'voiceover', status: 'ready', metadata: { duration: 8 } }] : before(sql);
+      ec.production = { ...ec.production, scenario: 'audio_only' };
+      return ec;
+    };
+    const said = JSON.parse(fs.readFileSync(path.join(DEFAULT, 'director/brief/blueprint.json'), 'utf8')).scenes.map((s: any) => s.narration ?? '').join(' ');
+    const r = await crewConcept(film(said.toUpperCase()), { where: 'fake' }); // case and punctuation are the transcriber's
+    expect(r.outputs.capabilities).toMatchObject({ tts: "the person's own recording" });
+    expect(briefs[0]).toMatchObject({ targetDurationSec: 8, recording: { durationSec: 8, rule: expect.stringContaining('word for word') } });
+    await expect(crewConcept(film(`${said} And one more thing.`), { where: 'fake' })).rejects.toThrow(/not the recording word for word; it first differs at ".*And one more/);
+  });
+
   it('lets a usage limit through, so the production pauses', async () => {
     const claude = { runAgent: async () => { throw new UsageLimitError(new Date()); } } as unknown as ClaudeController;
     await expect(crewConcept(execCtx(claude), { where: 'local', preflight: () => ({ ok: true }) } as any)).rejects.toBeInstanceOf(UsageLimitError);

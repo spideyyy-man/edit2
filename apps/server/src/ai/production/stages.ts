@@ -39,7 +39,7 @@ import { crewQc } from '../crew/qc';
 import { brandFor } from './brand';
 import { ideaShotTimings, timingTotal, voicedText } from './ideaTiming';
 import { filmDir } from '../crew/film';
-import { alignVoiced, finishVoice, isCrew, resetVoiceDir, syncBlueprint } from '../crew/voice';
+import { alignVoiced, finishVoice, isCrew, linesInRecording, resetVoiceDir, spread, syncBlueprint } from '../crew/voice';
 import type { WordsFile } from '../crew/timeline';
 import { renderScore, sanitizeScore, varyScore } from '../../media/scoreSynth';
 import { composeProductionTimeline, ingestGenerated, projectFrame, type ComposeScene, type VisualItem } from './compose';
@@ -79,9 +79,9 @@ const META: Record<string, Meta> = {
  * deterministic intake classifier, so irrelevant stages are never forced on the user. Dependencies
  * are linear over the *applicable* stages, which keeps downstream invalidation exact.
  */
-export function planProductionStages(intake: IntakeResult): StageDef[] {
+export function planProductionStages(intake: IntakeResult, stages?: string[]): StageDef[] {
   const scenario = intake.scenario;
-  const keys = recipeFor(scenario)?.stages ?? [];
+  const keys = stages ?? recipeFor(scenario)?.stages ?? [];
   const plan = new Map(intake.stagePlan.map((s) => [s.key, s]));
   const hasSpeech = intake.stagePlan.find((s) => s.key === 'transcript')?.applies ?? false;
 
@@ -236,24 +236,29 @@ const analyze: StageExecutor = async (ec) => {
   };
 };
 
+/** Transcribes the assets that have no transcript yet and waits for it; returns what went wrong, if anything did. */
+async function transcribeMissing(ec: ExecCtx, list: AssetRow[]): Promise<Awaited<ReturnType<typeof jobErrors>>> {
+  const have = await ec.ctx.db.query<{ asset_id: string }>(
+    `SELECT t.asset_id FROM transcripts t JOIN assets a ON a.id=t.asset_id WHERE a.project_id=$1`, [ec.production.project_id]);
+  const haveSet = new Set(have.map((h) => h.asset_id));
+  const todo = list.filter((a) => a.status === 'ready' && !haveSet.has(a.id));
+  const jobs: string[] = [];
+  for (const a of todo)
+    jobs.push((await enqueue(ec.ctx, 'transcribe', { projectId: ec.production.project_id, assetId: a.id, dedupeKey: `transcribe:${a.id}`, maxAttempts: 1 })).id);
+  if (todo.length) await ec.log(`Transcribing ${todo.length} asset(s) with ${ec.providers.transcription!.name}…`);
+  await waitForJobs(ec.ctx, jobs, ec.signal); // captions depend on the transcript existing
+  return jobErrors(ec.ctx, jobs);
+}
+
 const transcribe: StageExecutor = async (ec) => {
   const list = await assets(ec.ctx, ec.production.project_id);
   const speechy = list.filter((a) => (a.kind === 'audio' || (a.kind === 'video' && a.metadata?.hasAudio)) && a.role !== 'music' && a.role !== 'sfx');
   if (!ec.providers.transcription) {
     return { outputs: { provider: null, transcribed: [] }, reasoning: ec.providers.status.transcription.reason, skip: true, skipReason: 'No transcription provider; import SRT/VTT to add a transcript.' };
   }
-  const have = await ec.ctx.db.query<{ asset_id: string }>(
-    `SELECT t.asset_id FROM transcripts t JOIN assets a ON a.id=t.asset_id WHERE a.project_id=$1`, [ec.production.project_id]);
-  const haveSet = new Set(have.map((h) => h.asset_id));
-  const todo = speechy.filter((a) => a.status === 'ready' && !haveSet.has(a.id));
-  const jobs: string[] = [];
-  for (const a of todo)
-    jobs.push((await enqueue(ec.ctx, 'transcribe', { projectId: ec.production.project_id, assetId: a.id, dedupeKey: `transcribe:${a.id}`, maxAttempts: 1 })).id);
-  await ec.log(`Transcribing ${todo.length} asset(s) with ${ec.providers.transcription.name}…`);
-  await waitForJobs(ec.ctx, jobs, ec.signal); // captions depend on the transcript existing
+  const trouble = await transcribeMissing(ec, speechy);
   const after = await ec.ctx.db.query<{ asset_id: string }>(
     `SELECT t.asset_id FROM transcripts t JOIN assets a ON a.id=t.asset_id WHERE a.project_id=$1`, [ec.production.project_id]);
-  const trouble = await jobErrors(ec.ctx, jobs);
   // Going on without a word of it would make a film with no captions and cuts blind to what is said.
   if (trouble && !after.length) throw new Error(`Transcription failed (${trouble}). Run this again, or import an SRT or VTT file first.`);
   if (trouble) await ec.log(`Transcription: ${trouble}`, 'warn');
@@ -291,6 +296,27 @@ const sync: StageExecutor = async (ec) => {
   }
   return { outputs: { ...pairs[0]!, pairs }, reasoning: `${said.join('\n')} Approve to use the clean audio.` };
 };
+
+/** The longest recording the crew films. shortcut: 3 min keeps it to about 20 scenes; raise it when longer crew films are worth their cost. */
+const CREW_RECORDING_MAX_SEC = 180;
+const spokenAudio = (list: AssetRow[]) => list.filter((a) => a.kind === 'audio' && a.status === 'ready' && a.role !== 'sfx' && !isMusicAsset(a));
+
+/** Whether the crew can make the film of this project's audio: one spoken recording, no track of the person's own to score it, and a transcriber. */
+export async function crewCanFilm(ctx: Ctx, providers: Providers, projectId: string): Promise<boolean> {
+  const made = await madeByStages(ctx, projectId);
+  const audio = (await assets(ctx, projectId)).filter((a) => a.kind === 'audio' && !made.has(a.id));
+  const sec = Number(audio[0]?.metadata?.duration) || 0;
+  return audio.length === 1 && spokenAudio(audio).length === 1 && sec > 0 && sec <= CREW_RECORDING_MAX_SEC && !!providers.transcription && !!ctx.cfg.whisperPython;
+}
+
+/** The finished recording a crew film is made from, and what it says. Null for a film from an idea. */
+export async function filmRecording(ec: ExecCtx): Promise<{ durationSec: number; text: string } | null> {
+  if (ec.production.scenario !== 'audio_only') return null;
+  const [a] = spokenAudio(await assets(ec.ctx, ec.production.project_id));
+  const text = ((a && (await transcriptsFor(ec.ctx, ec.production.project_id)).get(a.id)) ?? []).map((s) => s.text.trim()).join(' ').trim();
+  if (!a || !text) throw new Error('The recording this film is made from is gone, or nothing is said in it.');
+  return { durationSec: Number(a.metadata?.duration) || 0, text };
+}
 
 /** What an idea-only production can make on this machine right now (the blueprint is planned against it). */
 export async function ideaCapabilities(ec: Pick<ExecCtx, 'ctx' | 'providers'>): Promise<Capabilities> {
@@ -709,6 +735,8 @@ function scriptLines(ec: ExecCtx): string[] {
   return lines.length ? lines : [String(ec.upstream.script?.fullScript ?? '').trim()].filter(Boolean);
 }
 
+const AS_IT_IS = ' Your request was not applied: a recording is used as it is. Remove it from the project to have the script voiced instead.';
+
 /**
  * Voiceover: an uploaded one wins; otherwise the configured TTS voices the narration. A Kokoro failure
  * redoes the whole narration with Piper (when configured), so the film never mixes two voices.
@@ -718,17 +746,18 @@ export function voiceoverExecutor(deps: { select?: typeof selectTtsProvider; pip
     const { settings } = await projectFrame(run.ctx, run.production.project_id);
     const ec = { ...run, ctx: { ...run.ctx, cfg: withVoice(run.ctx.cfg, settings.voice) } };
     const list = await assets(ec.ctx, ec.production.project_id);
-    const made = await madeByStages(ec);
+    const made = await madeByStages(ec.ctx, ec.production.project_id);
     const uploaded = list.find((a) => a.role === 'voiceover' && a.status === 'ready' && !made.has(a.id));
     const cfg = ec.ctx.cfg;
     const tts = (deps.select ?? selectTtsProvider)(cfg);
     // A crew film is cut on its voiced lines' words (timing/words.json), so it voices the storyboard itself or stops here, saying why.
     if (isCrew(ec.production)) {
-      if (uploaded) throw new Error(`A crew film voices its storyboard line by line so the cuts land on the words, so it cannot use the uploaded voiceover "${uploaded.name}". Remove it from the project, then run this stage again.`);
+      const recording = ec.production.scenario === 'audio_only' ? spokenAudio(list).find((a) => !made.has(a.id)) : uploaded;
+      if (recording) return voiceRecording(ec, recording);
       if (!tts) throw new Error('A crew film needs a voice, and no text-to-speech is set up (Piper, Kokoro or OPENAI_API_KEY).');
       if (!cfg.whisperPython) throw new Error('A crew film needs word timings from local Whisper (set WHISPER_PYTHON), and none is installed.');
     }
-    if (uploaded) return { outputs: { assetId: uploaded.id, source: 'uploaded' }, reasoning: `Using uploaded voiceover "${uploaded.name}".${(await stageFeedback(ec)).length ? ' Your request was not applied: a recording is used as it is. Remove it from the project to have the script voiced instead.' : ''}` };
+    if (uploaded) return { outputs: { assetId: uploaded.id, source: 'uploaded' }, reasoning: `Using uploaded voiceover "${uploaded.name}".${(await stageFeedback(ec)).length ? AS_IT_IS : ''}` };
     if (!tts) {
       return {
         outputs: { source: 'unavailable' },
@@ -777,22 +806,58 @@ async function voiceScript(ec: ExecCtx, tts: TtsProvider, { rewrites, said }: Re
   }
 }
 
+/** The storyboard's narration lines, as they will be spoken. A crew film's brief takes the storyboard's revisions first. */
+async function linesToVoice(ec: ExecCtx, say = (t: string) => t): Promise<{ scene: number; text: string }[]> {
+  const scenes = ((ec.upstream.storyboard?.scenes ?? ec.upstream.script?.scenes ?? ec.upstream.concept?.scenes ?? []) as any[])
+    .map((s) => (s.narration ? { ...s, narration: say(String(s.narration)) } : s));
+  const todo = scenes.map((s, i) => ({ scene: Number.isFinite(s.index) ? Number(s.index) : i, text: String(s.narration ?? '').trim() })).filter((l) => l.text);
+  if (isCrew(ec.production)) {
+    if (!todo.length) throw new Error('A crew film is cut on its narration, and no storyboard scene has any. Request changes on the storyboard to give at least one scene a line.');
+    // The picture follows brief/blueprint.json, so it takes the storyboard's revisions before the voice speaks them.
+    if (await syncBlueprint(filmDir(ec.ctx.cfg, ec.production.id), scenes)) await ec.log('The film brief now follows the revised storyboard.');
+  }
+  return todo;
+}
+
+/** A crew film in the person's own voice: each narration line is cut out of their recording where it is said, with its words' times. */
+async function voiceRecording(ec: ExecCtx, recording: AssetRow): Promise<StageOutcome> {
+  const todo = await linesToVoice(ec);
+  if (!ec.providers.transcription) throw new Error(`Finding the lines in "${recording.name}" needs transcription, and none is available: ${ec.providers.status.transcription.reason}`);
+  const trouble = await transcribeMissing(ec, [recording]);
+  const segments = (await transcriptsFor(ec.ctx, ec.production.project_id)).get(recording.id) ?? [];
+  if (!segments.length) throw new Error(trouble ? `Transcription failed (${trouble}). Run this again.` : `Nothing is said in "${recording.name}".`);
+  const heard = segments.flatMap((s) => (s.words?.length ? s.words : spread(s.text.split(/\s+/).filter(Boolean), s.start, s.end)));
+  const { lines: cuts, missing } = linesInRecording(todo.map((l) => l.text), heard, Number(recording.metadata?.duration) || Infinity);
+  if (missing.length) {
+    const list = missing.slice(0, 3).map((k) => `line ${k + 1} ("${todo[k]!.text.slice(0, 80)}")`).join(', ');
+    throw new Error(`"${recording.name}" does not say ${list}${missing.length > 3 ? ` and ${missing.length - 3} more` : ''}. Record the storyboard's lines as written, or request changes on the storyboard so its lines are the ones you said.`);
+  }
+  const film = filmDir(ec.ctx.cfg, ec.production.id);
+  const dir = await resetVoiceDir(film);
+  const words: WordsFile = { lines: [] };
+  for (const [k, c] of cuts.entries()) {
+    await ec.progress(k / cuts.length);
+    await ffmpeg(ec.ctx.cfg, [...SAFE_INPUT, '-ss', c.start.toFixed(3), '-t', (c.end - c.start).toFixed(3), '-i', ec.ctx.storage.pathFor(recording.storage_key!),
+      '-vn', '-ac', '1', '-ar', '48000', '-c:a', 'pcm_s16le', path.join(dir, `line-${k}.wav`)], { signal: ec.signal, timeoutMs: 60_000 });
+    words.lines.push({ line: k, scene: todo[k]!.scene, durationSec: c.end - c.start, text: todo[k]!.text, words: c.words });
+  }
+  const files = await finishVoice(film, words);
+  return {
+    outputs: { assetId: recording.id, source: 'uploaded', lines: cuts.map((c, k) => ({ scene: todo[k]!.scene, offset: c.start, duration: c.end - c.start, text: todo[k]!.text })), wordsFile: 'timing/words.json', files },
+    reasoning: `Using your recording "${recording.name}": found all ${cuts.length} line(s) in it, so each shot cuts on your own words.${(await stageFeedback(ec)).length ? AS_IT_IS : ''}`,
+  };
+}
+
 /**
  * Idea-only narration, voiced LINE BY LINE so the edit can cut on the words: each storyboard line is
  * synthesised and measured, then the lines are joined into one narration asset. The stage records
  * where every line sits in that file; compose places one dialogue clip per shot from it.
  */
 async function voiceIdeaLines(ec: ExecCtx, tts: NonNullable<ReturnType<typeof selectTtsProvider>>, { rewrites, said }: Reworded): Promise<StageOutcome> {
-  const say = voicedText({ rewrites });
-  const scenes = ((ec.upstream.storyboard?.scenes ?? ec.upstream.script?.scenes ?? ec.upstream.concept?.scenes ?? []) as any[])
-    .map((s) => (s.narration ? { ...s, narration: say(String(s.narration)) } : s));
-  const todo = scenes.map((s, i) => ({ scene: Number.isFinite(s.index) ? Number(s.index) : i, text: String(s.narration ?? '').trim() })).filter((l) => l.text);
+  const todo = await linesToVoice(ec, voicedText({ rewrites }));
   const crew = isCrew(ec.production);
   const film = filmDir(ec.ctx.cfg, ec.production.id);
-  if (crew && !todo.length) throw new Error('A crew film is cut on its narration, and no storyboard scene has any. Request changes on the storyboard to give at least one scene a line.');
   if (!todo.length) return { outputs: { source: 'none' }, reasoning: 'No narration text to voice.', skip: true, skipReason: 'No narration text.' };
-  // The picture follows brief/blueprint.json, so it takes the storyboard's revisions before the voice speaks them.
-  if (crew && await syncBlueprint(film, scenes)) await ec.log('The film brief now follows the revised storyboard.');
   const dir = path.join(ec.ctx.cfg.tmpDir, `tts-${crypto.randomBytes(4).toString('hex')}`);
   await fsp.mkdir(dir, { recursive: true });
   try {
@@ -881,9 +946,9 @@ export async function scoreTake(ec: ExecCtx, take: number): Promise<StageOutcome
 }
 
 /** What the project's productions made: a run must not take it for the person's uploads. Stock they picked themselves is theirs. */
-async function madeByStages(ec: ExecCtx): Promise<Set<string>> {
-  const rows = await ec.ctx.db.query<{ asset_id: string }>(
-    `SELECT m.asset_id FROM production_assets m JOIN productions p ON p.id=m.production_id WHERE p.project_id=$1 AND m.stage_key<>'stock' AND m.asset_id IS NOT NULL`, [ec.production.project_id]);
+async function madeByStages(ctx: Ctx, projectId: string): Promise<Set<string>> {
+  const rows = await ctx.db.query<{ asset_id: string }>(
+    `SELECT m.asset_id FROM production_assets m JOIN productions p ON p.id=m.production_id WHERE p.project_id=$1 AND m.stage_key<>'stock' AND m.asset_id IS NOT NULL`, [projectId]);
   return new Set(rows.map((r) => r.asset_id));
 }
 
@@ -908,7 +973,7 @@ const music: StageExecutor = async (ec) => {
   const [kept] = decidedItems('music', ec.stage.outputs);
   if (kept?.decision === 'removed') return { outputs: ec.stage.outputs!, reasoning: 'No music, as you chose.' };
   if (kept && list.some((a) => a.id === kept.assetId)) return { outputs: ec.stage.outputs!, reasoning: 'Kept the track you approved.' };
-  const made = await madeByStages(ec);
+  const made = await madeByStages(ec.ctx, ec.production.project_id);
   const track = list.find((a) => a.kind === 'audio' && isMusicAsset(a) && !made.has(a.id));
   if (track) return { outputs: { assetId: track.id, source: 'uploaded' }, reasoning: `Using uploaded music "${track.name}".` };
   // Keyless ambient bed so an otherwise-silent GENERATED video (idea-only) is scored instead of mute.
@@ -950,7 +1015,7 @@ const broll: StageExecutor = async (ec) => {
   const lines = linesOnCut(await transcriptsFor(ec.ctx, pid), ranges);
   // The person's own B-roll comes first, placed on the lines it matches; stock is only searched when they uploaded none.
   const mainIds = new Set(main.map((v) => v.id));
-  const made = await madeByStages(ec);
+  const made = await madeByStages(ec.ctx, ec.production.project_id);
   // The cutaways the person approved or removed stay as they are; only the rest is made again.
   const decided = decidedItems('broll', ec.stage.outputs);
   const keepDecided = (why: string): StageOutcome => ({ outputs: { items: decided }, reasoning: `Kept the ${decided.length} cutaway(s) you decided on. ${why}` });
@@ -1236,7 +1301,7 @@ async function productionFindings(ec: ExecCtx, tl: import('@cutroom/shared').Tim
     out.push({ severity: 'info', code: 'music_captions', message: 'Captions were added to music-only content.', hint: 'Usually music videos have no captions.' });
 
   // Pacing vs the requested target duration.
-  const target = Number(settings.targetDurationSec ?? 0);
+  const target = scenario === 'audio_only' ? 0 : Number(settings.targetDurationSec ?? 0); // a recording sets its own length
   if (target > 0 && duration > 0 && (duration < target * 0.5 || duration > target * 1.75))
     out.push({ severity: 'info', code: 'pacing', message: `Final length ${duration.toFixed(1)}s differs from the ${target}s target.`, hint: 'Adjust scene durations or the target.' });
   if (duration > 0 && duration < 3)

@@ -101,6 +101,9 @@ test('crew approval screens: style frames, rhythm, scene note, edit at 1440x900 
       decision: 'changes', decided_by: 'Dana', decision_note: 'Shorter intro, and the logo a little bigger at the end.', decided_at: ago(30) }],
   } }));
 
+  await page.route(`**/api/productions/${PID}/stages/script/review`, (route) => route.fulfill({ json: view }));
+  await page.route('**/api/media/voices', (route) => route.fulfill({ json: { available: true, selected: 'amy', voices: ['amy', 'joe'] } }));
+
   // Tablet and laptop widths: nothing in the middle of the top bar runs under Team, Settings or Sign out.
   for (const w of [768, 1024, 1280, 1440, 1536, 1920]) {
     await page.setViewportSize({ width: w, height: 900 });
@@ -168,7 +171,35 @@ test('crew approval screens: style frames, rhythm, scene note, edit at 1440x900 
     await expect(page.getByText('changes asked by Dana')).toBeVisible();
     await expect(page.getByText(/Delivered to Acme, via WeTransfer/)).toBeVisible();
     await page.screenshot({ path: path.join(SHOTS, `crew-review-panel-${size}.png`) });
+
+    // The client's comment goes to a stage as a change request, in the person's words.
+    await page.getByRole('button', { name: 'Use in the film' }).click();
+    const comment = page.getByRole('dialog', { name: "Use the client's comments" });
+    await expect(comment.getByLabel('What should change?')).toHaveValue('Shorter intro, and the logo a little bigger at the end.');
+    await comment.getByLabel('Which stage makes the change?').selectOption('script');
+    await comment.getByLabel('What should change?').fill('A shorter intro.');
+    await page.screenshot({ path: path.join(SHOTS, `crew-client-comment-${size}.png`) });
+    const sent = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith(`/api/productions/${PID}/stages/script/review`));
+    await comment.getByRole('button', { name: 'Make the change' }).click();
+    expect((await sent).postDataJSON()).toMatchObject({ decision: 'changes', feedback: 'A shorter intro.' });
+    await expect(comment).toBeHidden();
+
+    // The voiceover stage: a voice to pick and hear, or the person's own recording.
+    await open('Voiceover');
+    await page.getByLabel('Voice', { exact: true }).selectOption('joe');
+    await expect(page.getByRole('button', { name: 'Make the voiceover with this voice' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Listen' })).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Use my own recording' })).toBeVisible();
+    await shoot(page, `voiceover-${size}`);
   }
+
+  // A hand-edited film offers the way back to the automatic one.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.route(`**/api/projects/${projectId}/automatic-film`, (route) => route.fulfill({ json: { version: { id: 'v', created_at: now, current: false } } }));
+  await page.goto(`/p/${projectId}/timeline`);
+  await page.getByRole('button', { name: 'Back to the automatic film' }).click();
+  await expect(page.getByRole('dialog', { name: 'Go back to the automatic film?' })).toBeVisible();
+  await page.screenshot({ path: path.join(SHOTS, 'back-to-automatic.png') });
 });
 
 test('item approvals: one cutaway, track and effect at a time, at 1440x900 and 390x844', async ({ page }) => {

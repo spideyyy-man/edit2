@@ -10,7 +10,8 @@ import { run } from '../src/media/ffmpeg';
 import { piperTtsProvider, type TtsProvider } from '../src/providers/media';
 import { createProductionRecord, getStages, type ExecCtx } from '../src/ai/production/engine';
 import { voiceoverExecutor } from '../src/ai/production/stages';
-import { alignLine, isCrew } from '../src/ai/crew/voice';
+import { alignLine, isCrew, linesInRecording } from '../src/ai/crew/voice';
+import { ingestGenerated } from '../src/ai/production/compose';
 import { filmDir, ownedFiles } from '../src/ai/crew/film';
 import type { WordsFile } from '../src/ai/crew/timeline';
 
@@ -66,6 +67,34 @@ describe.skipIf(!real.whisperPython)('align_words.py (fake whisper result)', () 
   it('reports no match when the heard words are not the script', async () => {
     const r = await fakeAlign('Two bulges, one spinning planet.', [{ start: 0, end: 1, text: 'thanks for watching', words: [{ text: 'thanks', start: 0, end: 0.3 }, { text: 'for', start: 0.3, end: 0.5 }, { text: 'watching', start: 0.5, end: 1 }] }]);
     expect(r.match).toBe(false);
+  });
+});
+
+/** `[text, start, end]` rows as heard words. */
+const heard = (...ws: [string, number, number][]) => ws.map(([text, start, end]) => ({ text, start, end }));
+
+describe('linesInRecording', () => {
+  it('cuts each line where it is said, taking the last take and leaving out what is said between lines', () => {
+    const { lines, missing } = linesInRecording(['The Moon pulls.', 'Two bulges rise.'], heard(
+      ['The', 1, 1.2], ['Moon', 1.2, 1.6], ['sorry', 2, 2.4], ['the', 5, 5.2], ['moon', 5.2, 5.6], ['pulls', 5.6, 6], ['okay', 7, 7.4], ['two', 9, 9.2], ['bulges', 9.2, 9.8], ['rise', 9.8, 10.2]), 10.3);
+    expect(missing).toEqual([]);
+    expect(lines.map((l) => [l.start, l.end].map((n) => Number(n.toFixed(2))))).toEqual([[4.75, 6.25], [8.75, 10.3]]);
+    expect(lines[0]!.words).toEqual([{ id: 'l0w0', text: 'The', start: 0.25, end: 0.45 }, { id: 'l0w1', text: 'Moon', start: 0.45, end: 0.85 }, { id: 'l0w2', text: 'pulls.', start: 0.85, end: 1.25 }]);
+  });
+
+  it('keeps the script\'s spelling, with times in order, where the transcript heard something else', () => {
+    const { lines } = linesInRecording(['Ask Siobhan about twenty tides'], heard(['Ask', 0, 0.3], ['Shivon', 0.3, 0.9], ['about', 0.9, 1.2], ['20', 1.2, 1.6], ['tides', 1.6, 2]), 2);
+    expect(lines[0]!.words.map((w) => [w.text, w.start, w.end])).toEqual([['Ask', 0, 0.3], ['Siobhan', 0.3, 0.9], ['about', 0.9, 1.2], ['twenty', 1.2, 1.6], ['tides', 1.6, 2]]);
+    // A word the transcript dropped shares its neighbour's time.
+    const dropped = linesInRecording(['We go out now'], heard(['We', 0, 0.4], ['go', 0.4, 1], ['now', 1, 1.4]), 1.4).lines[0]!.words;
+    expect(dropped.map((w) => w.text)).toEqual(['We', 'go', 'out', 'now']);
+    for (const [i, w] of dropped.entries()) { expect(w.end).toBeGreaterThan(w.start); if (i) expect(w.start).toBeGreaterThanOrEqual(dropped[i - 1]!.end); }
+  });
+
+  it('times an unspaced script by its characters, and names the lines nobody read', () => {
+    const { lines, missing } = linesInRecording(['大海有潮汐。', 'Never said here at all'], heard(['大海', 0, 1], ['有潮汐', 1, 2.5]), 3);
+    expect(lines[0]!.words.map((w) => w.text)).toEqual([...'大海有潮汐']);
+    expect(missing).toEqual([1]);
   });
 });
 
@@ -160,6 +189,29 @@ describe('crew voice', () => {
     }
     expect(prev).toBeLessThanOrEqual(line!.durationSec + 0.01);
   }, 300_000);
+
+  it('cuts the lines of an uploaded recording into the film instead of voicing them', async () => {
+    const { ec, prod } = await setup({ engine: 'crew' }, ['The Moon pulls.', '', 'Two bulges rise.']);
+    const file = path.join(ec.ctx.cfg.tmpDir, 'mine.wav');
+    execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=220:duration=8', file]);
+    const { assetId } = await ingestGenerated(ec.ctx, prod.project_id, file, 'mine', 'voiceover');
+    ec.providers = { ...ec.providers, transcription: { name: 'fake' } as never };
+    const words = heard(['the', 1, 1.3], ['moon', 1.3, 1.7], ['pulls', 1.7, 2.1], ['two', 5, 5.3], ['bulges', 5.3, 5.9], ['rise', 5.9, 6.4]);
+    await ec.ctx.db.query('INSERT INTO transcripts(asset_id, provider, source, text, segments) VALUES ($1,$2,$3,$4,$5)', [assetId, 'fake', 'real', '', JSON.stringify([{ start: 1, end: 6.4, text: words.map((w) => w.text).join(' '), words }])]);
+    const none = () => { throw new Error('no voice is needed'); };
+    const o = await voiceoverExecutor({ select: () => ({ name: 'fake', source: 'real', remote: false, synthesize: none }) as unknown as TtsProvider })(ec);
+    expect(o.outputs).toMatchObject({ assetId, source: 'uploaded', wordsFile: 'timing/words.json' });
+    const film = filmDir(ec.ctx.cfg, prod.id);
+    const file2 = JSON.parse(fs.readFileSync(path.join(film, 'timing/words.json'), 'utf8')) as WordsFile;
+    expect(file2.lines.map((l) => [l.line, l.scene, l.text])).toEqual([[0, 0, 'The Moon pulls.'], [1, 2, 'Two bulges rise.']]);
+    for (const l of file2.lines) {
+      const sec = Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', path.join(film, `audio/voice/line-${l.line}.wav`)]).toString());
+      expect(Math.abs(sec - l.durationSec)).toBeLessThan(0.02);
+    }
+    // A line nobody read stops the stage, naming it.
+    ec.upstream = { storyboard: { scenes: [{ index: 0, narration: 'A line about something else entirely.' }] } };
+    await expect(voiceoverExecutor()(ec)).rejects.toThrow('does not say line 1 ("A line about something else entirely.")');
+  }, 120_000);
 
   it('a production that is not a crew keeps today\'s output: no film folder, no word timings', async () => {
     const { ec, cfg, prod } = await setup({}, ['The Moon pulls the sea.']);

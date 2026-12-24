@@ -160,7 +160,7 @@ function upstreamOutputs(stages: StageRow[]): Record<string, Record<string, any>
  */
 function stageTimeoutMs(ctx: Ctx, production: ProductionRow, stageKey: string, stages: StageRow[]): number {
   const base = ctx.cfg.jobTimeoutMs;
-  if (production.scenario !== 'idea_only') return base;
+  if (production.scenario !== 'idea_only' && production.config?.engine !== 'crew') return base;
   const shot = 2 * ctx.cfg.studioTimeoutMs;
   const up = upstreamOutputs(stages);
   const scenes: any[] = up.storyboard?.scenes ?? up.concept?.scenes ?? [];

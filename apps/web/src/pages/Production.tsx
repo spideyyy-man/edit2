@@ -4,7 +4,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   AlertTriangle, ArrowLeft, BookmarkPlus, Check, CheckCircle2, CircleDashed, Clock, Download, History, Loader2, Play, RefreshCw, Sparkles, Trash2, Upload, Wand2, X, XCircle,
 } from 'lucide-react';
-import { api, ApiError, fileUrl, type ApprovalMode, type ApprovalPreset, type Asset, type ExportRow, type MediaCapability, type ProducedAsset, type ProductionStage, type ProductionSummary, type ProductionTemplate, type ProductionView, type StageState } from '../api';
+import { api, ApiError, fileUrl, sendFile, type ApprovalMode, type ApprovalPreset, type Asset, type ExportRow, type MediaCapability, type ProducedAsset, type ProductionStage, type ProductionSummary, type ProductionTemplate, type ProductionView, type StageState } from '../api';
 import { FEEDBACK_STAGES, ITEM_STAGES } from '@cutroom/shared';
 import { toast } from '../store';
 import { TopBar } from './Dashboard';
@@ -695,7 +695,7 @@ export function ProductionWorkspace() {
                     else act.mutate(() => api.post(`/api/productions/${pid}/scenes/${i}/regenerate`));
                   }} />
 
-                {current.stage_key === 'voiceover' && current.outputs?.source !== 'uploaded' && (
+                {current.stage_key === 'voiceover' && prod.scenario !== 'audio_only' && current.outputs?.source !== 'uploaded' && (
                   <StageVoice projectId={prod.project_id} busy={act.isPending} made={current.version > 0}
                     canUse={canRun && !['PROCESSING', 'SKIPPED'].includes(current.status)} onUse={() => runStage(current)} />
                 )}
@@ -873,9 +873,29 @@ function StageVoice({ projectId, busy, made, canUse, onUse }: { projectId: strin
     onSuccess: () => { setPicked(null); void qc.invalidateQueries({ queryKey: ['project', projectId] }); if (made) onUse(); },
     onError: (e) => toast('error', (e as Error).message),
   });
+  const file = useRef<HTMLInputElement>(null);
+  const record = useMutation({
+    mutationFn: async (f: File) => {
+      const up = await sendFile(projectId, f, () => {});
+      if (up.error || !up.id) throw new Error(up.error ?? 'The recording could not be uploaded.');
+      // The stage uses it once it has been read.
+      for (;;) {
+        const a = (await api.get<{ assets: Asset[] }>(`/api/projects/${projectId}/assets`)).assets.find((x) => x.id === up.id);
+        if (!a || a.status === 'failed') throw new Error(a?.error ?? 'The recording could not be read.');
+        if (a.status !== 'processing') break;
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      await api.patch(`/api/assets/${up.id}`, { role: 'voiceover' });
+    },
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['prod-media', projectId] }); if (made) onUse(); else toast('ok', 'Your recording will be used for the voiceover.'); },
+    onError: (e) => toast('error', (e as Error).message),
+  });
   if (!project.data) return null;
   return (
     <div className="mt-4 flex flex-col gap-2 items-start max-w-md">
+      <input ref={file} type="file" accept="audio/*" className="hidden" aria-label="Your recording" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) record.mutate(f); }} />
+      <Button busy={record.isPending} disabled={!canUse || busy} onClick={() => file.current?.click()}><Upload size={14} />Use my own recording…</Button>
+      <p className="text-dim text-[13px]">Read the storyboard's lines in order, in one recording. To return to a generated voice, remove it under Media and run this stage again.</p>
       <div className="w-full"><VoicePicker value={voice} onChange={setPicked} disabled={!canUse} hint={made ? 'Making the voiceover again also redoes the stages built on it.' : undefined} /></div>
       {voice !== saved && <Button variant="primary" busy={use.isPending || busy} disabled={!canUse} onClick={() => use.mutate()}>{made ? 'Make the voiceover with this voice' : 'Use this voice'}</Button>}
     </div>

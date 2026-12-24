@@ -70,8 +70,8 @@ export async function crewQc(ec: ExecCtx, deps: QcDeps): Promise<StageOutcome> {
   const cfg = ec.ctx.cfg;
   const film = filmDir(cfg, ec.production.id);
   const { settings, width, height } = await projectFrame(ec.ctx, ec.production.project_id);
-  const target = Number(settings.targetDurationSec) || 0;
-  const recipe = recipeFor(ec.production.scenario) ?? recipeFor('idea_only')!;
+  const target = ec.production.scenario === 'audio_only' ? 0 : Number(settings.targetDurationSec) || 0; // a recording sets its own length
+  const recipe = recipeFor('idea_only')!; // the crew's bar, also for a film made from a recording
   const c = ec.upstream.concept ?? {};
   let blueprint: { scenes?: { narration?: unknown }[] };
   try { blueprint = JSON.parse(fs.readFileSync(path.join(film, 'brief/blueprint.json'), 'utf8')); } catch (e) { throw new Error(`The film's brief/blueprint.json is missing or unreadable (${(e as Error).message}), so the film cannot be checked.`); }
