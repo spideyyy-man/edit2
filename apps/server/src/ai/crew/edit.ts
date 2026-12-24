@@ -6,7 +6,7 @@ import { captionBand, textHolds, transitionGrammar } from '../../../studio/check
 import { classify, ffmpeg, probe, SAFE_INPUT } from '../../media/ffmpeg';
 import { assetKey } from '../../storage';
 import { copyToTmp, ingestGenerated, projectFrame } from '../production/compose';
-import type { ExecCtx, StageOutcome } from '../production/engine';
+import { stageFeedback, type ExecCtx, type StageOutcome } from '../production/engine';
 import { filmDir, ownedFiles, storeFiles } from './film';
 import { runRole, type RoleCheck, type RoleManifest, type RoleRequest } from './runner';
 import { parseTimeline, type FilmTimeline } from './timeline';
@@ -135,7 +135,10 @@ export async function crewEdit(ec: ExecCtx, deps: EditDeps = {}): Promise<StageO
     return res.manifest;
   }
 
-  let manifest = await edit(deps.critique);
+  // The final check runs this too, with its own stage's context: its requests are not the edit's.
+  const asked = ec.stage.stage_key === 'edit' ? (await stageFeedback(ec)).map((f) => `The person reviewing the edit asked: ${f}`) : [];
+  const withAsked = (critique?: string) => [...asked, critique].filter(Boolean).join('\n') || undefined;
+  let manifest = await edit(withAsked(deps.critique));
   const requests = (m: RoleManifest): RoleRequest[] => (Array.isArray(m.requests) ? m.requests.filter((r) => typeof r?.owner === 'string' && typeof r.note === 'string' && r.note.trim()) : []);
   const describe = (r: RoleRequest) => `${r.owner}${Number.isInteger(r.scene) ? ` ${r.scene}` : ''}: ${r.note}`;
   const notes = new Map<number, string[]>();
@@ -158,7 +161,7 @@ export async function crewEdit(ec: ExecCtx, deps: EditDeps = {}): Promise<StageO
   }
   if (remade.length) {
     // At most one request round: the second run's own requests are logged, not acted on.
-    manifest = await edit(`Scenes were made again after your requests: ${remade.map((r) => `scene ${r.scene} (${r.note.replace(/\n/g, '; ')})`).join(', ')}. Check the seams, captions and titles against the new scenes and render again.`);
+    manifest = await edit(withAsked(`Scenes were made again after your requests: ${remade.map((r) => `scene ${r.scene} (${r.note.replace(/\n/g, '; ')})`).join(', ')}. Check the seams, captions and titles against the new scenes and render again.`));
     for (const r of requests(manifest)) await ec.log(`The second editor run asked for a change (${describe(r)}); it is not acted on.`, 'warn');
   }
 

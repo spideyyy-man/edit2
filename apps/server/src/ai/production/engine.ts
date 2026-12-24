@@ -6,6 +6,7 @@ import { enqueue } from '../../jobs';
 import type { UsageLimitError } from '../../claude/controller';
 import { MAX_REMAKES } from './recipes';
 import { rememberNote } from './brand';
+import { filmDir, restoreStageFiles, type FileRef } from '../crew/film';
 
 /**
  * AI Production workflow engine.
@@ -516,6 +517,21 @@ export async function decideStage(
   return { ok: true };
 }
 
+/**
+ * The person's change requests on this stage since it was last approved, oldest first. An approval
+ * means the feedback was addressed, so older requests are not re-applied to a later version.
+ */
+export async function stageFeedback(ec: ExecCtx): Promise<string[]> {
+  const rows = await ec.ctx.db.query<{ decision: string; feedback: string | null }>(
+    'SELECT decision, feedback FROM production_approvals WHERE stage_id=$1 ORDER BY created_at, id', [ec.stage.id]);
+  const lastApproval = rows.map((r) => r.decision).lastIndexOf('approved');
+  return rows.slice(lastApproval + 1).filter((r) => r.decision !== 'approved' && r.feedback?.trim()).map((r) => r.feedback!.trim());
+}
+
+/** Those requests as a note for one scene. They are about the whole film, so each scene is told which one it is. */
+export const sceneRequest = (feedback: string[], n: number, total: number): string | undefined =>
+  feedback.length ? `The person reviewing the film asked for this (you are making scene ${n + 1} of ${total}; apply what concerns it, ignore the rest): ${feedback.join(' / ')}` : undefined;
+
 /** A stage's recorded versions, newest first, with whether the person approved each. */
 export async function stageVersions(ctx: Ctx, productionId: string, stageKey: string) {
   const stage = await getStage(ctx, productionId, stageKey);
@@ -549,6 +565,12 @@ export async function restoreStageVersion(
   const [old] = await ctx.db.query<{ outputs: unknown; reasoning: string }>(
     'SELECT outputs, reasoning FROM production_stage_versions WHERE stage_id=$1 AND version=$2', [stage.id, version]);
   if (!old) return { ok: false, reason: `Version ${version} of "${stage.title}" is not recorded.` };
+  // A crew stage's work is also files in the film folder; the stages after it read those, not the outputs.
+  const files = (old.outputs as { files?: FileRef[] } | null)?.files;
+  if (production.config?.engine === 'crew' && Array.isArray(files)) {
+    try { await restoreStageFiles(filmDir(ctx.cfg, productionId), stageKey, files); }
+    catch (e) { return { ok: false, reason: `Version ${version} of "${stage.title}" cannot be put back: ${(e as Error).message}.` }; }
+  }
   const [{ approved }] = await ctx.db.query<{ approved: boolean }>(
     `SELECT EXISTS (SELECT 1 FROM production_approvals WHERE stage_id=$1 AND stage_version=$2 AND decision='approved') AS approved`, [stage.id, version]) as [{ approved: boolean }];
   const mode = stage.requires_approval ? stage.approval_mode ?? 'decide' : null;

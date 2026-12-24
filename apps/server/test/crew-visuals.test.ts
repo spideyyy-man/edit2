@@ -66,10 +66,11 @@ beforeEach(() => { // the film folder as the director, the voice, the rhythm rol
 const inserted: unknown[][] = [];
 const cache = new Map<string, any>();
 const assets = new Map<string, string>(); // sha256 -> asset id
-function execCtx(o: { claude?: any; paused?: boolean; outputs?: any; logs?: string[] } = {}) {
+function execCtx(o: { asked?: string; claude?: any; paused?: boolean; outputs?: any; logs?: string[] } = {}) {
   const db = { query: async (sql: string, params: unknown[] = []) => {
     if (sql.includes('INSERT INTO assets')) { inserted.push(params); assets.set(String(params[8]), String(params[0])); return []; }
     if (sql.includes('FROM assets WHERE project_id')) { const id = assets.get(String(params[1])); return id ? [{ id }] : []; } // ingestGenerated dedupes by sha
+    if (sql.includes('FROM production_approvals')) return o.asked ? [{ decision: 'changes', feedback: o.asked }] : [];
     if (sql.includes('INSERT INTO production_shot_cache')) { cache.set(String(params[2]), { assetId: params[3], made: JSON.parse(String(params[4])) }); return []; }
     if (sql.includes('FROM production_shot_cache')) { const c = cache.get(String(params[2])); return c ? [{ made: c.made }] : []; }
     return [];
@@ -123,6 +124,11 @@ describe('crewVisuals', () => {
     expect(second!.brief.hits).toEqual([expect.objectContaining({ id: 'h2' }), expect.objectContaining({ id: 'h3' })]);
     expect(first!.brief).toMatchObject({ scene: 0, previous: null, next: { index: 1 }, words: [expect.objectContaining({ line: 0 })] });
     expect(second!.brief.inputs).toContain('compositions/scene-0.html');
+  }, 120_000);
+
+  it('gives every scene the person\'s change request, saying which scene it is', async () => {
+    await crewVisuals(execCtx({ asked: 'warmer colours in the second scene' }), { where: 'fake', lint: noLint });
+    expect(briefs.map((b) => b.brief.critique)).toEqual([1, 2].map((n) => expect.stringMatching(new RegExp(`scene ${n} of 2.*warmer colours in the second scene`))));
   }, 120_000);
 
   it('re-makes only the listed scene with its note as the critique, and leaves scene 0\'s files alone', async () => {

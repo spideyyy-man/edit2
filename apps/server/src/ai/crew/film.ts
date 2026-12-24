@@ -5,6 +5,12 @@ import type { Config } from '../../config';
 import { withinDir } from '../../claude/studio';
 import { ownsPath, type OwnerId } from './roles';
 
+/** Whose files each crew stage records in its outputs. */
+const STAGE_OWNERS: Record<string, OwnerId[]> = {
+  concept: ['director'], voiceover: ['voice'], rhythm: ['rhythm'], design: ['design-system', 'designer'], visuals: ['researcher', 'scene'],
+  edit: ['editor'], sound: ['sound', 'mixer'], qc: ['final-check'],
+};
+
 /** The film folder: one shared project folder per production that the crew's workers write to through copyBack only. */
 export interface FileRef { path: string; sha256: string }
 
@@ -98,11 +104,23 @@ export async function storeFiles(film: string, files: FileRef[]): Promise<void> 
   }
 }
 
-/** Puts the stored copies back at their paths in the film. */
+/** Puts the stored copies back at their paths in the film; nothing is written when one of them is missing. */
 export async function restoreFiles(film: string, files: FileRef[]): Promise<void> {
+  const lost = files.find((f) => !fs.existsSync(path.join(film, STORE, f.sha256)));
+  if (lost) throw new Error(`the saved copy of ${lost.path} is gone`);
   for (const f of files) {
     const to = path.join(film, safeRel(film, f.path));
     await fs.promises.mkdir(path.dirname(to), { recursive: true });
     await fs.promises.copyFile(path.join(film, STORE, f.sha256), to);
   }
+}
+
+/** Puts a stage's recorded files back and drops its newer ones: a leftover fallback card would mark a restored scene as a fallback. */
+export async function restoreStageFiles(film: string, stageKey: string, files: FileRef[]): Promise<void> {
+  await restoreFiles(film, files);
+  const keep = new Set(files.map((f) => f.path));
+  const scenes = new Set(files.map((f) => /(?:^|\/)scene-(\d+)/.exec(f.path)?.[1]).filter((n) => n !== undefined).map(Number));
+  for (const owner of STAGE_OWNERS[stageKey] ?? [])
+    for (const n of owner === 'scene' || owner === 'researcher' ? scenes : [undefined])
+      for (const f of await ownedFiles(film, owner, n)) if (!keep.has(f.path)) await fs.promises.rm(path.join(film, f.path), { force: true });
 }

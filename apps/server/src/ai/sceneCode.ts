@@ -67,6 +67,8 @@ export interface SceneBlueprint {
   mood?: string;
   purpose?: string;
   transition?: string;
+  /** What the person asked to change, as a sentence for the prompt. */
+  request?: string;
 }
 
 /** Asks local Claude to author one animated Three.js scene from the storyboard blueprint. */
@@ -82,6 +84,7 @@ export async function authorSceneCode(
     `Frame: ${width}x${height}. Subject: ${subject}`,
     tone ? `Overall tone/style: ${tone}.` : '',
     scene.mood ? `Mood: ${scene.mood}.` : '',
+    scene.request ?? '',
     '',
     'Output ONLY JavaScript (no prose, no markdown fence, no HTML) that assigns exactly this global:',
     '',

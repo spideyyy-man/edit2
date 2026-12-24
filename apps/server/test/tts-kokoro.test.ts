@@ -96,5 +96,16 @@ describe('voiceover fallback', () => {
     expect(o.outputs).toMatchObject({ source: 'piper:fake' });
     expect(o.outputs.lines).toHaveLength(2);
     expect(logs).toContain('Kokoro failed (Kokoro TTS failed: no model); used Piper.');
+
+    // Run again with a note: its own first take is not mistaken for an upload, and the reworded line is what is spoken.
+    await A.ctx.db.query(`INSERT INTO production_assets(production_id, stage_key, asset_id, provider, source, meta) VALUES ($1,'voiceover',$2,'piper:fake','real','{}')`, [prod.id, o.outputs.assetId]);
+    await A.ctx.db.query(`INSERT INTO production_approvals(stage_id, decision, feedback, stage_version) VALUES ($1,'changes','Say "two times a day"',1)`, [stage!.id]);
+    const spoken: string[] = [];
+    const again: TtsProvider = { ...piper, synthesize: async (r, out) => { spoken.push(r.text); sine(out, 2); } };
+    const claude = { runJson: async () => ({ data: { lines: [{ index: 1, text: 'Two times a day.' }] }, result: { ok: true } }) };
+    const redo = await voiceoverExecutor({ select: () => again })({ ...ec, providers: { ...ec.providers, claude: claude as unknown as typeof ec.providers.claude } });
+    expect(spoken).toEqual(['The Moon pulls the sea.', 'Two times a day.']);
+    expect(redo.outputs.assetId).not.toBe(o.outputs.assetId);
+    expect(redo.outputs.rewrites).toEqual([{ from: 'Twice a day.', to: 'Two times a day.' }]);
   }, 120_000);
 });

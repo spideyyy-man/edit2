@@ -329,7 +329,7 @@ export function registerAssetRoutes(app: FastifyInstance, ctx: Ctx) {
 
   app.post('/api/jobs/:id/retry', async (req) => {
     const id = z.string().uuid().parse((req.params as { id: string }).id);
-    const [job] = await ctx.db.query<{ project_id: string; status: string; type: string }>('SELECT project_id, status, type FROM jobs WHERE id=$1', [id]);
+    const [job] = await ctx.db.query<{ project_id: string; status: string; type: string; asset_id: string | null }>('SELECT project_id, status, type, asset_id FROM jobs WHERE id=$1', [id]);
     if (!job) throw new HttpError(404, 'Job not found', 'not_found');
     await requireProject(ctx, req, job.project_id, 'write');
     if (!['failed', 'cancelled'].includes(job.status)) throw new HttpError(409, 'Only failed or cancelled jobs can be retried', 'conflict');
@@ -341,6 +341,7 @@ export function registerAssetRoutes(app: FastifyInstance, ctx: Ctx) {
       if ((e as { code?: string }).code === '23505') throw new HttpError(409, 'The same work is already waiting or running.', 'conflict'); // jobs_dedupe_idx
       throw e;
     }
+    if (job.type === 'probe' && job.asset_id) await ctx.db.query(`UPDATE assets SET status='processing', error=NULL WHERE id=$1 AND status='failed'`, [job.asset_id]);
     return { ok: true };
   });
 
@@ -349,8 +350,11 @@ export function registerAssetRoutes(app: FastifyInstance, ctx: Ctx) {
     const [job] = await ctx.db.query<{ project_id: string }>('SELECT project_id FROM jobs WHERE id=$1', [id]);
     if (!job) throw new HttpError(404, 'Job not found', 'not_found');
     await requireProject(ctx, req, job.project_id, 'write');
-    await ctx.db.query(`UPDATE jobs SET status='cancelled', finished_at=now() WHERE id=$1 AND status IN ('queued','running')`, [id]);
-    // Whatever waits for the job stops waiting; without this a stage or export would show as busy for ever.
+    const [stopped] = await ctx.db.query<{ type: string; asset_id: string | null }>(
+      `UPDATE jobs SET status='cancelled', finished_at=now() WHERE id=$1 AND status IN ('queued','running') RETURNING type, asset_id`, [id]);
+    // Whatever waits for the job stops waiting; without this a file, stage or export would show as busy for ever.
+    if (stopped?.type === 'probe' && stopped.asset_id)
+      await ctx.db.query(`UPDATE assets SET status='failed', error='Cancelled.', updated_at=now() WHERE id=$1 AND status<>'ready'`, [stopped.asset_id]);
     await ctx.db.query(`UPDATE production_stages SET status='FAILED', error='Cancelled.', job_id=NULL, updated_at=now() WHERE job_id=$1 AND status='PROCESSING'`, [id]);
     const [e] = await ctx.db.query<{ id: string }>(`UPDATE exports SET status='failed', error='Cancelled.', finished_at=now() WHERE job_id=$1 AND status IN ('queued','rendering') RETURNING id`, [id]);
     if (e) await settleExport(ctx.db, e.id, 'Cancelled.');

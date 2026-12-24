@@ -202,6 +202,14 @@ function sortClips(clips: Clip[]): Clip[] {
   return [...clips].sort((a, b) => a.start - b.start);
 }
 
+/** Fades that no longer fit a shortened clip shrink together, so neither edge loses its fade. */
+function fitFades<T extends Pick<Clip, 'duration' | 'fadeIn' | 'fadeOut'>>(c: T): T {
+  const total = c.fadeIn + c.fadeOut;
+  if (total <= c.duration) return c;
+  const k = c.duration / total;
+  return { ...c, fadeIn: Math.floor(c.fadeIn * k), fadeOut: Math.floor(c.fadeOut * k) };
+}
+
 export function addClip(tl: Timeline, trackId: string, clip: Clip): Timeline {
   const track = tl.tracks.find((t) => t.id === trackId);
   if (!track) throw new EditError(`No track ${trackId}`);
@@ -213,7 +221,7 @@ export function addClip(tl: Timeline, trackId: string, clip: Clip): Timeline {
 export function updateClip(tl: Timeline, clipId: string, patch: Partial<Omit<Clip, 'id'>>): Timeline {
   const found = findClip(tl, clipId);
   if (!found) throw new EditError(`No clip ${clipId}`);
-  const next = ClipSchema.parse({ ...found.clip, ...patch, id: clipId });
+  const next = fitFades(ClipSchema.parse({ ...found.clip, ...patch, id: clipId }));
   const hit = collision(found.track, next);
   if (hit) throw new EditError(`Clip would overlap ${hit}`);
   return mapTracks(tl, (t) =>
@@ -251,7 +259,7 @@ export function trimClip(tl: Timeline, clipId: string, edge: 'start' | 'end', ne
   const end = clipEnd(c);
   if (edge === 'end') {
     const newEnd = Math.max(c.start + 1, Math.round(newFrame));
-    return updateClip(tl, clipId, { duration: newEnd - c.start, fadeOut: Math.min(c.fadeOut, newEnd - c.start) });
+    return updateClip(tl, clipId, { duration: newEnd - c.start });
   }
   // A media clip can't start before its source begins.
   const minStart = c.type === 'media' ? c.start - c.sourceIn : 0;
@@ -261,7 +269,8 @@ export function trimClip(tl: Timeline, clipId: string, edge: 'start' | 'end', ne
     start: newStart,
     duration: end - newStart,
     sourceIn: c.type === 'media' ? c.sourceIn + delta : c.sourceIn,
-    fadeIn: Math.min(c.fadeIn, end - newStart),
+    // Word times count from the clip's start, so they move the other way to stay on the speech.
+    ...(c.words ? { words: c.words.map((w) => ({ ...w, start: Math.max(0, w.start - delta), end: Math.max(0, w.end - delta) })) } : {}),
   });
 }
 
@@ -283,9 +292,9 @@ export function splitClip(tl: Timeline, clipId: string, at: number): { timeline:
     fadeIn: 0,
     words: c.words?.filter((w) => w.start >= leftDur).map((w) => ({ ...w, start: w.start - leftDur, end: w.end - leftDur })),
   };
-  if (left.words) left.words = left.words.filter((w) => w.start < leftDur);
+  if (left.words) left.words = left.words.filter((w) => w.start < leftDur).map((w) => ({ ...w, end: Math.min(w.end, leftDur) }));
   const timeline = mapTracks(tl, (t) =>
-    t.id === found.track.id ? { ...t, clips: sortClips([...t.clips.filter((x) => x.id !== clipId), left, right]) } : t,
+    t.id === found.track.id ? { ...t, clips: sortClips([...t.clips.filter((x) => x.id !== clipId), fitFades(left), fitFades(right)]) } : t,
   );
   return { timeline, rightId: right.id };
 }
@@ -315,21 +324,27 @@ export function snapPoints(tl: Timeline, excludeClipId?: string, playhead?: numb
 /** Converts every frame value to a new fps (project frame-rate change). */
 export function rescaleTimeline(tl: Timeline, fps: number): Timeline {
   const r = (f: number) => Math.round((f * fps) / tl.fps);
-  return {
-    ...tl,
-    fps,
-    tracks: tl.tracks.map((t) => ({
-      ...t,
-      clips: t.clips.map((c) => ({
+  // Both edges are rounded, never the length, so clips that touched still touch and none overlap.
+  const rescaled = (clips: Clip[]): Clip[] => {
+    let free = 0;
+    return sortClips(clips).map((c) => {
+      const start = Math.max(free, r(c.start));
+      free = Math.max(start + 1, r(clipEnd(c)));
+      return fitFades({
         ...c,
-        start: r(c.start),
-        duration: Math.max(1, r(c.duration)),
+        start,
+        duration: free - start,
         sourceIn: r(c.sourceIn),
         fadeIn: r(c.fadeIn),
         fadeOut: r(c.fadeOut),
         words: c.words?.map((w) => ({ ...w, start: r(w.start), end: r(w.end) })),
-      })),
-    })),
+      });
+    });
+  };
+  return {
+    ...tl,
+    fps,
+    tracks: tl.tracks.map((t) => ({ ...t, clips: rescaled(t.clips) })),
   };
 }
 

@@ -427,9 +427,12 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
     // Editorial framing: for footage scenarios, match the canvas aspect to the footage orientation so a
     // vertical reel renders full-frame instead of being pillarboxed (the blurred fill is only a fallback).
     if (intake.scenario === 'video_only' || intake.scenario === 'video_plus_audio') {
-      const vids = await ctx.db.query<{ metadata: { width?: number; height?: number } }>(
+      const vids = await ctx.db.query<{ metadata: { width?: number; height?: number; rotation?: number } }>(
         `SELECT metadata FROM assets WHERE project_id=$1 AND kind='video' AND deleted_at IS NULL`, [projectId]);
-      const want = aspectForFootage(vids.map((v) => ({ width: Number(v.metadata?.width) || 0, height: Number(v.metadata?.height) || 0 })));
+      const want = aspectForFootage(vids.map(({ metadata: m }) => {
+        const width = Number(m?.width) || 0, height = Number(m?.height) || 0;
+        return Math.abs(Number(m?.rotation) || 0) % 180 === 90 ? { width: height, height: width } : { width, height }; // a phone held upright stores a sideways picture
+      }));
       if (want) {
         const [p] = await ctx.db.query<{ settings: unknown }>('SELECT settings FROM projects WHERE id=$1', [projectId]);
         const cur = ProjectSettingsSchema.parse(p?.settings ?? {});

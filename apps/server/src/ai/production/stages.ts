@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { z } from 'zod';
 import { RoughCutRequestSchema, type AssetRole } from '@cutroom/shared';
 import type { AssetRow, Ctx } from '../../http';
 import type { Providers } from '../../providers';
@@ -20,9 +21,9 @@ import { proposeConcept, reviseScenes } from '../creative';
 import { classifyIntake, isMusicSummary, type AssetSummary, type IntakeResult } from '../intake';
 import { ideaVisuals } from './ideaVisuals';
 import { recipeFor } from './recipes';
-import { linesOnCut, placeOwnBroll, planCutaways, sourceCutaways } from './broll';
+import { linesOnCut, placeOwnBroll, planCutaways, sourceCutaways, tidyCutaways } from './broll';
 import { planSfxCues, type CueShot } from './sfxCues';
-import { decidedItems, liveItems, mergeItems, openSlots, readItems } from '@cutroom/shared';
+import { decidedItems, liveItems, mergeItems, openSlots, readItems, type StageItem } from '@cutroom/shared';
 import { synthSfx } from '../../media/sfxSynth';
 import { adoptedGrade } from '../../render/grade';
 import { renderPreview } from './preview';
@@ -36,13 +37,13 @@ import { crewEdit } from '../crew/edit';
 import { crewSound } from '../crew/sound';
 import { crewQc } from '../crew/qc';
 import { brandFor } from './brand';
-import { ideaShotTimings, timingTotal } from './ideaTiming';
+import { ideaShotTimings, timingTotal, voicedText } from './ideaTiming';
 import { filmDir } from '../crew/film';
 import { alignVoiced, finishVoice, isCrew, resetVoiceDir, syncBlueprint } from '../crew/voice';
 import type { WordsFile } from '../crew/timeline';
 import { renderScore, sanitizeScore, varyScore } from '../../media/scoreSynth';
 import { composeProductionTimeline, ingestGenerated, projectFrame, type ComposeScene, type VisualItem } from './compose';
-import { getStages, invalidateStages, logEvent, upstreamOutputs, type ExecCtx, type ProductionRow, type StageDef, type StageExecutor, type StageOutcome, type StageRow } from './engine';
+import { getStages, invalidateStages, logEvent, sceneRequest, stageFeedback, upstreamOutputs, type ExecCtx, type ProductionRow, type StageDef, type StageExecutor, type StageOutcome, type StageRow } from './engine';
 
 // ---------------------------------------------------------------------------
 // Stage catalog — one definition per stage key (title, kind, whether a human must approve).
@@ -326,15 +327,31 @@ async function runConcept(ec: ExecCtx): Promise<StageOutcome> {
 
 const concept = runConcept;
 
+export { stageFeedback };
+
 /**
- * The person's change requests on this stage since it was last approved, oldest first. An approval
- * means the feedback was addressed, so older requests are not re-applied to a later version.
+ * The person's change requests on a stage that works by rule (voice, rough cut, B-roll), read by Claude as that stage's
+ * own settings. The stage still does its work when they cannot be applied; `said` then tells the person so, in its reasoning.
  */
-export async function stageFeedback(ec: ExecCtx): Promise<string[]> {
-  const rows = await ec.ctx.db.query<{ decision: string; feedback: string | null }>(
-    'SELECT decision, feedback FROM production_approvals WHERE stage_id=$1 ORDER BY created_at, id', [ec.stage.id]);
-  const lastApproval = rows.map((r) => r.decision).lastIndexOf('approved');
-  return rows.slice(lastApproval + 1).filter((r) => r.decision !== 'approved' && r.feedback?.trim()).map((r) => r.feedback!.trim());
+async function askedFor<T>(ec: ExecCtx, schema: z.ZodType<T, z.ZodTypeDef, unknown>, context: string[], shape: string): Promise<{ asked: T | null; said: string }> {
+  const feedback = await stageFeedback(ec);
+  if (!feedback.length) return { asked: null, said: '' };
+  const no = (why: string) => ({ asked: null, said: ` Your request was not applied: ${why}` });
+  if (!ec.providers.claude) return no('it needs Claude Code, which is not available.');
+  const { data, result } = await ec.providers.claude.runJson<{ cannot?: unknown }>([
+    'You are a video editor. Turn the change requests below into settings for one step of the edit.',
+    'Change only what they ask for. If this step cannot do something they ask, say so in "cannot"; never pretend.',
+    '', ...context, '',
+    `Change requests, oldest first:\n${feedback.map((f) => `- ${f}`).join('\n')}`, '',
+    `Reply with ONLY a JSON object, no markdown fences: ${shape}`,
+    'Add "cannot": "<one plain sentence>" only for what this step cannot do, and leave out the other keys when nothing changes.',
+  ].join('\n'), { model: 'claude-sonnet-5-6', timeoutMs: 180_000, signal: ec.signal });
+  if (!data) return no(result.error || 'Claude Code returned no usable answer.');
+  const { cannot, ...rest } = data;
+  const why = typeof cannot === 'string' && cannot.trim() ? cannot.trim().slice(0, 300) : '';
+  const parsed = Object.keys(rest).length ? schema.safeParse(rest) : null;
+  if (!parsed?.success) return no(why || 'Claude Code returned no change this step can make.');
+  return { asked: parsed.data, said: ` Changed as you asked: "${feedback.at(-1)!.slice(0, 160)}".${why ? ` Not possible here: ${why}` : ''}` };
 }
 
 /** Applies change requests to the scenes, or returns them unchanged when there are none. */
@@ -398,8 +415,9 @@ const storyboard: StageExecutor = async (ec) => {
 };
 
 /** Builds a rich image prompt from the scene blueprint + overall tone, for consistent, relevant visuals. */
-export function buildImagePrompt(scene: any, tone: string): string {
-  const base = String(scene?.imagePrompt || scene?.visual || 'abstract background').trim();
+export function buildImagePrompt(scene: any, tone: string, request?: string): string {
+  const subject = String(scene?.imagePrompt || scene?.visual || 'abstract background').trim();
+  const base = request ? `${subject.slice(0, 500)} ${request.slice(0, 400)}` : subject; // both survive the cut below
   const mood = scene?.mood ? ` Mood: ${String(scene.mood)}.` : '';
   const style = tone ? ` Style: ${tone}.` : '';
   return `${base}${mood}${style}`.slice(0, 1000);
@@ -434,6 +452,7 @@ const visuals: StageExecutor = async (ec) => {
   const items: VisualItem[] = [];
   const producedAssets: NonNullable<StageOutcome['producedAssets']> = [];
   let rendered = 0, stills = 0, fallbacks = 0;
+  const feedback = await stageFeedback(ec);
 
   // Still image for a scene via the image provider, falling back to a local gradient card.
   async function stillFor(i: number, scene: any, prompt: string): Promise<void> {
@@ -465,7 +484,8 @@ const visuals: StageExecutor = async (ec) => {
   try {
     for (const [i, scene] of sb.entries()) {
       await ec.progress(i / sb.length);
-      const prompt = buildImagePrompt(scene, tone);
+      const request = sceneRequest(feedback, i, sb.length);
+      const prompt = buildImagePrompt(scene, tone, request);
       let done = false;
       // Cap how many scenes get the expensive author+render path; the rest fall to stills. Bounds
       // total authoring + render load so the stage always finishes in bounded time.
@@ -479,7 +499,7 @@ const visuals: StageExecutor = async (ec) => {
           try {
             const authored = await authorSceneCode(
               ec.providers.claude,
-              { index: i, imagePrompt: scene.imagePrompt, visual: scene.visual, mood: scene.mood, purpose: scene.purpose, transition: scene.transition },
+              { index: i, imagePrompt: scene.imagePrompt, visual: scene.visual, mood: scene.mood, purpose: scene.purpose, transition: scene.transition, request },
               tone, width, height, AbortSignal.any([ec.signal, AbortSignal.timeout(SCENE_AUTHOR_MS)]),
             );
             if (!authored.ok || !authored.code) throw new Error(authored.reason);
@@ -547,8 +567,13 @@ const visuals: StageExecutor = async (ec) => {
   };
 };
 
+const Span = z.object({ clip: z.number().int().min(0), start: z.number().min(0), end: z.number().min(0) }).refine((s) => s.end > s.start);
+const CutRequest = RoughCutRequestSchema.pick({ minSilence: true, padding: true, removeFillers: true, maxHold: true }).partial()
+  .extend({ cut: z.array(Span).max(60).optional(), keep: z.array(Span).max(60).optional() });
+type CutRequest = z.infer<typeof CutRequest>;
+
 /** One clip's keep ranges (source time): pauses, filler words and black edges trimmed. `full` when it has no silence analysis yet and is kept whole. */
-async function cutClip(ec: ExecCtx, video: AssetRow, first: boolean) {
+async function cutClip(ec: ExecCtx, video: AssetRow, clip: number, asked: CutRequest | null) {
   const duration = Number(video.metadata?.duration ?? 0);
   const hasAudio = !!video.metadata?.hasAudio;
   const [sil] = await ec.ctx.db.query<{ data: { silences: { start: number; end: number }[]; noiseDb: number | null } }>(
@@ -556,7 +581,10 @@ async function cutClip(ec: ExecCtx, video: AssetRow, first: boolean) {
   // Silent footage has no silence analysis; it can still lose black picture at its edges below.
   if (duration <= 0 || (!sil && hasAudio))
     return { keep: [{ start: 0, end: duration }], full: true, removed: 0, fillers: 0, retakes: 0, pauses: 0, beats: 0, black: [] as string[], hook: null as string | null, words: 0 };
-  const opts = RoughCutRequestSchema.parse({ videoAssetId: video.id });
+  const { cut: _cut, keep: _keep, ...settings } = asked ?? {};
+  const opts = RoughCutRequestSchema.parse({ ...settings, videoAssetId: video.id });
+  const mine = (spans?: z.infer<typeof Span>[]) => (spans ?? []).filter((s) => s.clip === clip);
+  const wanted = (c: { start: number; end: number }) => !mine(asked?.keep).some((k) => k.start < c.end && c.start < k.end); // no automatic cut in a part they want kept
   // Transcript-aware pacing: feed the word timings in so filler sounds and stutters are trimmed too,
   // not just raw silence. The transcript is in source time, like the silence ranges and keep ranges.
   const [tr] = await ec.ctx.db.query<{ segments: { words?: { text: string; start: number; end: number }[] }[] }>(
@@ -588,16 +616,17 @@ async function cutClip(ec: ExecCtx, video: AssetRow, first: boolean) {
   const cuts = proposeCuts(duration, sil?.data.silences ?? [], {
     minSilence: opts.minSilence, padding: opts.padding, removeFillers: opts.removeFillers,
     pacing: opts.maxHold > 0 ? { maxHold: opts.maxHold } : undefined,
-  }, words, energyAt);
+  }, words, energyAt).filter(wanted);
   // Black picture at the edges goes only when we know where the speech is: from the transcript, or
   // because the footage has no voice of its own (with separate clean audio, only a transcript will do).
   const speechKnown = words.length > 0
     || (ec.production.scenario !== 'video_plus_audio' && (!hasAudio || video.metadata?.audioClass?.kind === 'silence'));
   const [q] = speechKnown ? await ec.ctx.db.query<{ data: { black: { start: number; end: number }[] } }>(
     `SELECT data FROM analysis_results WHERE asset_id=$1 AND kind='quality'`, [video.id]) : [];
-  const blackCuts = blackEdgeCuts(duration, q?.data.black ?? [], words);
-  const hook = first ? greetingCut(words) : null; // the film opens on its first real line
-  const keep = keepRanges(duration, [...cuts, ...blackCuts, ...(hook ? [hook] : [])].map((c) => ({ start: c.start, end: c.end })));
+  const blackCuts = blackEdgeCuts(duration, q?.data.black ?? [], words).filter(wanted);
+  const greeting = clip === 0 ? greetingCut(words) : null; // the film opens on its first real line
+  const hook = greeting && wanted(greeting) ? greeting : null;
+  const keep = keepRanges(duration, [...cuts, ...blackCuts, ...(hook ? [hook] : []), ...mine(asked?.cut)].map((c) => ({ start: c.start, end: c.end })));
   // Count removed time once (union of kept gaps), not the naive sum of possibly-overlapping cut spans.
   const removed = Math.max(0, duration - keep.reduce((s, r) => s + (r.end - r.start), 0));
   const fillers = cuts.filter((c) => c.kind === 'filler').length;
@@ -613,8 +642,24 @@ const roughcut: StageExecutor = async (ec) => {
   // shortcut: clips play in upload order; order them by recording time or content when people upload out of order.
   const clips = ec.production.scenario === 'video_plus_audio' ? [syncedClip(list)].filter((c): c is AssetRow => !!c) : arollClips(list);
   if (!clips.length) return { outputs: {}, reasoning: 'No footage to rough-cut.', skip: true, skipReason: 'No video asset.' };
-  const done: ({ id: string } & Awaited<ReturnType<typeof cutClip>>)[] = [];
-  for (const v of clips) done.push({ id: v.id, ...(await cutClip(ec, v, v === clips[0])) });
+  const spoken = await transcriptsFor(ec.ctx, ec.production.project_id);
+  let { asked, said } = await askedFor(ec, CutRequest, [
+    'The step: the rough cut. It removes pauses, filler words, retakes and black edges, and joins what is left in clip order.',
+    'Clips, with each spoken line and its seconds in that clip:',
+    ...clips.map((v, i) => `Clip ${i}, ${Number(v.metadata?.duration ?? 0).toFixed(1)} s:\n${(spoken.get(v.id) ?? []).map((s) => `  [${s.start.toFixed(1)}-${s.end.toFixed(1)}] ${s.text}`).join('\n') || '  (no transcript)'}`),
+    `The cut they saw, in order (seconds in each clip): ${JSON.stringify((cutRanges(ec.stage.outputs) ?? []).map((r) => ({ clip: clips.findIndex((v) => v.id === r.assetId), start: r.start, end: r.end })))}`,
+    'Defaults: minSilence 0.7 (pauses longer than this are cut), padding 0.15 (seconds left around speech), removeFillers true, maxHold 0.6 (longest beat held after an emphasised line).',
+  ], '{ "minSilence"?: 0.2-10, "padding"?: 0-2, "removeFillers"?: bool, "maxHold"?: 0-2, "cut"?: [{"clip":n,"start":s,"end":s}] (parts to take out), "keep"?: [same shape] (parts the automatic cuts must leave alone) }');
+  const cutAll = async (request: CutRequest | null) => {
+    const out: ({ id: string } & Awaited<ReturnType<typeof cutClip>>)[] = [];
+    for (const [i, v] of clips.entries()) out.push({ id: v.id, ...(await cutClip(ec, v, i, request)) });
+    return out;
+  };
+  let done = await cutAll(asked);
+  if (asked && done.every((c) => c.full || !c.keep.length)) {
+    said = ` Your request was not applied: ${done.some((c) => c.full) ? 'the footage has not been analysed yet.' : 'it would cut out all of the footage.'}`;
+    done = await cutAll(null);
+  }
   const segments: CutRange[] = done.flatMap((c) => c.keep.map((k) => ({ assetId: c.id, start: k.start, end: k.end })));
   const total = (f: (c: (typeof done)[number]) => number) => done.reduce((n, c) => n + f(c), 0);
   const removed = total((c) => c.removed), fillers = total((c) => c.fillers), retakes = total((c) => c.retakes), pauses = total((c) => c.pauses), beats = total((c) => c.beats);
@@ -622,16 +667,39 @@ const roughcut: StageExecutor = async (ec) => {
   const many = clips.length > 1;
   return {
     outputs: { segments, clips: clips.map((c) => c.id), removedSeconds: Math.round(removed), fillerCuts: fillers, retakeCuts: retakes, pauseCuts: pauses, beatsHeld: beats, blackCuts: black.length, hook: done[0]?.hook ?? null },
-    reasoning: done.every((c) => c.full)
+    reasoning: (done.every((c) => c.full)
       ? `No silence analysis yet; keeping the full clip${many ? 's' : ''}. Re-run after analysis to trim silences.`
       : `Tightened ${many ? `${clips.length} clips ` : ''}to ${segments.length} segment(s): trimmed ~${Math.round(removed)}s — ${pauses} pause(s)`
         + (done.some((c) => c.words) ? ` and ${fillers} filler/stutter cut(s) from the transcript.` : ` (no transcript, so pauses only).`)
         + (retakes ? ` Dropped ${retakes} retaken line(s), keeping the last take.` : '')
         + (done[0]?.hook ? ` ${done[0].hook}.` : '')
         + (beats ? ` Held a longer beat after ${beats} emphasised line(s) for pacing.` : '')
-        + (black.length ? ` Removed black picture: ${black.join('; ')}.` : ''),
+        + (black.length ? ` Removed black picture: ${black.join('; ')}.` : '')) + said,
   };
 };
+
+interface Reworded { rewrites: { from: string; to: string }[]; said: string }
+
+/** The narration lines a change request on the voiceover rewords. The voice itself is a setting, so a request about it is answered, not faked. */
+async function rewordedLines(ec: ExecCtx): Promise<Reworded> {
+  const idea = ec.production.scenario === 'idea_only';
+  const scenes = (ec.upstream.storyboard?.scenes ?? ec.upstream.script?.scenes ?? ec.upstream.concept?.scenes ?? []) as any[];
+  const lines = (idea ? scenes.map((s) => String(s.narration ?? '')) : scriptLines(ec)).map((t) => t.trim()).filter(Boolean);
+  const { asked, said } = await askedFor(ec, z.object({ lines: z.array(z.object({ index: z.number().int(), text: z.string().trim().min(1).max(8000) })).min(1) }), [
+    'The step: a text-to-speech voice reads the narration. You can reword, shorten or respell lines (spell a word as it should sound, punctuate for pauses).',
+    'You cannot change which voice speaks, its speed or its volume, and you cannot add or remove a line.',
+    `Narration lines (JSON): ${JSON.stringify(lines.map((text, index) => ({ index, text })))}`,
+  ], '{ "lines"?: [{"index": n, "text": "<the whole new line>"}] } (only the lines that change)');
+  const rewrites = (asked?.lines ?? []).filter((l) => lines[l.index] !== undefined && lines[l.index] !== l.text).map((l) => ({ from: lines[l.index]!, to: l.text }));
+  return { rewrites, said: asked && !rewrites.length ? ' Your request was not applied: it changed none of the narration lines.' : said };
+}
+
+/** The script's lines; a script without any is one line. */
+function scriptLines(ec: ExecCtx): string[] {
+  const from = ec.upstream.script?.lines ?? (Array.isArray(ec.upstream.concept?.scenes) ? ec.upstream.concept.scenes.map((s: any) => ({ text: s.narration })) : []);
+  const lines = (Array.isArray(from) ? from : []).map((l: any) => String(l?.text ?? '').trim()).filter(Boolean);
+  return lines.length ? lines : [String(ec.upstream.script?.fullScript ?? '').trim()].filter(Boolean);
+}
 
 /**
  * Voiceover: an uploaded one wins; otherwise the configured TTS voices the narration. A Kokoro failure
@@ -640,7 +708,8 @@ const roughcut: StageExecutor = async (ec) => {
 export function voiceoverExecutor(deps: { select?: typeof selectTtsProvider; piper?: typeof piperTtsProvider } = {}): StageExecutor {
   return async (ec) => {
     const list = await assets(ec.ctx, ec.production.project_id);
-    const uploaded = list.find((a) => a.role === 'voiceover' && a.status === 'ready');
+    const made = await madeByStages(ec);
+    const uploaded = list.find((a) => a.role === 'voiceover' && a.status === 'ready' && !made.has(a.id));
     const cfg = ec.ctx.cfg;
     const tts = (deps.select ?? selectTtsProvider)(cfg);
     // A crew film is cut on its voiced lines' words (timing/words.json), so it voices the storyboard itself or stops here, saying why.
@@ -649,7 +718,7 @@ export function voiceoverExecutor(deps: { select?: typeof selectTtsProvider; pip
       if (!tts) throw new Error('A crew film needs a voice, and no text-to-speech is set up (Piper, Kokoro or OPENAI_API_KEY).');
       if (!cfg.whisperPython) throw new Error('A crew film needs word timings from local Whisper (set WHISPER_PYTHON), and none is installed.');
     }
-    if (uploaded) return { outputs: { assetId: uploaded.id, source: 'uploaded' }, reasoning: `Using uploaded voiceover "${uploaded.name}".` };
+    if (uploaded) return { outputs: { assetId: uploaded.id, source: 'uploaded' }, reasoning: `Using uploaded voiceover "${uploaded.name}".${(await stageFeedback(ec)).length ? ' Your request was not applied: a recording is used as it is. Remove it from the project to have the script voiced instead.' : ''}` };
     if (!tts) {
       return {
         outputs: { source: 'unavailable' },
@@ -657,7 +726,8 @@ export function voiceoverExecutor(deps: { select?: typeof selectTtsProvider; pip
         skip: true, skipReason: 'No TTS provider configured.',
       };
     }
-    const voice = (t: TtsProvider) => (ec.production.scenario === 'idea_only' ? voiceIdeaLines(ec, t) : voiceScript(ec, t));
+    const reworded = await rewordedLines(ec);
+    const voice = (t: TtsProvider) => (ec.production.scenario === 'idea_only' ? voiceIdeaLines(ec, t, reworded) : voiceScript(ec, t, reworded));
     if (!tts.name.startsWith('kokoro:') || !(cfg.piperPath && cfg.piperVoice)) return voice(tts);
     try {
       return await voice(tts);
@@ -674,8 +744,8 @@ export function voiceoverExecutor(deps: { select?: typeof selectTtsProvider; pip
 }
 
 /** Voices the whole script as one narration file (every scenario but idea_only). */
-async function voiceScript(ec: ExecCtx, tts: TtsProvider): Promise<StageOutcome> {
-  const script = String(
+async function voiceScript(ec: ExecCtx, tts: TtsProvider, { rewrites, said }: Reworded): Promise<StageOutcome> {
+  const script = rewrites.length ? scriptLines(ec).map(voicedText({ rewrites })).join('\n\n') : String(
     ec.upstream.script?.fullScript
       ?? (Array.isArray(ec.upstream.concept?.scenes) ? ec.upstream.concept.scenes.map((s: any) => s.narration).filter(Boolean).join(' ') : ''),
   ).trim();
@@ -688,8 +758,8 @@ async function voiceScript(ec: ExecCtx, tts: TtsProvider): Promise<StageOutcome>
     await tts.synthesize({ text: script, voice: ec.ctx.cfg.ttsVoice }, out, ec.ctx.cfg, ec.signal);
     const ing = await ingestGenerated(ec.ctx, ec.production.project_id, out, 'AI narration', 'voiceover');
     return {
-      outputs: { assetId: ing.assetId, source: tts.name, remote: tts.remote },
-      reasoning: `Generated spoken narration with ${tts.name} (${tts.remote ? 'remote' : 'local'}).`,
+      outputs: { assetId: ing.assetId, source: tts.name, remote: tts.remote, ...(rewrites.length ? { rewrites } : {}) },
+      reasoning: `Generated spoken narration with ${tts.name} (${tts.remote ? 'remote' : 'local'}).${said}`,
       producedAssets: [{ assetId: ing.assetId, provider: tts.name, source: 'real' }],
     };
   } finally {
@@ -702,8 +772,10 @@ async function voiceScript(ec: ExecCtx, tts: TtsProvider): Promise<StageOutcome>
  * synthesised and measured, then the lines are joined into one narration asset. The stage records
  * where every line sits in that file; compose places one dialogue clip per shot from it.
  */
-async function voiceIdeaLines(ec: ExecCtx, tts: NonNullable<ReturnType<typeof selectTtsProvider>>): Promise<StageOutcome> {
-  const scenes = (ec.upstream.storyboard?.scenes ?? ec.upstream.script?.scenes ?? ec.upstream.concept?.scenes ?? []) as any[];
+async function voiceIdeaLines(ec: ExecCtx, tts: NonNullable<ReturnType<typeof selectTtsProvider>>, { rewrites, said }: Reworded): Promise<StageOutcome> {
+  const say = voicedText({ rewrites });
+  const scenes = ((ec.upstream.storyboard?.scenes ?? ec.upstream.script?.scenes ?? ec.upstream.concept?.scenes ?? []) as any[])
+    .map((s) => (s.narration ? { ...s, narration: say(String(s.narration)) } : s));
   const todo = scenes.map((s, i) => ({ scene: Number.isFinite(s.index) ? Number(s.index) : i, text: String(s.narration ?? '').trim() })).filter((l) => l.text);
   const crew = isCrew(ec.production);
   const film = filmDir(ec.ctx.cfg, ec.production.id);
@@ -750,8 +822,8 @@ async function voiceIdeaLines(ec: ExecCtx, tts: NonNullable<ReturnType<typeof se
       '-map', '[a]', '-c:a', 'aac', '-b:a', '192k', out], { signal: ec.signal, timeoutMs: 120_000 });
     const ing = await ingestGenerated(ec.ctx, ec.production.project_id, out, 'AI narration', 'voiceover');
     return {
-      outputs: { assetId: ing.assetId, source: tts.name, remote: tts.remote, lines, ...(crew ? { wordsFile: 'timing/words.json', files: voiceFiles } : {}) },
-      reasoning: `Voiced ${lines.length} line(s) with ${tts.name} (${tts.remote ? 'remote' : 'local'}), ${offset.toFixed(1)}s of speech; each shot will cut on its own line.`,
+      outputs: { assetId: ing.assetId, source: tts.name, remote: tts.remote, lines, ...(rewrites.length ? { rewrites } : {}), ...(crew ? { wordsFile: 'timing/words.json', files: voiceFiles } : {}) },
+      reasoning: `Voiced ${lines.length} line(s) with ${tts.name} (${tts.remote ? 'remote' : 'local'}), ${offset.toFixed(1)}s of speech; each shot will cut on its own line.${said}`,
       producedAssets: [{ assetId: ing.assetId, provider: tts.name, source: 'real', meta: { lines: lines.length } }],
     };
   } finally {
@@ -798,10 +870,10 @@ export async function scoreTake(ec: ExecCtx, take: number): Promise<StageOutcome
   return scoreIdea(ec, shots, take);
 }
 
-/** What this production's own stages made: a re-run must not take it for the person's uploads. Stock they picked themselves is theirs. */
+/** What the project's productions made: a run must not take it for the person's uploads. Stock they picked themselves is theirs. */
 async function madeByStages(ec: ExecCtx): Promise<Set<string>> {
   const rows = await ec.ctx.db.query<{ asset_id: string }>(
-    `SELECT asset_id FROM production_assets WHERE production_id=$1 AND stage_key<>'stock' AND asset_id IS NOT NULL`, [ec.production.id]);
+    `SELECT m.asset_id FROM production_assets m JOIN productions p ON p.id=m.production_id WHERE p.project_id=$1 AND m.stage_key<>'stock' AND m.asset_id IS NOT NULL`, [ec.production.project_id]);
   return new Set(rows.map((r) => r.asset_id));
 }
 
@@ -876,37 +948,61 @@ const broll: StageExecutor = async (ec) => {
     `SELECT a.*, v.data AS vision FROM assets a LEFT JOIN analysis_results v ON v.asset_id=a.id AND v.kind='vision' AND v.source='real'
       WHERE a.project_id=$1 AND a.deleted_at IS NULL AND a.status='ready' AND a.kind IN ('video','image') AND a.role='broll' ORDER BY a.created_at`, [pid]))
     .filter((a) => !mainIds.has(a.id) && !made.has(a.id));
+  const cutSec = ranges.reduce((t, r) => t + (r.end - r.start), 0);
+  const shown = readItems('broll', ec.stage.outputs).filter((i) => i.decision !== 'removed') as (StageItem & { line?: string; query?: string })[];
+  const context = [
+    `The step: B-roll cutaways over a ${cutSec.toFixed(1)} s cut. Each covers the picture for 0.5 to 6 s; the voice goes on under it. They never overlap.`,
+    `Spoken lines (seconds on the cut):\n${lines.map((l) => `  [${l.start.toFixed(1)}-${l.end.toFixed(1)}] ${l.text}`).join('\n') || '  (none)'}`,
+    `The cutaways they saw: ${JSON.stringify(shown.map((i) => ({ atSec: i.atSec, durationSec: i.durationSec, title: i.title, query: i.query })))}`,
+    ...(decided.length ? [`These stay as they are, because the person already decided on them: ${JSON.stringify(decided.map((i) => ({ atSec: i.atSec, durationSec: i.durationSec, decision: i.decision })))}`] : []),
+  ];
+  const at = { atSec: z.number().min(0), durationSec: z.number().min(0) };
   if (own.length) {
-    const cutSec = ranges.reduce((t, r) => t + (r.end - r.start), 0);
-    const items = openSlots(decided, placeOwnBroll(lines, own.filter((a) => !decided.some((d) => d.assetId === a.id)).map((a) => ({
+    const free = own.filter((a) => !decided.some((d) => d.assetId === a.id));
+    const { asked, said } = await askedFor(ec, z.object({ cutaways: z.array(z.object({ ...at, clip: z.number().int().min(0).max(Math.max(0, free.length - 1)) })).max(60) }),
+      [...context, `The person's own B-roll to place: ${JSON.stringify(free.map((a, clip) => ({ clip, name: a.name, kind: a.kind, seconds: a.kind === 'video' ? Number(a.metadata?.duration ?? 0) : undefined, shows: a.description || a.vision?.summary })))}`],
+      '{ "cutaways"?: [{"clip": n, "atSec": s, "durationSec": s}] } (the full new list; [] for none)');
+    const wanted = asked && free.length ? tidyCutaways(asked.cutaways.map((c) => {
+      const a = free[c.clip]!, long = Number(a.metadata?.duration ?? 0);
+      return { assetId: a.id, atSec: c.atSec, durationSec: a.kind === 'video' && long > 0 ? Math.min(c.durationSec, long) : c.durationSec };
+    }), cutSec) : null;
+    if (wanted && !wanted.length) return { outputs: { items: decided }, reasoning: `No ${decided.length ? 'other ' : ''}cutaways.${said}` };
+    const items = openSlots(decided, wanted ?? placeOwnBroll(lines, free.map((a) => ({
       id: a.id, name: a.name, kind: a.kind as 'video' | 'image', duration: Number(a.metadata?.duration ?? 0),
       text: [a.description ?? '', (a.tags ?? []).join(' '), a.vision?.summary ?? '', (a.vision?.tags ?? []).join(' ')].join(' '),
     })), cutSec));
     const name = new Map(own.map((a) => [a.id, a.name]));
-    if (!items.length && decided.length) return keepDecided('None of your other uploads fits the rest of the cut.');
+    if (!items.length && decided.length) return keepDecided(`None of your other uploads fits the rest of the cut.${said}`);
     if (!items.length) return { outputs: { items: [] }, reasoning: `${own.length} B-roll upload(s), but the cut is too short to place any.`, skip: true, skipReason: 'The cut is too short for a cutaway.' };
     return {
       outputs: { items: mergeItems(decided, items.map((i) => ({ ...i, provider: 'uploaded', title: name.get(i.assetId) }))) },
-      reasoning: `${decided.length ? `Kept the ${decided.length} cutaway(s) you decided on. ` : ''}Placed ${items.length} cutaway(s) from your ${own.length} B-roll upload(s)${lines.length ? ' on the spoken lines' : ', spaced through the cut (no spoken lines to match)'}.`,
+      reasoning: `${decided.length ? `Kept the ${decided.length} cutaway(s) you decided on. ` : ''}Placed ${items.length} cutaway(s) from your ${own.length} B-roll upload(s)${lines.length ? ' on the spoken lines' : ', spaced through the cut (no spoken lines to match)'}.${said}`,
     };
   }
   const providers = stockProviders(ec.ctx.cfg).filter((p) => p.kinds.includes('video') || p.kinds.includes('image'));
   if (!providers.length && decided.length) return keepDecided('No stock source is on to look for others.');
   if (!providers.length) return { outputs: { items: [] }, reasoning: 'No B-roll uploaded and no stock source is on.', skip: true, skipReason: 'No B-roll: upload some, or turn on stock (PEXELS_API_KEY or MEDIA_REMOTE_ENABLED=true).' };
-  const cuts = openSlots(decided, planCutaways(lines));
-  if (!cuts.length && decided.length) return keepDecided('There was no other line to cut away on.');
+  const { asked, said } = await askedFor(ec, z.object({ cutaways: z.array(z.object({ ...at, query: z.string().trim().min(1).max(80), fresh: z.boolean().optional() })).max(60) }),
+    [...context, 'Each cutaway is found on stock sites by its query: two or three plain words for what is on screen.'],
+    '{ "cutaways"?: [{"atSec": s, "durationSec": s, "query": "<words>", "fresh"?: true when they did not like the clip shown there}] } (the full new list; [] for none)');
+  const wanted = asked && tidyCutaways(asked.cutaways, cutSec);
+  if (wanted && !wanted.length) return { outputs: { items: decided }, reasoning: `No ${decided.length ? 'other ' : ''}cutaways.${said}` };
+  const cuts = openSlots(decided, wanted?.map((c) => ({ ...c, line: lines.find((l) => l.start < c.atSec + c.durationSec && c.atSec < l.end)?.text ?? c.query })) ?? planCutaways(lines));
+  // A clip they turned down must not come back from the same search.
+  const exclude = shown.filter((i) => i.sourceUrl && wanted?.some((c) => c.fresh && c.atSec < Number(i.atSec) + Number(i.durationSec) && Number(i.atSec) < c.atSec + c.durationSec)).map((i) => i.sourceUrl!);
+  if (!cuts.length && decided.length) return keepDecided(`There was no other line to cut away on.${said}`);
   if (!cuts.length) return { outputs: { items: [] }, reasoning: 'No spoken lines to cut away on.', skip: true, skipReason: 'No transcript lines to place B-roll on.' };
   const { width, height, settings } = await projectFrame(ec.ctx, ec.production.project_id);
   const dir = path.join(ec.ctx.cfg.tmpDir, `broll-${crypto.randomBytes(4).toString('hex')}`);
   await ec.log(`Searching stock (${providers.map((p) => p.name).join(', ')}) for ${cuts.length} cutaway(s)…`);
   try {
-    const r = await sourceCutaways({ cfg: ec.ctx.cfg, ctl: ec.providers.claude, providers, frame: { width, height, fps: settings.fps }, dir, signal: ec.signal }, cuts,
+    const r = await sourceCutaways({ cfg: ec.ctx.cfg, ctl: ec.providers.claude, providers, frame: { width, height, fps: settings.fps }, dir, signal: ec.signal, exclude }, cuts,
       async (file, name) => (await ingestGenerated(ec.ctx, ec.production.project_id, file, name, 'broll')).assetId);
     if (!r.items.length && decided.length) return { ...keepDecided(`Nothing else fit: ${r.misses[0] ?? 'no results'}.`), outputs: { items: decided, misses: r.misses } };
     if (!r.items.length) return { outputs: { items: [], misses: r.misses }, reasoning: `No usable B-roll found: ${r.misses[0] ?? 'no results'}.`, skip: true, skipReason: `No usable B-roll found (${(r.misses[0] ?? 'no results').slice(0, 200)}).` };
     return {
       outputs: { items: mergeItems(decided, r.items), misses: r.misses },
-      reasoning: `${decided.length ? `Kept the ${decided.length} cutaway(s) you decided on. ` : ''}Placed ${r.items.length} stock cutaway(s) from ${[...new Set(r.items.map((i) => i.provider))].join(', ')}${r.misses.length ? `; ${r.misses.length} line(s) had nothing that fit` : ''}.`,
+      reasoning: `${decided.length ? `Kept the ${decided.length} cutaway(s) you decided on. ` : ''}Placed ${r.items.length} stock cutaway(s) from ${[...new Set(r.items.map((i) => i.provider))].join(', ')}${r.misses.length ? `; ${r.misses.length} line(s) had nothing that fit` : ''}.${said}`,
       producedAssets: r.items.map((i) => ({ assetId: i.assetId, provider: i.provider, source: 'real' as const, meta: { kind: 'broll', title: i.title, author: i.author, sourceUrl: i.sourceUrl, license: i.licence, atSec: i.atSec } })),
     };
   } finally {
@@ -1004,11 +1100,12 @@ const compose: StageExecutor = async (ec) => {
   const scenario = ec.production.scenario;
   const sb = (ec.upstream.storyboard?.scenes ?? ec.upstream.concept?.scenes ?? []) as any[];
   const visualItems = (ec.upstream.visuals?.items ?? []) as VisualItem[];
+  const say = voicedText(ec.upstream.voiceover);
   const scenes: ComposeScene[] = (Array.isArray(sb) ? sb : []).map((s: any, i: number) => ({
     index: Number.isFinite(s.index) ? s.index : i,
     durationSec: Math.max(1, Number(s.durationSec) || 3),
     onScreenText: s.onScreenText ? String(s.onScreenText) : undefined,
-    narration: s.narration ? String(s.narration) : undefined,
+    narration: s.narration ? say(String(s.narration)) : undefined,
     title: i === 0,
     ...(s.textRole ? { textRole: s.textRole } : {}),
     ...(s.transition ? { transition: String(s.transition) } : {}),
@@ -1054,7 +1151,9 @@ const compose: StageExecutor = async (ec) => {
     }
   }
   if (scenario === 'video_only' || scenario === 'idea_only') {
-    voiceover = list.find((a) => a.role === 'voiceover' && a.status === 'ready') ?? null;
+    // The voiceover stage's choice first: an earlier take of the narration is still in the project.
+    const voices = list.filter((a) => a.role === 'voiceover' && a.status === 'ready');
+    voiceover = voices.find((a) => a.id === ec.upstream.voiceover?.assetId) ?? voices[0] ?? null;
   }
 
   const footageSegments = cutRanges(ec.upstream.roughcut);
@@ -1286,7 +1385,7 @@ export async function regenerateSceneVisual(
   const tone = String(stages.find((s) => s.stage_key === 'concept')?.outputs?.toneAndStyle ?? '').slice(0, 300);
   const { width, height } = await projectFrame(ctx, production.project_id);
   const provider = selectImageProvider(ctx.cfg);
-  const prompt = buildImagePrompt(scene, tone);
+  const prompt = buildImagePrompt(scene, tone, note);
   const dir = path.join(ctx.cfg.tmpDir, `regen-${crypto.randomBytes(4).toString('hex')}`);
   if (remaking.has(production.id)) return { ok: false, reason: 'A scene is already being re-made for this production.' };
   remaking.add(production.id);
@@ -1300,7 +1399,7 @@ export async function regenerateSceneVisual(
       try {
         const authored = await authorSceneCode(
           providers.claude,
-          { index: sceneIndex, imagePrompt: scene.imagePrompt, visual: scene.visual, mood: scene.mood, purpose: scene.purpose, transition: scene.transition },
+          { index: sceneIndex, imagePrompt: scene.imagePrompt, visual: scene.visual, mood: scene.mood, purpose: scene.purpose, transition: scene.transition, request: note && `Requested change: ${note}` },
           tone, width, height, AbortSignal.timeout(240_000),
         );
         if (!authored.ok || !authored.code) throw new Error(authored.reason);

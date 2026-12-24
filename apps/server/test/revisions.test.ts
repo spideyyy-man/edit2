@@ -1,6 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { testApp, session } from './helpers';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { App } from '../src/app';
+import { filmDir, ownedFiles, storeFiles } from '../src/ai/crew/film';
 import { completeStage, createProductionRecord, decideStage, enqueueStage, getProduction, getStages, maybeAdvance, type ProductionRow, type StageDef } from '../src/ai/production/engine';
 
 // Revision history (spec §4, M5): every run of a stage is a version; an earlier one can be brought back, and work that
@@ -65,6 +68,33 @@ describe('stage revisions', () => {
     expect((await call('POST', `/api/productions/${p.id}/stages/script/versions/2/restore`)).body.error).toMatch(/Storyboard.*running/);
     const other = await session(A, 'stranger-revisions@example.com');
     expect((await other.call('GET', `/api/productions/${p.id}/stages/script/versions`)).status).toBe(404);
+  });
+
+  it('puts a crew stage\'s files back with its version, and refuses when a saved copy is gone', async () => {
+    const r = await call('POST', '/api/projects', { name: 'Crew revisions', settings: {} });
+    const p = await createProductionRecord(A.ctx, { projectId: r.body.id, title: 'T', scenario: 'idea_only', config: { engine: 'crew' }, inputs: {}, userId: null, stages: [{ ...PLAN[0]!, key: 'visuals' }] });
+    const film = filmDir(A.ctx.cfg, p.id);
+    const write = (rel: string, text: string) => { fs.mkdirSync(path.dirname(path.join(film, rel)), { recursive: true }); fs.writeFileSync(path.join(film, rel), text); };
+    const record = async () => { const files = await ownedFiles(film, 'scene', 0); await storeFiles(film, files); await finish(p, 'visuals', { files }); return files; };
+    await maybeAdvance(A.ctx, A.providers, p);
+    write('compositions/scene-0.html', 'first');
+    const [first] = await record();
+    await enqueueStage(A.ctx, (await getProduction(A.ctx, p.id))!, 'visuals');
+    write('compositions/scene-0.html', 'second');
+    write('assets/scene-0/card.mp4', 'card');
+    write('brief/blueprint.json', '{}'); // another stage's file
+    await record();
+
+    expect((await call('POST', `/api/productions/${p.id}/stages/visuals/versions/1/restore`)).status).toBe(200);
+    expect(fs.readFileSync(path.join(film, 'compositions/scene-0.html'), 'utf8')).toBe('first');
+    expect(fs.existsSync(path.join(film, 'assets/scene-0/card.mp4'))).toBe(false);
+    expect(fs.existsSync(path.join(film, 'brief/blueprint.json'))).toBe(true);
+
+    expect((await call('POST', `/api/productions/${p.id}/stages/visuals/versions/2/restore`)).status).toBe(200);
+    fs.rmSync(path.join(film, '.store', first!.sha256));
+    const refused = await call('POST', `/api/productions/${p.id}/stages/visuals/versions/1/restore`);
+    expect([refused.status, refused.body.error]).toEqual([409, expect.stringMatching(/scene-0\.html is gone/)]);
+    expect(fs.readFileSync(path.join(film, 'compositions/scene-0.html'), 'utf8')).toBe('second');
   });
 
   it('sends a version nobody approved back for approval', async () => {

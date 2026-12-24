@@ -49,6 +49,36 @@ describe('timeline ops', () => {
     expect(findClip(tl, 'a')!.clip.duration).toBe(1);
   });
 
+  it('keeps fades inside a clip that got shorter, however it got shorter', () => {
+    const tl = updateClip(base(), 'a', { fadeIn: 40, fadeOut: 40 });
+    const fits = (t: typeof tl, id: string) => { const c = findClip(t, id)!.clip; expect(c.fadeIn + c.fadeOut).toBeLessThanOrEqual(c.duration); return c; };
+    expect(fits(trimClip(tl, 'a', 'end', 70), 'a')).toMatchObject({ duration: 40, fadeIn: 20, fadeOut: 20 });
+    fits(trimClip(tl, 'a', 'start', 90), 'a');
+    fits(updateClip(tl, 'a', { duration: 30 }), 'a');
+    const { timeline, rightId } = splitClip(tl, 'a', 45);
+    fits(timeline, 'a'); fits(timeline, rightId);
+  });
+
+  it('never overlaps touching clips when the frame rate changes', () => {
+    let tl = emptyTimeline(30, 1920, 1080);
+    for (let i = 0; i < 40; i++) tl = addClip(tl, 'v1', makeClip({ type: 'media', assetId: 'x', start: i * 7, duration: 7 }));
+    for (const fps of [24, 25, 60]) {
+      const out = rescaleTimeline(tl, fps);
+      expect(validateTimeline(out)).toEqual([]);
+      const clips = out.tracks.find((t) => t.id === 'v1')!.clips;
+      for (let i = 1; i < clips.length; i++) expect(clips[i]!.start, `${fps} fps`).toBe(clipEnd(clips[i - 1]!)); // no gap either
+    }
+  });
+
+  it('keeps caption words on the speech when a caption is trimmed or split', () => {
+    const words = [{ text: 'one', start: 0, end: 20 }, { text: 'two', start: 20, end: 50 }, { text: 'three', start: 50, end: 90 }];
+    const tl = addClip(emptyTimeline(30, 1920, 1080), 'c1', makeClip({ id: 'cap', type: 'caption', text: 'one two three', start: 100, duration: 90, words }));
+    expect(findClip(trimClip(tl, 'cap', 'start', 110), 'cap')!.clip.words!.map((w) => [w.start, w.end])).toEqual([[0, 10], [10, 40], [40, 80]]);
+    expect(findClip(trimClip(tl, 'cap', 'start', 90), 'cap')!.clip.words![0]).toMatchObject({ start: 10, end: 30 });
+    const { timeline } = splitClip(tl, 'cap', 140);
+    expect(findClip(timeline, 'cap')!.clip.words!.at(-1)).toMatchObject({ text: 'two', end: 40 });
+  });
+
   it('moves between compatible tracks only', () => {
     const tl = moveClip(base(), 'a', 200, 'v2');
     expect(findClip(tl, 'a')!.track.id).toBe('v2');

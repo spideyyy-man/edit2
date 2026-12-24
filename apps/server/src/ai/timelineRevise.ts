@@ -105,6 +105,7 @@ export function applyRevision(tl: Timeline, ops: RevisionOp[], prot: Set<string>
         if (fadeOutSec !== undefined) patch.fadeOut = Math.min(f(fadeOutSec), c.duration);
         if (style) patch.style = { ...(c.style ?? {}), ...style };
         if ((patch.text !== undefined || style || patch.template) && c.type !== 'text') throw new EditError(`${name} has no text to change.`);
+        if (patch.text !== undefined && patch.text !== c.text) patch.words = undefined; // the timed words are the old text's
         next = updateClip(next, c.id, patch);
         applied.push(`${name}: ${[...Object.keys(rest), ...(fadeInSec !== undefined ? ['fade in'] : []), ...(fadeOutSec !== undefined ? ['fade out'] : []), ...(style ? ['style'] : [])].join(', ')}`);
         break;
@@ -126,14 +127,14 @@ export function describeTimeline(tl: Timeline, prot: Set<string>, names: Map<str
     fps: tl.fps, size: `${tl.width}x${tl.height}`, captionStyle: tl.captionStyle,
     tracks: tl.tracks.map((t) => ({
       id: t.id, kind: t.kind, name: t.name, volume: t.volume, muted: t.muted, duck: t.duck,
-      clips: t.clips.slice(0, 150).map((c) => ({
+      clips: t.clips.map((c) => ({
         id: c.id, type: c.type, name: labelOf(c, names), startSec: s(c.start), durationSec: s(c.duration), volume: c.volume,
         ...(c.text ? { text: c.text.slice(0, 200) } : {}), ...(c.template ? { template: c.template } : {}),
         ...(c.fadeIn ? { fadeInSec: s(c.fadeIn) } : {}), ...(c.fadeOut ? { fadeOutSec: s(c.fadeOut) } : {}),
         ...(prot.has(c.id) ? { protected: true } : {}),
       })),
     })),
-  }).slice(0, 40_000);
+  });
 }
 
 export interface RevisionProposal { ok: boolean; reason: string; explanation: string; ops: RevisionOp[] }

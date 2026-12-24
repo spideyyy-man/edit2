@@ -62,8 +62,8 @@ export function run(bin: string, args: string[], opts: RunOpts = {}): Promise<Ru
         for (const l of lines) opts.onLine(l.trim());
       }
     });
-    child.stderr!.on('data', (d: Buffer) => {
-      err += d.toString('utf8');
+    child.stderr!.setEncoding('utf8').on('data', (d: string) => {
+      err += d;
       if (err.length > 2_000_000) err = err.slice(-1_000_000); // keep the tail; analysis filters log here
     });
     child.on('error', (e) => {
@@ -121,6 +121,7 @@ export interface ProbeStream {
   duration?: string;
   disposition?: { attached_pic?: number };
   tags?: Record<string, string>;
+  side_data_list?: { rotation?: number }[];
 }
 export interface ProbeResult {
   format: { format_name: string; duration?: string; bit_rate?: string; size?: string };
@@ -197,7 +198,8 @@ export function classify(p: ProbeResult): MediaMeta {
     audioChannels: a?.channels,
     sampleRate: a?.sample_rate ? Number(a.sample_rate) : undefined,
     bitRate: p.format.bit_rate ? Number(p.format.bit_rate) : undefined,
-    rotation: v?.tags?.rotate ? Number(v.tags.rotate) : undefined,
+    // ffmpeg 5+ reports a phone's rotation in the display matrix; older builds in a tag.
+    rotation: v?.tags?.rotate ? Number(v.tags.rotate) : v?.side_data_list?.find((d) => d.rotation !== undefined)?.rotation,
   };
   if (isImage) {
     const codec = v!.codec_name!;

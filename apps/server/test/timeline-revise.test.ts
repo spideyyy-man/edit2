@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { EditError, addClip, emptyTimeline, findClip, makeClip, type Timeline } from '@cutroom/shared';
-import { applyRevision, protectedClipIds, type RevisionOp } from '../src/ai/timelineRevise';
+import { applyRevision, describeTimeline, protectedClipIds, type RevisionOp } from '../src/ai/timelineRevise';
 import type { ClaudeController } from '../src/claude/controller';
 import { loadTimeline, saveTimeline } from '../src/routes/projects';
 import type { App } from '../src/app';
@@ -41,6 +41,23 @@ describe('applyRevision', () => {
     expect(timeline.captionStyle.color).toBe('#F2E8D5');
     expect(applied).toHaveLength(4);
     expect(findClip(tl, 'mus')!.clip.volume).toBe(1); // input untouched
+  });
+
+  it('drops the timed words of a caption whose text it changes, and only then', () => {
+    const words = [{ text: 'Old', start: 0, end: 15 }, { text: 'words', start: 15, end: 30 }];
+    const tl = addClip(sample(), 'c1', makeClip({ id: 'cap', type: 'caption', start: 0, duration: 30, text: 'Old words', words }));
+    const run = (op: RevisionOp) => findClip(applyRevision(tl, [op], prot(tl)).timeline, 'cap')!.clip;
+    expect(run({ op: 'update', clipId: 'cap', text: 'New words' })).toMatchObject({ text: 'New words' });
+    expect(run({ op: 'update', clipId: 'cap', text: 'New words' }).words).toBeUndefined();
+    expect(run({ op: 'update', clipId: 'cap', style: { bold: true } }).words).toEqual(words);
+  });
+
+  it('tells Claude about every clip of a long timeline', () => {
+    let tl = sample();
+    for (let i = 0; i < 400; i++) tl = addClip(tl, 'c1', makeClip({ id: `cap-${i}`, type: 'caption', start: i * 30, duration: 30, text: `A caption that is long enough to matter, number ${i}` }));
+    const text = describeTimeline(tl, prot(tl), new Map());
+    expect(text).toContain('cap-399');
+    expect(() => JSON.parse(text)).not.toThrow();
   });
 
   it('refuses to remove, move or silence original audio, or to un-mute replaced scratch audio', () => {

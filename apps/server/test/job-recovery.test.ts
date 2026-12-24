@@ -123,6 +123,21 @@ describe('the worker', () => {
   }, 30_000);
 });
 
+describe('cancelling an import', () => {
+  it('stops showing the file as being read, and a retry reads it again', async () => {
+    const projectId = await newProject();
+    const assetId = crypto.randomUUID();
+    await A.ctx.db.query(`INSERT INTO assets(id, project_id, kind, role, name, original_name, storage_key, size, sha256, mime, status) VALUES ($1,$2,'video','aroll','a','a.mp4','k',1,'s','video/mp4','processing')`, [assetId, projectId]);
+    const { id } = await enqueue(A.ctx, 'probe', { projectId, assetId });
+    const asset = async () => (await A.ctx.db.query<{ status: string; error: string | null }>('SELECT status, error FROM assets WHERE id=$1', [assetId]))[0];
+    expect((await call('POST', `/api/jobs/${id}/cancel`)).status).toBe(200);
+    expect(await asset()).toEqual({ status: 'failed', error: 'Cancelled.' });
+    expect((await call('POST', `/api/jobs/${id}/retry`)).status).toBe(200);
+    expect(await asset()).toEqual({ status: 'processing', error: null });
+    await call('POST', `/api/jobs/${id}/cancel`); // nothing may be left for the next test's worker
+  });
+});
+
 describe('deleting a project', () => {
   it('stops its running stage, its queued work and its export', async () => {
     const prod = await newProduction([stage('script')]);

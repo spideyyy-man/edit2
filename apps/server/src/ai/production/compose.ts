@@ -269,13 +269,13 @@ export async function composeProductionTimeline(
       // video_only (or video_plus_audio with no approved sync): keep the footage's embedded audio.
       if (input.scenario === 'video_plus_audio') warnings.push('No approved sync record — using the footage’s embedded audio instead of the clean audio.');
       let cursor = 0;
-      for (const [i, r] of cut.entries()) {
+      for (const r of cut) {
         const v = clips.get(r.assetId)!;
         const dur = sec(Math.max(0, r.end - r.start));
         if (dur <= 0) continue;
         tl = addClip(tl, trackId('video'), makeClip({
           type: 'media', assetId: v.id, start: cursor, duration: dur, sourceIn: sec(r.start),
-          volume: 1, fadeIn: i ? fade : 0, label: v.name, origin: 'ai', denoise: !!v.metadata.hasAudio,
+          volume: 1, label: v.name, origin: 'ai', denoise: !!v.metadata.hasAudio,
         }));
         clipCount++;
         cursor += dur;

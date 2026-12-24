@@ -6,6 +6,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { emptyTimeline, makeClip, type Timeline } from '@cutroom/shared';
 import type { AssetRow } from '../src/http';
 import { loadConfig } from '../src/config';
+import { classify } from '../src/media/ffmpeg';
 import { faceCenter } from '../src/processing';
 import { coverFocus, frameFootage, retarget } from '../src/render/framing';
 import { buildRenderPlan, type RenderAsset } from '../src/render/plan';
@@ -24,6 +25,15 @@ function cut(frameW: number, frameH: number, assetId: string, segs: [number, num
   return { ...tl, tracks: tl.tracks.map((t) => (t.kind === 'video' ? { ...t, clips } : t)) };
 }
 const videoClips = (tl: Timeline) => tl.tracks.find((t) => t.kind === 'video')!.clips;
+
+describe('phone footage', () => {
+  it('reads the rotation from the display matrix, as ffmpeg 5+ reports it, or from the older tag', () => {
+    const video = (o: object) => classify({ streams: [{ index: 0, codec_type: 'video', codec_name: 'h264', width: 1920, height: 1080, ...o }], format: { duration: '3' } } as unknown as Parameters<typeof classify>[0]);
+    expect(video({ side_data_list: [{ side_data_type: 'Display Matrix', rotation: -90 }] }).rotation).toBe(-90);
+    expect(video({ tags: { rotate: '90' } }).rotation).toBe(90);
+    expect(video({}).rotation).toBeUndefined();
+  });
+});
 
 describe('footage framing', () => {
   it('finds where to crop so the face sits in the middle, and stops at the picture edge', () => {

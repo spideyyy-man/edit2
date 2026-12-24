@@ -12,7 +12,7 @@ import { stillToMotion } from '../shotDirector';
 import { findMedia, queryFrom } from '../production/broll';
 import { ingestGenerated, projectFrame, type VisualItem } from '../production/compose';
 import { END_CARD_SEC, longestStaticSpan } from '../production/engagement';
-import type { ExecCtx, StageOutcome } from '../production/engine';
+import { sceneRequest, stageFeedback, type ExecCtx, type StageOutcome } from '../production/engine';
 import { shotHash } from '../production/ideaVisuals';
 import { filmDir, ownedFiles, storeFiles } from './film';
 import { runRole, type RoleCheck, type RoleManifest, type RunnerDeps } from './runner';
@@ -151,12 +151,15 @@ const cardComposition = (n: number, width: number, height: number, length: numbe
  * scene's film files alone. A usage limit propagates at once; the scenes before it are already cached.
  */
 export async function crewVisuals(ec: ExecCtx, deps: VisualsDeps = {}): Promise<StageOutcome> {
-  const { onlyScenes, notes = {}, stock, stillProvider, lint, ...runner } = deps;
+  const { onlyScenes, notes: given = {}, stock, stillProvider, lint, ...runner } = deps;
   const cfg = ec.ctx.cfg;
   const { width, height } = await projectFrame(ec.ctx, ec.production.project_id);
   const film = filmDir(cfg, ec.production.id);
   const blueprint = readFilm<{ scenes?: any[]; direction?: { palette?: string[] } }>(film, 'brief/blueprint.json');
   const scenes = Array.isArray(blueprint.scenes) ? blueprint.scenes : [];
+  // A re-make of some scenes carries its own notes; a full run answers the person's change requests on the stage.
+  const feedback = onlyScenes ? [] : await stageFeedback(ec);
+  const notes: Record<number, string | undefined> = feedback.length ? Object.fromEntries(scenes.map((_, n) => [n, sceneRequest(feedback, n, scenes.length)])) : given;
   const parsed = parseTimeline(readFilm(film, 'timeline.json'));
   if (!parsed.timeline) throw new Error(`The film's timeline.json is not valid: ${parsed.problems.join(' ')}`);
   const tl = parsed.timeline;
@@ -190,7 +193,7 @@ export async function crewVisuals(ec: ExecCtx, deps: VisualsDeps = {}): Promise<
   async function research(n: number, s: any): Promise<void> {
     const dir = path.join(film, `assets/scene-${n}/found`);
     // A QC re-make keeps what was found: a second search would find the same clip.
-    if (notes[n] && hasFiles(dir)) return;
+    if (onlyScenes && notes[n] && hasFiles(dir)) return;
     await fs.promises.rm(dir, { recursive: true, force: true });
     const credits: string[] = [];
     if (s.render === 'stock' && stockOn.length) {
@@ -198,7 +201,7 @@ export async function crewVisuals(ec: ExecCtx, deps: VisualsDeps = {}): Promise<
       const misses: string[] = [];
       let ext = 'bin';
       const m = await findMedia({ cfg, ctl: ec.providers.claude, providers: stockOn, frame: { width, height, fps: tl.fps }, dir: work, signal: ec.signal, model: PICK_MODEL },
-        String(s.stockQuery || queryFrom(String(s.visual ?? ''))), String(s.narration || s.visual || ''), work,
+        String(s.stockQuery || queryFrom(String(s.visual ?? ''))), [s.narration || s.visual || '', feedback.length && ec.providers.claude ? notes[n] : ''].filter(Boolean).join('\n'), work,
         { misses, use: async (file) => { ext = classify(await probe(cfg, file, ec.signal)).ext; } }); // the download has no extension; an unreadable one is not a find
       if (m) {
         const name = `stock.${ext}`;
@@ -209,7 +212,7 @@ export async function crewVisuals(ec: ExecCtx, deps: VisualsDeps = {}): Promise<
     } else if (s.render === 'still' && still) {
       try {
         const palette = blueprint.direction?.palette?.join(' ');
-        const prompt = [s.imagePrompt || s.visual, palette ? `Palette ${palette}` : '', 'no text'].filter(Boolean).join('. ');
+        const prompt = [s.imagePrompt || s.visual, palette ? `Palette ${palette}` : '', feedback.length ? notes[n] : '', 'no text'].filter(Boolean).join('. ');
         await fs.promises.mkdir(dir, { recursive: true });
         await still.generate({ prompt, width, height, index: n }, path.join(dir, 'still.png'), cfg, ec.signal);
         credits.push(`still.png: ${still.name}, generated, generated image (no third-party licence)`);
@@ -269,7 +272,7 @@ export async function crewVisuals(ec: ExecCtx, deps: VisualsDeps = {}): Promise<
     const ing = await ingestGenerated(ec.ctx, ec.production.project_id, path.join(film, sceneFiles(n)[1]!), `Scene ${n + 1} — ${String(s.purpose ?? 'scene')}`, ASSET_ROLE, true);
     const made: Made = {
       item: { sceneIndex: n, assetId: ing.assetId, kind: 'video', durationSec: length, provider: 'crew-scene', fallback, review: null, attempts: res.takes },
-      produced: { assetId: ing.assetId, provider: fallback ? 'local:cosmic-card' : 'crew-scene', source: fallback ? 'rule' : 'real', meta: { sceneIndex: n, fallback, attempts: res.takes, ...(res.manifest ? { summary: res.manifest.summary } : {}), ...(notes[n] ? { revisedFor: notes[n].slice(0, 300) } : {}) } },
+      produced: { assetId: ing.assetId, provider: fallback ? 'local:cosmic-card' : 'crew-scene', source: fallback ? 'rule' : 'real', meta: { sceneIndex: n, fallback, attempts: res.takes, ...(res.manifest ? { summary: res.manifest.summary } : {}), ...(notes[n] ? { revisedFor: notes[n]!.slice(0, 300) } : {}) } },
       files: sceneFiles(n),
     };
     // Stored the moment it is made, so a pause later in the stage keeps it. A fallback card is never kept.

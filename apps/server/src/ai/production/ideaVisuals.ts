@@ -9,7 +9,7 @@ import { ideaShotTimings } from './ideaTiming';
 import { ingestGenerated, projectFrame, type VisualItem } from './compose';
 import { findClip, queryFrom } from './broll';
 import { stockProviders, type StockCandidate } from '../../providers/stock';
-import type { ExecCtx, StageOutcome } from './engine';
+import { sceneRequest, stageFeedback, type ExecCtx, type StageOutcome } from './engine';
 import { buildDesign } from '../design';
 import { recipeFor } from './recipes';
 import { brandDirection, brandFor } from './brand';
@@ -78,7 +78,9 @@ export async function shotMaker(ec: ExecCtx, sb: any[], studioDeps: StudioShotDe
   );
   let hwViable = true;
 
-  async function make(i: number, dir: string, critique?: string): Promise<MadeShot> {
+  /** `critique`: what the film check found wrong with this shot. `asked`: the person's change request. */
+  async function make(i: number, dir: string, critique?: string, asked?: string): Promise<MadeShot> {
+    const note = [asked, critique].filter(Boolean).join('\n') || undefined;
     const s = sb[i];
     const index = Number.isFinite(s.index) ? s.index : i;
     // Render a touch past the shot's length so a dissolve never runs out of picture.
@@ -90,7 +92,7 @@ export async function shotMaker(ec: ExecCtx, sb: any[], studioDeps: StudioShotDe
       concept: String(concept.concept ?? ''), direction, scenario: ec.production.scenario,
     };
     // A resume of a paused run keeps a shot already made from the same inputs; any other run makes every shot.
-    const hash = shotHash({ i, s, durationSec, concept: concept.concept, direction, mode: concept.mode, scenario: ec.production.scenario, critique: critique ?? null });
+    const hash = shotHash({ i, s, durationSec, concept: concept.concept, direction, mode: concept.mode, scenario: ec.production.scenario, critique: critique ?? null, ...(asked ? { asked } : {}) });
     const cache = [ec.production.id, ec.stage.stage_key, hash];
     if (ec.stage.paused_run) {
       const [hit] = await ec.ctx.db.query<{ made: MadeShot }>(
@@ -106,7 +108,7 @@ export async function shotMaker(ec: ExecCtx, sb: any[], studioDeps: StudioShotDe
     const stock = stockProviders(cfg).filter((p) => p.kinds.includes('video') || p.kinds.includes('image'));
     if (s.render === 'stock' && !critique && stock.length) {
       const r = await findClip({ cfg, ctl: ec.providers.claude, providers: stock, frame: { width, height, fps: settings.fps }, dir: path.join(dir, `stock-${i}`), signal: ec.signal },
-        String(s.stockQuery || queryFrom(String(s.visual ?? ''))), String(s.narration || s.visual || ''), durationSec, out);
+        String(s.stockQuery || queryFrom(String(s.visual ?? ''))), [s.narration || s.visual || '', ec.providers.claude ? asked : ''].filter(Boolean).join('\n'), durationSec, out);
       if (r.clip) made = { engine: 'stock', provider: r.clip.candidate.provider, source: 'real', fallback: false, attempts: 1, stock: r.clip.candidate };
       else await ec.log(`Shot ${i + 1}: no stock clip fits (${r.reason.slice(0, 200)}); rendering it instead.`, 'warn');
     }
@@ -115,7 +117,7 @@ export async function shotMaker(ec: ExecCtx, sb: any[], studioDeps: StudioShotDe
     if (!made && brief.render === 'still' && stillProvider) {
       try {
         const png = path.join(dir, `shot-${i}.png`);
-        const prompt = [s.imagePrompt || s.visual, direction ? `Palette ${direction.palette.join(' ')}` : '', critique ? `Avoid: ${critique}` : '', 'no text'].filter(Boolean).join('. ');
+        const prompt = [s.imagePrompt || s.visual, direction ? `Palette ${direction.palette.join(' ')}` : '', asked ?? '', critique ? `Avoid: ${critique}` : '', 'no text'].filter(Boolean).join('. ');
         await stillProvider.generate({ prompt, width, height, index: i }, png, cfg, ec.signal);
         await stillToMotion(cfg, png, out, { width, height, fps: settings.fps, durationSec, camera: s.shot?.camera }, ec.signal);
         made = { engine: 'still', provider: stillProvider.name, source: 'real', fallback: false, attempts: 1 };
@@ -127,7 +129,7 @@ export async function shotMaker(ec: ExecCtx, sb: any[], studioDeps: StudioShotDe
     // 2a. A HyperFrames studio shot: a confined worker with the shot's skill kit and the film's design.
     if (!made && (brief.render === 'motion2d' || brief.render === 'scene3d') && studioOn) {
       const designDir = await designIn(dir);
-      const r = designDir ? await studioShot(ec, { ...brief, kit: s.kit ?? 'base', onScreenText: s.onScreenText, critique }, designDir, dir, studioDeps) : null;
+      const r = designDir ? await studioShot(ec, { ...brief, kit: s.kit ?? 'base', onScreenText: s.onScreenText, critique: note }, designDir, dir, studioDeps) : null;
       if (r) {
         await fsp.copyFile(r.file, out);
         const fdir = path.join(dir, `review-${i}-studio-${crypto.randomBytes(2).toString('hex')}`);
@@ -140,7 +142,7 @@ export async function shotMaker(ec: ExecCtx, sb: any[], studioDeps: StudioShotDe
     // 2b. An authored, rendered, reviewed Three.js motion shot.
     if (!made && engine === 'render') {
       let best: { file: string; review: ShotReview | null } | null = null;
-      let notes: { notes: string; previous: string } | undefined = critique ? { notes: critique, previous: '' } : undefined;
+      let notes: { notes: string; previous: string } | undefined = note ? { notes: note, previous: '' } : undefined;
       let attempts = 0;
       for (let round = 0; round <= REVIEW_ROUNDS && !ec.signal.aborted; round++) {
         attempts++;
@@ -197,7 +199,7 @@ export async function shotMaker(ec: ExecCtx, sb: any[], studioDeps: StudioShotDe
 
     const ing = await ingestGenerated(ec.ctx, ec.production.project_id, out, `Shot ${i + 1} — ${String(s.purpose ?? 'scene')}`, 'broll');
     const item: IdeaShotItem = { sceneIndex: index, assetId: ing.assetId, kind: 'video', durationSec, provider: made.provider, fallback: made.fallback, prompt: brief.imagePrompt ?? brief.visual, review: made.review ?? null, engine: made.engine, attempts: made.attempts };
-    const result: MadeShot = { item, produced: { assetId: ing.assetId, provider: made.provider, source: made.source, meta: { sceneIndex: index, engine: made.engine, fallback: made.fallback, review: made.review ?? null, attempts: made.attempts, ...(critique ? { revisedFor: critique.slice(0, 300) } : {}),
+    const result: MadeShot = { item, produced: { assetId: ing.assetId, provider: made.provider, source: made.source, meta: { sceneIndex: index, engine: made.engine, fallback: made.fallback, review: made.review ?? null, attempts: made.attempts, ...(note ? { revisedFor: note.slice(0, 300) } : {}),
       ...(made.stock ? { title: made.stock.title, author: made.stock.author, sourceUrl: made.stock.sourceUrl, license: made.stock.license } : {}),
       ...(made.text ? { text: made.text } : {}) } } };
     // Stored the moment it is made, so a pause later in the stage keeps it. A fallback card is never kept: a resume tries it again.
@@ -219,10 +221,11 @@ export async function ideaVisuals(ec: ExecCtx, sb: any[], studioDeps: StudioShot
   const items: IdeaShotItem[] = [];
   const produced: NonNullable<StageOutcome['producedAssets']> = [];
   let kept = 0;
+  const feedback = await stageFeedback(ec);
   try {
     for (let i = 0; i < sb.length; i++) {
       await ec.progress(i / sb.length);
-      const m = await maker.make(i, dir);
+      const m = await maker.make(i, dir, undefined, sceneRequest(feedback, i, sb.length));
       items.push(m.item); produced.push(m.produced);
       if (m.reused) kept++;
     }

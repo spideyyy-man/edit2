@@ -111,6 +111,13 @@ describe('studio runner', () => {
     expect(SETTINGS.permissions.deny).toContain('Edit(/checks.mjs)');
   });
 
+  it('rawSpawn survives a child that quits without reading its prompt, and keeps letters split across chunks whole', async () => {
+    const big = await rawSpawn(process.execPath, ['-e', 'process.exit(3)'], { timeoutMs: 20_000, stdin: 'x'.repeat(8 * MB) });
+    expect(big.code).toBe(3);
+    const split = "const b = Buffer.from('caf\u00e9'); process.stdout.write(b.subarray(0, 4)); setTimeout(() => process.stdout.write(b.subarray(4)), 300);";
+    expect((await rawSpawn(process.execPath, ['-e', split], { timeoutMs: 20_000 })).stdout).toBe('caf\u00e9');
+  }, 60_000);
+
   it.runIf(process.platform === 'win32')('a timed-out worker is killed with its whole process tree, so its render cannot keep running', async () => {
     // A worker's Bash child runs node helper.mjs -> the HyperFrames CLI -> Chrome. Killing only claude.exe leaves
     // what a shell started running, holding gigabytes of RAM. cmd.exe stands in for that shell here.

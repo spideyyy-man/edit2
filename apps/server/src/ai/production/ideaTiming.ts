@@ -17,6 +17,12 @@ export interface NarrationLine {
   duration: number;
 }
 
+/** What the voice really says for a storyboard line: a change request on the voiceover may have reworded it. */
+export function voicedText(voiceover: { rewrites?: { from: string; to: string }[] } | null | undefined): (line: string) => string {
+  const to = new Map((Array.isArray(voiceover?.rewrites) ? voiceover.rewrites : []).map((r) => [r.from, r.to]));
+  return (line) => to.get(line.trim()) ?? line;
+}
+
 export interface TimingScene { index: number; durationSec: number; transition?: string }
 
 export interface ShotTiming {

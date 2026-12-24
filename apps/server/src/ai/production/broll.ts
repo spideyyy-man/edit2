@@ -57,6 +57,19 @@ export function planCutaways(segments: { start: number; end: number; text: strin
   return out;
 }
 
+/** Asked-for cutaways as the cut can take them: in order, inside the film, 0.5 to 6 s long, never overlapping. */
+export function tidyCutaways<T extends { atSec: number; durationSec: number }>(list: T[], cutSec: number): T[] {
+  const out: T[] = [];
+  let free = 0;
+  for (const c of [...list].sort((a, b) => a.atSec - b.atSec)) {
+    const durationSec = Math.min(6, Math.max(0.5, c.durationSec), cutSec - c.atSec);
+    if (c.atSec < free || durationSec < 0.5) continue;
+    out.push({ ...c, durationSec });
+    free = c.atSec + durationSec;
+  }
+  return out;
+}
+
 type Line = { start: number; end: number; text: string };
 
 /** The spoken lines in timeline time: each cut range, in order and possibly on different clips, maps its clip's source-time transcript onto the cut. */

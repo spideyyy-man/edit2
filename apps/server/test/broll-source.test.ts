@@ -10,6 +10,8 @@ import type { StockProvider } from '../src/providers/stock';
 import { findClip, fitClip, linesOnCut, placeOwnBroll, planCutaways, sourceCutaways, type BrollDeps } from '../src/ai/production/broll';
 import { arollClips, cutRanges } from '../src/ai/production/stages';
 import { composeProductionTimeline, ingestGenerated } from '../src/ai/production/compose';
+import { createProductionRecord, getStages, type ExecCtx } from '../src/ai/production/engine';
+import { defaultRegistry } from '../src/ai/production/stages';
 import { loadTimeline } from '../src/routes/projects';
 import { blueprintProblems, sanitizeBlueprint } from '../src/ai/blueprint';
 
@@ -138,6 +140,50 @@ describe('sourcing', () => {
   }, 120_000);
 });
 
+describe('change requests', () => {
+  /** A stage of a footage film with one 20 s clip and one B-roll upload, the person's note on it, and Claude's answer. */
+  async function asked(key: string, note: string, answer: object | null) {
+    const r = await call('POST', '/api/projects', { name: 'Asked', settings: {} });
+    const pid = r.body.id as string;
+    const asset = async (name: string, role: string, duration: number) => {
+      const id = crypto.randomUUID();
+      await A.ctx.db.query(`INSERT INTO assets(id, project_id, kind, role, name, original_name, storage_key, size, sha256, mime, status, metadata) VALUES ($1,$2,'video',$3,$4,$4,$5,1,$5,'video/mp4','ready',$6)`,
+        [id, pid, role, name, id, JSON.stringify({ duration, hasVideo: true, hasAudio: false })]);
+      return id;
+    };
+    const main = await asset('main', 'aroll', 20), cut = await asset('boats', 'broll', 5);
+    const prod = await createProductionRecord(A.ctx, { projectId: pid, title: 'T', scenario: 'video_only', config: {}, inputs: {}, userId: null,
+      stages: [{ key, title: key, kind: 'creative', requiresApproval: true, applies: true, dependsOn: [] }] });
+    const [stage] = await getStages(A.ctx, prod.id);
+    await A.ctx.db.query(`INSERT INTO production_approvals(stage_id, decision, feedback, stage_version) VALUES ($1,'changes',$2,1)`, [stage!.id, note]);
+    const prompts: string[] = [];
+    const claude = answer && { runJson: async (p: string) => { prompts.push(p); return { data: answer, result: { ok: true } }; } };
+    const ec = { ctx: A.ctx, providers: { ...A.providers, claude }, production: prod, stage: stage!, signal: new AbortController().signal, upstream: {}, log: async () => {}, progress: async () => {} } as unknown as ExecCtx;
+    return { o: await defaultRegistry[key]!(ec), prompts, main, cut };
+  }
+
+  it('the rough cut takes out what the person asked to lose', async () => {
+    const { o, prompts, main } = await asked('roughcut', 'Lose the bit about the weather', { cut: [{ clip: 0, start: 5, end: 9 }] });
+    expect(prompts[0]).toContain('Lose the bit about the weather');
+    expect(o.outputs.segments).toEqual([{ assetId: main, start: 0, end: 5 }, { assetId: main, start: 9, end: 20 }]);
+    expect(o.reasoning).toMatch(/Changed as you asked/);
+  });
+
+  it('a request that cannot be applied is said so, and the stage still does its work', async () => {
+    const none = await asked('roughcut', 'Make it blue', { cannot: 'The rough cut cannot change colours.' });
+    expect(none.o.outputs.segments).toHaveLength(1);
+    expect(none.o.reasoning).toMatch(/not applied: The rough cut cannot change colours/);
+    expect((await asked('roughcut', 'Shorter', null)).o.reasoning).toMatch(/not applied: it needs Claude Code/);
+    expect((await asked('roughcut', 'Lose it all', { cut: [{ clip: 0, start: 0, end: 20 }] })).o.reasoning).toMatch(/not applied: it would cut out all/);
+  });
+
+  it('B-roll goes where the person asked, inside the cut and never longer than the clip', async () => {
+    const { o, cut } = await asked('broll', 'Show the boats at 12 seconds', { cutaways: [{ clip: 0, atSec: 12, durationSec: 60 }] });
+    expect(o.outputs.items).toEqual([expect.objectContaining({ assetId: cut, atSec: 12, durationSec: 5 })]);
+    expect((await asked('broll', 'No cutaways please', { cutaways: [] })).o.outputs.items).toEqual([]);
+  });
+});
+
 describe('placing', () => {
   it('compose places broll items on the broll track at their times', async () => {
     const r = await call('POST', '/api/projects', { name: 'Broll', settings: { aspect: '16:9', resolution: '720p', fps: 30 } });
@@ -173,5 +219,6 @@ describe('placing', () => {
     const tl = (await loadTimeline(A.ctx, pid)).data;
     const video = tl.tracks.find((t) => t.kind === 'video')!.clips;
     expect(video.map((c) => [c.assetId, c.start, c.duration])).toEqual([[ids[0], 0, 2 * tl.fps], [ids[1], 2 * tl.fps, 3 * tl.fps]]);
+    expect(video.map((c) => c.fadeIn)).toEqual([0, 0]); // a cut is a cut: no dip to black
   }, 300_000);
 });

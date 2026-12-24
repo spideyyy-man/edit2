@@ -81,15 +81,16 @@ beforeEach(() => { // the film folder as the director, the voice, the rhythm rol
   visuals.mockResolvedValue({ outputs: {}, reasoning: '' });
 });
 
-function execCtx(o: { claude?: any; logs?: string[] } = {}) {
+function execCtx(o: { asked?: string; stage?: string; claude?: any; logs?: string[] } = {}) {
   const db = { query: async (sql: string, params: unknown[] = []) => {
     if (sql.includes('INSERT INTO assets')) { inserted.push(params); assets.set(String(params[8]), String(params[0])); return []; }
     if (sql.includes('FROM assets WHERE project_id')) { const id = assets.get(String(params[1])); return id ? [{ id }] : []; } // ingestion dedupes by sha
+    if (sql.includes('FROM production_approvals')) return o.asked ? [{ decision: 'changes', feedback: o.asked }] : [];
     return [];
   } };
   return {
     ctx: { cfg, db, storage: { putFile: async () => {} } }, providers: { claude: o.claude }, production: { id: 'p1', project_id: 'proj', client_id: null, scenario: 'idea_only' },
-    stage: { id: 's1', stage_key: 'edit', paused_run: false, outputs: null },
+    stage: { id: 's1', stage_key: o.stage ?? 'edit', paused_run: false, outputs: null },
     signal: new AbortController().signal, log: async (m: string, l?: string) => { o.logs?.push(`${l ?? 'info'}: ${m}`); }, progress: async () => {}, upstream: {},
   } as unknown as ExecCtx;
 }
@@ -133,6 +134,14 @@ describe('crewEdit', () => {
     await crewEdit(execCtx(), { where: 'fake', fixtures: editorRoot({}), lint: noLint, critique: 'move the wipe 0.3 s later' });
     expect(briefs).toHaveLength(1);
     expect(briefs[0]!.critique).toBe('move the wipe 0.3 s later');
+  }, 120_000);
+
+  it('gives the editor the person\'s change request on the edit, never one made on the final check', async () => {
+    await crewEdit(execCtx({ asked: 'hold the title longer' }), { where: 'fake', fixtures: editorRoot({}), lint: noLint });
+    expect(briefs[0]!.critique).toMatch(/asked: hold the title longer$/);
+    briefs.length = 0;
+    await crewEdit(execCtx({ asked: 'hold the title longer', stage: 'qc' }), { where: 'fake', fixtures: editorRoot({}), lint: noLint, critique: 'fix the seam' });
+    expect(briefs[0]!.critique).toBe('fix the seam');
   }, 120_000);
 
   it('renders a real 320x180 film in the fixture, checks it, and ingests the film and the captions', async () => {

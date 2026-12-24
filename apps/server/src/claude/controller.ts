@@ -454,8 +454,9 @@ export function rawSpawn(cmd: string, args: string[], opts: SpawnOpts): Promise<
     const timer = setTimeout(() => { timedOut = true; kill(); }, opts.timeoutMs);
     const onAbort = () => { kill(); };
     opts.signal?.addEventListener('abort', onAbort, { once: true });
-    child.stdout.on('data', (d) => { if (stdout.length < MAX) stdout += d.toString('utf8'); });
-    child.stderr.on('data', (d) => { if (stderr.length < MAX) stderr += d.toString('utf8'); });
+    // Decoded as one stream: a letter split across two chunks would come out garbled.
+    child.stdout.setEncoding('utf8').on('data', (d: string) => { if (stdout.length < MAX) stdout += d; });
+    child.stderr.setEncoding('utf8').on('data', (d: string) => { if (stderr.length < MAX) stderr += d; });
     child.on('error', (e) => {
       if (settled) return; settled = true;
       clearTimeout(timer); opts.signal?.removeEventListener('abort', onAbort);
@@ -466,6 +467,7 @@ export function rawSpawn(cmd: string, args: string[], opts: SpawnOpts): Promise<
       clearTimeout(timer); opts.signal?.removeEventListener('abort', onAbort);
       resolve({ code, stdout, stderr, timedOut });
     });
+    child.stdin.on('error', () => { /* the child quit before reading it all (EPIPE); its exit code tells why */ });
     if (opts.stdin !== null) child.stdin.end(opts.stdin);
   });
 }

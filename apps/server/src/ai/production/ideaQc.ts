@@ -15,6 +15,7 @@ import { brandFor } from './brand';
 import { projectFrame } from './compose';
 import { rethrowIfLimit } from '../../claude/controller';
 import type { ExecCtx, StageOutcome } from './engine';
+import { voicedText } from './ideaTiming';
 
 /**
  * Idea-only quality control on the ACTUAL render. A successful ffmpeg run is not a quality result:
@@ -148,7 +149,8 @@ export function hardRejects(o: {
 }
 
 export async function ideaQc(ec: ExecCtx, baseIssues: { severity: string; code: string; message: string }[], waitForJobs: WaitForJobs): Promise<StageOutcome> {
-  const sb = (ec.upstream.storyboard?.scenes ?? []) as any[];
+  const say = voicedText(ec.upstream.voiceover);
+  const sb = ((ec.upstream.storyboard?.scenes ?? []) as any[]).map((s) => (s?.narration ? { ...s, narration: say(String(s.narration)) } : s));
   const items = ((ec.upstream.visuals?.items ?? []) as any[]).map((x) => ({ ...x }));
   const c = ec.upstream.concept ?? {};
   const { settings } = await projectFrame(ec.ctx, ec.production.project_id);
