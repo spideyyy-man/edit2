@@ -13,6 +13,7 @@ import { filmDir } from './film';
 import { runRole, type RoleCheck, type RunnerDeps } from './runner';
 import { crewSound, type SoundDeps } from './sound';
 import { liveItems } from '@cutroom/shared';
+import { plain } from './voice';
 import { crewVisuals, type VisualsDeps } from './visuals';
 
 /**
@@ -178,7 +179,11 @@ export async function crewQc(ec: ExecCtx, deps: QcDeps): Promise<StageOutcome> {
 
   // The hard rules, exactly as the idea QC composes them, on what the crew made.
   const cues = (() => { try { return JSON.parse(fs.readFileSync(path.join(film, 'cues.json'), 'utf8')).cues as { text?: unknown }[]; } catch { return []; } })();
-  const texts = [...(blueprint.scenes ?? []).map((s) => String(s?.narration ?? '')), ...(Array.isArray(cues) ? cues : []).map((x) => String(x?.text ?? ''))];
+  const narration = (blueprint.scenes ?? []).map((s) => String(s?.narration ?? ''));
+  const shown = (Array.isArray(cues) ? cues : []).map((x) => String(x?.text ?? ''));
+  // What the person really says in their recording is not placeholder copy, spoken or shown.
+  const spoken = ec.production.scenario === 'audio_only' ? plain(narration.join(' ')) : null;
+  const texts = spoken === null ? [...narration, ...shown] : shown.filter((t) => !spoken.includes(plain(t)));
   const dialogue = last.tl.data.tracks.filter((t) => t.kind === 'dialogue').flatMap((t) => t.clips).length;
   const misses = engagementMisses(last.eng, recipe.engagement);
   const rejects = hardRejects({

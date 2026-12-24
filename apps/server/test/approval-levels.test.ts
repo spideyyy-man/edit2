@@ -231,6 +231,30 @@ describe('reviewing a Show me stage', () => {
     expect((await stageMap(p)).get('script')).toMatchObject({ status: 'PROCESSING', version: 2 });
   });
 
+  it('a request on an approved version keeps the ones that led to it, but not those before a fresh start', async () => {
+    const p = await flagged();
+    const id = (await stageMap(p)).get('script')!.id;
+    const add = (decision: string, feedback: string | null, v: number) => A.ctx.db.query(
+      `INSERT INTO production_approvals(stage_id, decision, feedback, stage_version, created_at) VALUES ($1,$2,$3,$4, now() + ($5 || ' seconds')::interval)`, [id, decision, feedback, v, String(++n)]);
+    let n = 0;
+    const seen = () => stageFeedback({ ctx: A.ctx, stage: { id } } as unknown as ExecCtx);
+    await add('changes', 'old', 1); await add('approved', null, 2);
+    expect(await seen()).toEqual([]);
+    await add('approved', null, 3); // version 3 was a fresh start: nobody asked for it on version 2
+    await add('changes', 'A', 3); await add('approved', null, 4); await add('changes', 'B', 4);
+    expect(await seen()).toEqual(['A', 'B']);
+  });
+
+  it('"changes" is refused, and not recorded, on a paused or cancelled production', async () => {
+    const p = await flagged();
+    await finish(p, 'storyboard');
+    for (const status of ['paused', 'cancelled']) {
+      await A.ctx.db.query('UPDATE productions SET status=$2 WHERE id=$1', [p.id, status]);
+      expect((await reviewStage(A.ctx, A.providers, p.id, 'script', 'changes', 'tighter', userId)).ok).toBe(false);
+    }
+    expect(await A.ctx.db.query('SELECT 1 FROM production_approvals WHERE stage_id=$1', [(await stageMap(p)).get('script')!.id])).toEqual([]);
+  });
+
   it('"changes" needs feedback, and is refused while a later stage runs', async () => {
     const p = await flagged();
     expect((await reviewStage(A.ctx, A.providers, p.id, 'script', 'changes', '  ', userId)).ok).toBe(false);

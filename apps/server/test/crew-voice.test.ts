@@ -91,6 +91,22 @@ describe('linesInRecording', () => {
     for (const [i, w] of dropped.entries()) { expect(w.end).toBeGreaterThan(w.start); if (i) expect(w.start).toBeGreaterThanOrEqual(dropped[i - 1]!.end); }
   });
 
+  it('leaves out talk after a line that repeats one of its words, and an earlier take of it', () => {
+    const say = (t: string) => heard(...t.split(' ').map((w, i) => [w, i, i + 1] as [string, number, number]));
+    const chat = linesInRecording(['Try them on today.'], say('try them on today okay I think that is enough for today'), 12);
+    expect(chat.lines[0]!.end).toBeLessThanOrEqual(4.5);
+    // Each take has one word heard wrong: only the second is used.
+    const takes = linesInRecording(['The moon pulls hard'], say('the moon pools hard no wait let me go again the moan pulls hard'), 14);
+    expect(takes.missing).toEqual([]);
+    expect(takes.lines[0]!.start).toBeGreaterThan(9);
+  });
+
+  it('matches a Latin word inside an unspaced line', () => {
+    const { lines, missing } = linesInRecording(['我們用 Photoshop 修圖'], heard(['我們用', 0, 1], ['Photoshop', 1, 2], ['修圖', 2, 3]), 3);
+    expect(missing).toEqual([]);
+    expect(lines[0]!.words.map((w) => w.text)).toEqual(['我', '們', '用', 'Photoshop', '修', '圖']);
+  });
+
   it('times an unspaced script by its characters, and names the lines nobody read', () => {
     const { lines, missing } = linesInRecording(['大海有潮汐。', 'Never said here at all'], heard(['大海', 0, 1], ['有潮汐', 1, 2.5]), 3);
     expect(lines[0]!.words.map((w) => w.text)).toEqual([...'大海有潮汐']);

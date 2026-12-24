@@ -312,7 +312,8 @@ export async function crewCanFilm(ctx: Ctx, providers: Providers, projectId: str
 /** The finished recording a crew film is made from, and what it says. Null for a film from an idea. */
 export async function filmRecording(ec: ExecCtx): Promise<{ durationSec: number; text: string } | null> {
   if (ec.production.scenario !== 'audio_only') return null;
-  const [a] = spokenAudio(await assets(ec.ctx, ec.production.project_id));
+  const made = await madeByStages(ec.ctx, ec.production.project_id);
+  const a = spokenAudio(await assets(ec.ctx, ec.production.project_id)).find((x) => !made.has(x.id));
   const text = ((a && (await transcriptsFor(ec.ctx, ec.production.project_id)).get(a.id)) ?? []).map((s) => s.text.trim()).join(' ').trim();
   if (!a || !text) throw new Error('The recording this film is made from is gone, or nothing is said in it.');
   return { durationSec: Number(a.metadata?.duration) || 0, text };
@@ -747,7 +748,7 @@ export function voiceoverExecutor(deps: { select?: typeof selectTtsProvider; pip
     const ec = { ...run, ctx: { ...run.ctx, cfg: withVoice(run.ctx.cfg, settings.voice) } };
     const list = await assets(ec.ctx, ec.production.project_id);
     const made = await madeByStages(ec.ctx, ec.production.project_id);
-    const uploaded = list.find((a) => a.role === 'voiceover' && a.status === 'ready' && !made.has(a.id));
+    const uploaded = list.filter((a) => a.role === 'voiceover' && a.status === 'ready' && !made.has(a.id)).at(-1); // the newest: a second try replaces the first
     const cfg = ec.ctx.cfg;
     const tts = (deps.select ?? selectTtsProvider)(cfg);
     // A crew film is cut on its voiced lines' words (timing/words.json), so it voices the storyboard itself or stops here, saying why.

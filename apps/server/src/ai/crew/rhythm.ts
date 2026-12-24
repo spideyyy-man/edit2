@@ -105,7 +105,10 @@ function rhythmCheck(cfg: Config, signal: AbortSignal, fit: Fit): RoleCheck {
     problems.push(...shape);
     const words = readJson(dir, WORDS, problems);
     if (timeline && words !== undefined) problems.push(...cueCheck(timeline, words as WordsFile).problems);
-    if (timeline) problems.push(...fitProblems(timeline, fit));
+    // A slow reader's lines can run longer than the blueprint planned, and the film has to hold them.
+    const voiced = (words as WordsFile | undefined)?.lines;
+    const voicedSec = (Array.isArray(voiced) ? voiced : []).reduce((n, l) => n + (Number(l.durationSec) || 0), 0);
+    if (timeline) problems.push(...fitProblems(timeline, { ...fit, plannedSec: fit.plannedSec && Math.max(fit.plannedSec, voicedSec) }));
 
     const score = readJson(dir, SCORE, problems);
     const events = Array.isArray(score) ? score : (score as { events?: unknown } | null)?.events;

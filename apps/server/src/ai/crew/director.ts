@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ProjectSettings } from '@cutroom/shared';
-import { blueprintProblems, sanitizeBlueprint, SHAPE, type Capabilities } from '../blueprint';
+import { blueprintProblems, isPlaceholderCopy, sanitizeBlueprint, SHAPE, type Capabilities } from '../blueprint';
 import { briefBlock, type CreativeConcept } from '../creative';
 import { presetMenu } from '../design';
 import { brandFor } from '../production/brand';
@@ -43,7 +43,9 @@ function readDirection(dir: string, target: number, caps: Capabilities, spoken?:
       // A film under 10 s may have two shots; blueprintProblems asks for three, and still does for every longer film.
       const shortFilm = target < 10 && concept.scenes.length >= 2;
       // A recording was spoken in the time it took, however fast.
-      problems.push(...blueprintProblems(concept, target, caps).filter((p) => !(shortFilm && p.startsWith('Only ')) && !(spoken && p.includes('cannot be spoken'))));
+      // Stock phrases the person really says are theirs, spoken or shown; any other text on screen is still checked for them.
+      const quoted = !!spoken && !concept.scenes.some((s) => isPlaceholderCopy(s.onScreenText) && !plain(spoken).includes(plain(s.onScreenText!)));
+      problems.push(...blueprintProblems(concept, target, caps).filter((p) => !(shortFilm && p.startsWith('Only ')) && !(spoken && p.includes('cannot be spoken')) && !(quoted && p.startsWith('Placeholder copy'))));
       if (spoken) problems.push(...wordForWord(concept, spoken));
       // The crew cuts on the voiced words (timing/words.json), so a film with no narration cannot be timed; a silent scene is fine.
       if (!concept.scenes.some((s) => String(s.narration ?? '').trim())) problems.push('No scene has narration: a crew film is cut on its voiced lines, so give at least one scene a narration line.');

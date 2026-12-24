@@ -22,7 +22,10 @@ function MediaEl({ clip, end, track, asset, fps, frame, playing, audible, visual
   const ref = useRef<HTMLVideoElement & HTMLAudioElement>(null);
   const active = frame >= clip.start && frame < end;
   const local = Math.max(0, frame - clip.start);
-  const target = (clip.sourceIn + local) / fps;
+  // Past the end of the footage (a dissolve from a full-length clip) the last frame holds, as in the render.
+  const lastFrame = Math.max(0, (Number(asset.metadata?.duration) || Infinity) - 1 / fps);
+  const held = (clip.sourceIn + local) / fps >= lastFrame;
+  const target = held ? lastFrame : (clip.sourceIn + local) / fps;
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -37,10 +40,11 @@ function MediaEl({ clip, end, track, asset, fps, frame, playing, audible, visual
       if (Math.abs(el.currentTime - clip.sourceIn / fps) > 0.05) el.currentTime = clip.sourceIn / fps;
       return;
     }
-    if (!playing || Math.abs(el.currentTime - target) > 0.2) el.currentTime = target;
-    if (playing && el.paused) void el.play().catch(() => {});
-    if (!playing && !el.paused) el.pause();
-  }, [active, playing, target, audible, clip, track.volume, local, fps]);
+    const run = playing && !held; // playing an ended video would start it over
+    if (Math.abs(el.currentTime - target) > (run ? 0.2 : 0.001)) el.currentTime = target;
+    if (run && el.paused) void el.play().catch(() => {});
+    if (!run && !el.paused) el.pause();
+  }, [active, playing, held, target, audible, clip, track.volume, local, fps]);
   const src = fileUrl(asset.id, asset.kind === 'video' ? 'preview' : 'original');
   if (asset.kind === 'audio') return <audio ref={ref} src={src} preload="auto" />;
   return (

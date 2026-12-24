@@ -43,8 +43,8 @@ type Said = { text: string; start: number; end: number };
 const UNSPACED = /[\u0E00-\u0EFF\u1000-\u109F\u1780-\u17FF\u2E80-\u9FFF\uF900-\uFAFF]/; // as in align_words.py
 /** Text as it is compared with speech: letters and digits only, lowercase. */
 export const plain = (t: string): string => t.toLowerCase().replace(/[^\p{L}\p{N}\p{M}]/gu, '');
-/** The text's words, or its characters when the script writes no spaces. */
-const units = (t: string): string[] => (UNSPACED.test(t) ? [...t] : t.split(/\s+/)).filter(plain);
+/** The text's words, and one character at a time where the script writes no spaces ("用 Photoshop" is 用, Photoshop). */
+const units = (t: string): string[] => t.split(/\s+/).flatMap((w) => w.match(new RegExp(`${UNSPACED.source}|(?:(?!${UNSPACED.source}).)+`, 'gu')) ?? []).filter(plain);
 /** Parts of a phrase timed over its span by their length. */
 export function spread(parts: string[], start: number, end: number): Said[] {
   const total = parts.reduce((n, p) => n + p.length, 0) || 1;
@@ -55,6 +55,22 @@ export function spread(parts: string[], start: number, end: number): Said[] {
 
 /** How much of the recording is kept around a line, where nothing else is said (s). */
 const LINE_PAD = 0.25;
+/** More unscripted words than this between two words of a line are talk or another take, not part of it. */
+const MAX_ASIDE = 3;
+
+/** A line's hits without the ones far from the rest: the longest unbroken reading stays, the last of equals. */
+function oneReading(hits: number[]): number[] {
+  const runs: number[][] = [];
+  let last = -1;
+  hits.forEach((h, i) => {
+    if (h < 0) return;
+    if (last < 0 || h - hits[last]! - (i - last) > MAX_ASIDE) runs.push([]);
+    runs.at(-1)!.push(i);
+    last = i;
+  });
+  const keep = new Set(runs.reduce((a, b) => (b.length >= a.length ? b : a), []));
+  return hits.map((h, i) => (keep.has(i) ? h : -1));
+}
 
 /**
  * Finds each narration line in a recording of someone reading them in order: where to cut it out, and its words (the
@@ -78,7 +94,7 @@ export function linesInRecording(texts: string[], heard: Said[], durationSec: nu
   const lines: { start: number; end: number; words: Words }[] = [], missing: number[] = [];
   let k = 0, free = 0; // the next script unit, and the next heard word no line has taken
   perLine.forEach((parts, line) => {
-    const hits = at.slice(k, (k += parts.length));
+    const hits = oneReading(at.slice(k, (k += parts.length)));
     const found = hits.filter((h) => h >= 0);
     if (!found.length || found.length < parts.length / 2) { missing.push(line); return; }
     // Words heard wrong at either end of the line still belong to it, up to the lines beside it.

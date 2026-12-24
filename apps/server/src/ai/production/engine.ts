@@ -518,14 +518,24 @@ export async function decideStage(
 }
 
 /**
- * The person's change requests on this stage since it was last approved, oldest first. An approval
- * means the feedback was addressed, so older requests are not re-applied to a later version.
+ * The person's change requests on this stage since it was last approved, oldest first. A new request on an approved
+ * version also brings back the ones that led to it: a stage works from its inputs again, so it would lose them.
  */
 export async function stageFeedback(ec: ExecCtx): Promise<string[]> {
-  const rows = await ec.ctx.db.query<{ decision: string; feedback: string | null }>(
-    'SELECT decision, feedback FROM production_approvals WHERE stage_id=$1 ORDER BY created_at, id', [ec.stage.id]);
+  const rows = await ec.ctx.db.query<{ decision: string; feedback: string | null; stage_version: number }>(
+    'SELECT decision, feedback, stage_version FROM production_approvals WHERE stage_id=$1 ORDER BY created_at, id', [ec.stage.id]);
   const lastApproval = rows.map((r) => r.decision).lastIndexOf('approved');
-  return rows.slice(lastApproval + 1).filter((r) => r.decision !== 'approved' && r.feedback?.trim()).map((r) => r.feedback!.trim());
+  const asks = (r: (typeof rows)[number]) => r.decision !== 'approved' && !!r.feedback?.trim();
+  const asked = rows.slice(lastApproval + 1).filter(asks);
+  if (asked.length && lastApproval >= 0) {
+    // A request on version n made version n+1; a version nobody asked for was a fresh start.
+    for (let v = rows[lastApproval]!.stage_version - 1; ; v--) {
+      const led = rows.slice(0, lastApproval).filter((r) => asks(r) && r.stage_version === v);
+      if (!led.length) break;
+      asked.unshift(...led);
+    }
+  }
+  return asked.map((r) => r.feedback!.trim());
 }
 
 /** Those requests as a note for one scene. They are about the whole film, so each scene is told which one it is. */
@@ -641,6 +651,8 @@ export async function reviewStage(
   }
   const note = feedback?.trim();
   if (!note) return { ok: false, reason: 'Say what to change.' };
+  if (production.status === 'cancelled') return { ok: false, reason: 'The production is cancelled.' };
+  if (production.status === 'paused') return { ok: false, reason: production.pause_reason ?? 'The production is paused.' };
   const dependents = dependentKeys(stages, stageKey);
   const running = stages.find((s) => dependents.has(s.stage_key) && s.status === 'PROCESSING');
   if (running) return { ok: false, reason: `"${running.title}" is running and depends on "${stage.title}". Wait for it to finish, then ask again.` };

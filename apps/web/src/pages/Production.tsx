@@ -13,7 +13,7 @@ import { ADD_TOOLS, ClaudeNotice, linkButton, MissingTools, useClaudeState } fro
 import { useMe } from '../App';
 import { StageItems, type ItemEditing } from './StageItems';
 import { ask as askFirst, Badge, Button, CANCELLED, cx, Dialog, Empty, ErrorNote, Field, Input, LoadFailed, Panel, Progress, Select, Spinner, StepPicker, Textarea, Thumb, fmtAgo, fmtDur } from '../ui';
-import { copyText, useProject, useTitle, useUploads } from '../hooks';
+import { copyText, useLeaveWarning, useProject, useTitle, useUploads } from '../hooks';
 import { CloudChoice } from './CloudChoice';
 import { VoicePicker } from '../components/VoicePicker';
 
@@ -697,7 +697,7 @@ export function ProductionWorkspace() {
 
                 {current.stage_key === 'voiceover' && prod.scenario !== 'audio_only' && current.outputs?.source !== 'uploaded' && (
                   <StageVoice projectId={prod.project_id} busy={act.isPending} made={current.version > 0}
-                    canUse={canRun && !['PROCESSING', 'SKIPPED'].includes(current.status)} onUse={() => runStage(current)} />
+                    canUse={canRun && current.status !== 'PROCESSING' && !(current.status === 'SKIPPED' && !current.version)} onUse={() => runStage(current)} />
                 )}
 
                 {/* Controls */}
@@ -741,7 +741,7 @@ export function ProductionWorkspace() {
             {!over && finalVideo}
             <RevisePanel projectId={prod.project_id} stages={stages} />
             <ClientReviewPanel pid={prod.id} busy={viewAct.isPending} onUse={(stage, note, done) => review(stage, 'changes', note, false, done)}
-              stages={stages.filter((s) => s.status === 'APPROVED' && FEEDBACK_STAGES.includes(s.stage_key) && (s.stage_key !== 'sound' || prod.config?.engine === 'crew'))} />
+              stages={stages.filter((s) => prod.status !== 'paused' && prod.status !== 'cancelled' && s.status === 'APPROVED' && FEEDBACK_STAGES.includes(s.stage_key) && (s.stage_key !== 'sound' || prod.config?.engine === 'crew'))} />
             <MediaPanel projectId={prod.project_id} pid={pid} onChanged={() => refresh()} />
             <StockPanel pid={pid} capabilities={capabilities} onAdded={() => { void qc.invalidateQueries({ queryKey: ['prod-media', prod.project_id] }); refresh(); }} />
             <SourcesPanel items={view.producedAssets} />
@@ -877,19 +877,21 @@ function StageVoice({ projectId, busy, made, canUse, onUse }: { projectId: strin
   const record = useMutation({
     mutationFn: async (f: File) => {
       const up = await sendFile(projectId, f, () => {});
-      if (up.error || !up.id) throw new Error(up.error ?? 'The recording could not be uploaded.');
+      const id = up.id ?? up.duplicateOf; // a file the project already has is used as it is
+      if (!id) throw new Error(up.error ?? 'The recording could not be uploaded.');
       // The stage uses it once it has been read.
       for (;;) {
-        const a = (await api.get<{ assets: Asset[] }>(`/api/projects/${projectId}/assets`)).assets.find((x) => x.id === up.id);
+        const a = (await api.get<{ assets: Asset[] }>(`/api/projects/${projectId}/assets`)).assets.find((x) => x.id === id);
         if (!a || a.status === 'failed') throw new Error(a?.error ?? 'The recording could not be read.');
         if (a.status !== 'processing') break;
         await new Promise((r) => setTimeout(r, 1000));
       }
-      await api.patch(`/api/assets/${up.id}`, { role: 'voiceover' });
+      await api.patch(`/api/assets/${id}`, { role: 'voiceover' });
     },
     onSuccess: () => { void qc.invalidateQueries({ queryKey: ['prod-media', projectId] }); if (made) onUse(); else toast('ok', 'Your recording will be used for the voiceover.'); },
     onError: (e) => toast('error', (e as Error).message),
   });
+  useLeaveWarning(record.isPending);
   if (!project.data) return null;
   return (
     <div className="mt-4 flex flex-col gap-2 items-start max-w-md">
@@ -897,7 +899,7 @@ function StageVoice({ projectId, busy, made, canUse, onUse }: { projectId: strin
       <Button busy={record.isPending} disabled={!canUse || busy} onClick={() => file.current?.click()}><Upload size={14} />Use my own recording…</Button>
       <p className="text-dim text-[13px]">Read the storyboard's lines in order, in one recording. To return to a generated voice, remove it under Media and run this stage again.</p>
       <div className="w-full"><VoicePicker value={voice} onChange={setPicked} disabled={!canUse} hint={made ? 'Making the voiceover again also redoes the stages built on it.' : undefined} /></div>
-      {voice !== saved && <Button variant="primary" busy={use.isPending || busy} disabled={!canUse} onClick={() => use.mutate()}>{made ? 'Make the voiceover with this voice' : 'Use this voice'}</Button>}
+      {voice !== saved && <Button variant="primary" busy={use.isPending || busy} disabled={!canUse || record.isPending} onClick={() => use.mutate()}>{made ? 'Make the voiceover with this voice' : 'Use this voice'}</Button>}
     </div>
   );
 }

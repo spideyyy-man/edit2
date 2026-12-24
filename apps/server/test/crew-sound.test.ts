@@ -23,6 +23,7 @@ vi.mock('../src/ai/crew/runner', async (orig) => { // snapshot each take's brief
 });
 let saved: any = null;
 vi.mock('../src/routes/projects', () => ({
+  AUTOMATIC_FILM: 'Automatic film',
   loadTimeline: async () => ({ revision: 3, data: {} }),
   saveTimeline: async (_ctx: unknown, _project: string, data: unknown) => { saved = data; return { revision: 4 }; },
 }));
