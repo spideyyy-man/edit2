@@ -50,12 +50,15 @@ export async function createProject(ctx: Ctx, userId: string, body: { name: stri
   return project;
 }
 
+/** The label of the version kept each time EDIT2 puts the film together, so a person can go back to it after editing by hand. */
+export const AUTOMATIC_FILM = 'Automatic film';
+
 /**
  * Writes a new timeline revision. `baseRevision` gives optimistic concurrency (409 on conflict);
- * `snapshotLabel` stores the *previous* state as a restorable version first.
+ * `snapshotLabel` stores the *previous* state as a restorable version first; `keepAs` stores the new one too.
  */
 export async function saveTimeline(
-  ctx: Ctx, projectId: string, data: Timeline, opts: { baseRevision?: number; snapshotLabel?: string; userId?: string },
+  ctx: Ctx, projectId: string, data: Timeline, opts: { baseRevision?: number; snapshotLabel?: string; keepAs?: string; userId?: string },
 ): Promise<{ revision: number }> {
   const parsed = TimelineSchema.parse(data);
   const problems = validateTimeline(parsed);
@@ -65,11 +68,11 @@ export async function saveTimeline(
     if (!cur) throw new HttpError(404, 'Timeline not found', 'not_found');
     if (opts.baseRevision !== undefined && opts.baseRevision !== cur.revision)
       throw new HttpError(409, `Timeline changed elsewhere (server revision ${cur.revision})`, 'conflict');
-    if (opts.snapshotLabel)
-      await t.query('INSERT INTO project_versions(project_id, revision, label, data, created_by) VALUES ($1,$2,$3,$4,$5)', [
-        projectId, cur.revision, opts.snapshotLabel, JSON.stringify(cur.data), opts.userId ?? null,
-      ]);
     const revision = cur.revision + 1;
+    const keep = (rev: number, label: string, doc: Timeline) =>
+      t.query('INSERT INTO project_versions(project_id, revision, label, data, created_by) VALUES ($1,$2,$3,$4,$5)', [projectId, rev, label, JSON.stringify(doc), opts.userId ?? null]);
+    if (opts.snapshotLabel) await keep(cur.revision, opts.snapshotLabel, cur.data);
+    if (opts.keepAs) await keep(revision, opts.keepAs, parsed);
     await t.query('UPDATE timelines SET data=$2, revision=$3, updated_at=now() WHERE project_id=$1', [projectId, JSON.stringify(parsed), revision]);
     await t.query('UPDATE projects SET updated_at=now() WHERE id=$1', [projectId]);
     return { revision };
@@ -225,6 +228,15 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: Ctx) {
   app.get('/api/projects/:id/versions', async (req) => {
     const p = await requireProject(ctx, req, (req.params as { id: string }).id, 'read');
     return ctx.db.query('SELECT id, revision, label, created_at FROM project_versions WHERE project_id=$1 ORDER BY created_at DESC LIMIT 100', [p.id]);
+  });
+
+  // The film as EDIT2 last put it together, and whether the timeline still is that film. Null when it never has.
+  app.get('/api/projects/:id/automatic-film', async (req) => {
+    const p = await requireProject(ctx, req, (req.params as { id: string }).id, 'read');
+    const [v] = await ctx.db.query(
+      `SELECT v.id, v.created_at, v.data = t.data AS current FROM project_versions v JOIN timelines t ON t.project_id = v.project_id
+        WHERE v.project_id=$1 AND v.label=$2 ORDER BY v.created_at DESC LIMIT 1`, [p.id, AUTOMATIC_FILM]);
+    return { version: v ?? null };
   });
 
   app.post('/api/projects/:id/versions', async (req) => {

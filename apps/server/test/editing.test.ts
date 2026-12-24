@@ -156,6 +156,16 @@ describe('captions follow the edit', () => {
   });
 });
 
+describe('captions where only some clips have clean audio', () => {
+  it('reads the clean audio where it plays and the footage everywhere else', () => {
+    const tl = buildRoughCut(emptyTimeline(10, 1920, 1080), 'one', [{ start: 0, end: 2 }], { audioAssetId: 'clean', offsetSec: 0, audioDuration: 9 });
+    const v = tl.tracks.find((t) => t.kind === 'video')!;
+    v.clips.push({ ...v.clips[0]!, id: 'second', assetId: 'two', start: 20, volume: 1 });
+    const say = (text: string) => [{ start: 0, end: 1, text, words: [{ text, start: 0, end: 1 }] }];
+    expect(timelineWords(tl, new Map([['one', say('scratch')], ['clean', say('clean')], ['two', say('own')]])).map((w) => w.text)).toEqual(['clean', 'own']);
+  });
+});
+
 describe('b-roll', () => {
   it('ranks by keyword overlap and explains why', () => {
     const p = proposeBroll(

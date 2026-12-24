@@ -5,7 +5,7 @@ import {
   AlertTriangle, ArrowLeft, BookmarkPlus, Check, CheckCircle2, CircleDashed, Clock, Download, History, Loader2, Play, RefreshCw, Sparkles, Trash2, Upload, Wand2, X, XCircle,
 } from 'lucide-react';
 import { api, ApiError, fileUrl, type ApprovalMode, type ApprovalPreset, type Asset, type ExportRow, type MediaCapability, type ProducedAsset, type ProductionStage, type ProductionSummary, type ProductionTemplate, type ProductionView, type StageState } from '../api';
-import { ITEM_STAGES } from '@cutroom/shared';
+import { FEEDBACK_STAGES, ITEM_STAGES } from '@cutroom/shared';
 import { toast } from '../store';
 import { TopBar } from './Dashboard';
 import { useClients } from './Clients';
@@ -15,6 +15,7 @@ import { StageItems, type ItemEditing } from './StageItems';
 import { ask as askFirst, Badge, Button, CANCELLED, cx, Dialog, Empty, ErrorNote, Field, Input, LoadFailed, Panel, Progress, Select, Spinner, StepPicker, Textarea, Thumb, fmtAgo, fmtDur } from '../ui';
 import { copyText, useProject, useTitle, useUploads } from '../hooks';
 import { CloudChoice } from './CloudChoice';
+import { VoicePicker } from '../components/VoicePicker';
 
 interface IntakePreview {
   scenario: string; selected?: boolean; detectedScenario?: string; summary: string; reasons: string[]; needsInput: boolean;
@@ -181,11 +182,11 @@ function UploadLine({ now }: { now: { name: string; progress: number } | null })
 }
 
 interface Draft {
-  name: string; idea: string; objective: string; audience: string; mode: ProductionMode; aspect: '16:9' | '9:16' | '1:1' | '4:5'; preset: ApprovalPreset; clientId: string;
+  name: string; idea: string; objective: string; audience: string; mode: ProductionMode; aspect: '16:9' | '9:16' | '1:1' | '4:5'; voice: string; preset: ApprovalPreset; clientId: string;
   tplId: string; tplSettings: Partial<ProductionTemplate['settings']>; projectId: string | null; projectWs: string | null;
 }
 const NO_DRAFT: Draft = {
-  name: '', idea: '', objective: '', audience: '', mode: 'auto', aspect: '16:9', preset: 'balanced', clientId: '', tplId: '', tplSettings: {}, projectId: null, projectWs: null,
+  name: '', idea: '', objective: '', audience: '', mode: 'auto', aspect: '16:9', voice: '', preset: 'balanced', clientId: '', tplId: '', tplSettings: {}, projectId: null, projectWs: null,
 };
 function readDraft(key: string): Draft {
   try { return { ...NO_DRAFT, ...(JSON.parse(sessionStorage.getItem(key) ?? '{}') as Partial<Draft>) }; } catch { return NO_DRAFT; }
@@ -204,6 +205,7 @@ export function NewProduction() {
   const [audience, setAudience] = useState(draft.audience);
   const [mode, setMode] = useState<ProductionMode>(draft.mode);
   const [aspect, setAspect] = useState(draft.aspect);
+  const [voice, setVoice] = useState(draft.voice);
   const [preset, setPreset] = useState<ApprovalPreset>(draft.preset);
   const [clientId, setClientId] = useState(draft.clientId);
   const clients = useClients();
@@ -220,9 +222,9 @@ export function NewProduction() {
   const projectRef = useRef(draft.projectId);
   useEffect(() => {
     try {
-      sessionStorage.setItem(draftKey, JSON.stringify({ name, idea, objective, audience, mode, aspect, preset, clientId, tplId, tplSettings, projectId, projectWs } satisfies Draft));
+      sessionStorage.setItem(draftKey, JSON.stringify({ name, idea, objective, audience, mode, aspect, voice, preset, clientId, tplId, tplSettings, projectId, projectWs } satisfies Draft));
     } catch { /* storage unavailable: the form still works, it just does not survive leaving the page */ }
-  }, [draftKey, name, idea, objective, audience, mode, aspect, preset, clientId, tplId, tplSettings, projectId, projectWs]);
+  }, [draftKey, name, idea, objective, audience, mode, aspect, voice, preset, clientId, tplId, tplSettings, projectId, projectWs]);
   const dropDraft = () => { try { sessionStorage.removeItem(draftKey); } catch { /* nothing kept */ } };
 
   // Assets + intake preview (only once a draft project exists because files were added).
@@ -251,9 +253,9 @@ export function NewProduction() {
     setTplSettings(t?.settings ?? {});
     if (!t) return;
     setIdea(t.settings.brief ?? ''); setObjective(t.settings.objective ?? ''); setAudience(t.settings.audience ?? '');
-    setAspect(t.settings.aspect ?? '16:9'); setMode((t.scenario ?? 'auto') as ProductionMode); setPreset(t.approval_preset); setClientId(t.client_id ?? '');
+    setAspect(t.settings.aspect ?? '16:9'); setVoice(t.settings.voice ?? ''); setMode((t.scenario ?? 'auto') as ProductionMode); setPreset(t.approval_preset); setClientId(t.client_id ?? '');
   };
-  const formSettings = () => ({ ...tplSettings, aspect, brief: idea.trim(), objective: objective.trim(), audience: audience.trim() });
+  const formSettings = () => ({ ...tplSettings, aspect, voice, brief: idea.trim(), objective: objective.trim(), audience: audience.trim() });
 
   async function ensureProject(): Promise<string> {
     if (projectRef.current) return projectRef.current;
@@ -371,6 +373,8 @@ export function NewProduction() {
                 ))}
               </div>
             </div>
+
+            <VoicePicker value={voice} onChange={setVoice} hint="Reads the narration when the film has no recording of its own." />
 
             {/* Media upload: a group, not a Field, whose label would open the file picker on any click inside */}
             <div role="group" aria-labelledby="np-media" className="flex flex-col gap-1">
@@ -691,6 +695,11 @@ export function ProductionWorkspace() {
                     else act.mutate(() => api.post(`/api/productions/${pid}/scenes/${i}/regenerate`));
                   }} />
 
+                {current.stage_key === 'voiceover' && current.outputs?.source !== 'uploaded' && (
+                  <StageVoice projectId={prod.project_id} busy={act.isPending} made={current.version > 0}
+                    canUse={canRun && !['PROCESSING', 'SKIPPED'].includes(current.status)} onUse={() => runStage(current)} />
+                )}
+
                 {/* Controls */}
                 {nextStep(current, stages, prod.status) && <p className="mt-4 text-[13px] text-fg">{nextStep(current, stages, prod.status)}</p>}
                 <div className="flex flex-wrap items-center gap-2 mt-2">
@@ -731,7 +740,8 @@ export function ProductionWorkspace() {
 
             {!over && finalVideo}
             <RevisePanel projectId={prod.project_id} stages={stages} />
-            <ClientReviewPanel pid={prod.id} />
+            <ClientReviewPanel pid={prod.id} busy={viewAct.isPending} onUse={(stage, note, done) => review(stage, 'changes', note, false, done)}
+              stages={stages.filter((s) => s.status === 'APPROVED' && FEEDBACK_STAGES.includes(s.stage_key) && (s.stage_key !== 'sound' || prod.config?.engine === 'crew'))} />
             <MediaPanel projectId={prod.project_id} pid={pid} onChanged={() => refresh()} />
             <StockPanel pid={pid} capabilities={capabilities} onAdded={() => { void qc.invalidateQueries({ queryKey: ['prod-media', prod.project_id] }); refresh(); }} />
             <SourcesPanel items={view.producedAssets} />
@@ -850,6 +860,27 @@ function ModeControl({ stage, busy, onChange }: { stage: ProductionStage; busy: 
 }
 
 // ----- Stage output previews (scenario-aware) -----
+
+/** The narrator, on the voiceover stage: a new voice speaks once the stage is made again with it. */
+function StageVoice({ projectId, busy, made, canUse, onUse }: { projectId: string; busy: boolean; made: boolean; canUse: boolean; onUse: () => void }) {
+  const qc = useQueryClient();
+  const project = useProject(projectId);
+  const saved = project.data?.settings.voice ?? '';
+  const [picked, setPicked] = useState<string | null>(null);
+  const voice = picked ?? saved;
+  const use = useMutation({
+    mutationFn: () => api.patch(`/api/projects/${projectId}`, { settings: { voice } }),
+    onSuccess: () => { setPicked(null); void qc.invalidateQueries({ queryKey: ['project', projectId] }); if (made) onUse(); },
+    onError: (e) => toast('error', (e as Error).message),
+  });
+  if (!project.data) return null;
+  return (
+    <div className="mt-4 flex flex-col gap-2 items-start max-w-md">
+      <div className="w-full"><VoicePicker value={voice} onChange={setPicked} disabled={!canUse} hint={made ? 'Making the voiceover again also redoes the stages built on it.' : undefined} /></div>
+      {voice !== saved && <Button variant="primary" busy={use.isPending || busy} disabled={!canUse} onClick={() => use.mutate()}>{made ? 'Make the voiceover with this voice' : 'Use this voice'}</Button>}
+    </div>
+  );
+}
 
 function StageOutputs(p: { stage: ProductionStage; busy: boolean; onRegenerate: (sceneIndex: number) => void; items?: ItemEditing }) {
   const c = p.stage.outputs?.critique;
@@ -1232,8 +1263,11 @@ interface ReviewLinkRow { id: string; created_at: string; expires_at: string; re
 interface ReviewState { links: ReviewLinkRow[]; delivered: { to: string; note: string; at: string; by: string } | null; finalExportId: string | null }
 
 /** Send the finished film to the client for review, and record where it was delivered (spec §3c, M3c). */
-function ClientReviewPanel({ pid }: { pid: string }) {
+function ClientReviewPanel({ pid, stages, busy, onUse }: { pid: string; stages: ProductionStage[]; busy: boolean; onUse: (stage: ProductionStage, note: string, done: () => void) => void }) {
   const qc = useQueryClient();
+  // The client's comment on its way into the film: the note as it will be sent, and the stage that takes it.
+  const [use, setUse] = useState<{ note: string; key: string } | null>(null);
+  const target = stages.find((s) => s.stage_key === use?.key);
   const review = useQuery({ queryKey: ['review', pid], queryFn: () => api.get<ReviewState>(`/api/productions/${pid}/review`),
     refetchInterval: (query) => (query.state.data?.links.some((l) => l.live && !l.decision) ? 30_000 : false) }); // only while a client's answer is awaited
   const [made, setMade] = useState<string | null>(null);
@@ -1275,6 +1309,11 @@ function ClientReviewPanel({ pid }: { pid: string }) {
                 {l.live && <Button size="sm" onClick={async () => { if (await askFirst({ title: 'Withdraw this link?', body: 'It stops working for the client. You can make a new one at any time.', action: 'Withdraw link', keep: 'Keep it', danger: true })) void api.del(`/api/productions/${pid}/review-links/${l.id}`).then(refresh).catch((e) => toast('error', (e as Error).message)); }}>Withdraw</Button>}
               </div>
               {l.decision_note && <p className="text-dim">“{l.decision_note}”</p>}
+              {l.decision === 'changes' && !!stages.length && (
+                <Button size="sm" className="self-start" onClick={() => setUse({ note: l.decision_note ?? '', key: (['edit', 'roughcut', 'storyboard'].map((k) => stages.find((s) => s.stage_key === k)).find(Boolean) ?? stages[0]!).stage_key })}>
+                  <RefreshCw size={13} />Use in the film…
+                </Button>
+              )}
             </li>
           ))}
         </ul>
@@ -1286,6 +1325,17 @@ function ClientReviewPanel({ pid }: { pid: string }) {
           <Button type="submit" busy={deliver.isPending} disabled={!to.trim()}>Mark delivered</Button>
         </form>
       </div>
+      <Dialog open={!!use} onClose={() => setUse(null)} title="Use the client's comments"
+        footer={<><Button onClick={() => setUse(null)}>Cancel</Button><Button variant="primary" busy={busy} disabled={!use?.note.trim() || !target} onClick={() => onUse(target!, use!.note.trim(), () => setUse(null))}>Make the change</Button></>}>
+        <div className="flex flex-col gap-3">
+          <Field label="What should change?"><Textarea rows={4} maxLength={4000} value={use?.note ?? ''} onChange={(e) => setUse((u) => u && { ...u, note: e.target.value })} /></Field>
+          <Field label="Which stage makes the change?" hint="That stage is made again with the comment, and so are the stages built on it. If the timeline was edited by hand, that edit is kept as a version.">
+            <Select value={use?.key ?? ''} onChange={(e) => setUse((u) => u && { ...u, key: e.target.value })} className="w-full">
+              {stages.map((s) => <option key={s.stage_key} value={s.stage_key}>{s.title}</option>)}
+            </Select>
+          </Field>
+        </div>
+      </Dialog>
     </Panel>
   );
 }

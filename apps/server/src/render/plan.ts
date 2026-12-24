@@ -1,4 +1,4 @@
-﻿import { clipEnd, isAudioTrack, resolveTextStyle, type Clip, type Timeline, type Track } from '@cutroom/shared';
+﻿import { clipEnd, isAudioTrack, pictureOf, resolveTextStyle, type Clip, type Timeline, type Track } from '@cutroom/shared';
 
 // Timeline document -> ffmpeg invocation. Pure: no I/O, so it is unit-testable and the export is a
 // deterministic function of the timeline snapshot it was given.
@@ -105,7 +105,10 @@ export function buildRenderPlan(tl: Timeline, assets: Map<string, RenderAsset>, 
   // Visual compositing: track order is bottom -> top. Captions and text are drawn last via ASS.
   for (const track of tl.tracks) {
     if (isAudioTrack(track.kind)) continue;
-    for (const c of track.clips) {
+    // In time order, so a clip dissolving in is drawn over the one it replaces.
+    for (const own of [...track.clips].sort((a, b) => a.start - b.start)) {
+      // shortcut: a picture that does not fill the frame shows the clip under it until the dissolve ends; fade that one out too if people dissolve small pictures.
+      const c = pictureOf(track, own);
       if (c.type === 'shape' && c.shape && !track.hidden) {
         const col = c.shape.color.slice(1);
         const x = `iw*${n(c.transform.x)}-iw*${n(c.shape.w)}/2`, y = `ih*${n(c.transform.y)}-ih*${n(c.shape.h)}/2`;
@@ -174,7 +177,7 @@ export function buildRenderPlan(tl: Timeline, assets: Map<string, RenderAsset>, 
         }
         chain = out;
       }
-      if (wantsAudio) audioFrom(idx, c, track, 'dialogue');
+      if (wantsAudio) audioFrom(idx, own, track, 'dialogue');
     }
   }
 

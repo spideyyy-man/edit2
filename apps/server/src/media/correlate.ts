@@ -123,7 +123,8 @@ function correlateOnce(ref: Float64Array, other: Float64Array, rate: number, max
 /**
  * Aligns two onset envelopes and validates the match against itself: a true offset is stable across the
  * whole recording, so when both halves carry enough signal to be informative, their independently
- * measured offsets must agree. A coincidental correlation between two unrelated passages does not pass
+ * measured offsets must agree. The halves are those of the span both recordings share at the found offset, so one long
+ * recording can be checked against a clip from its middle. A coincidental correlation between two unrelated passages does not pass
  * this check, which cuts false "match found" results without ever rejecting a genuine, consistent offset.
  */
 export function align(ref: Float64Array, other: Float64Array, rate: number, maxLagSec: number): Alignment {
@@ -131,11 +132,13 @@ export function align(ref: Float64Array, other: Float64Array, rate: number, maxL
   if (g.peak <= 0) return { offsetSec: 0, peak: 0, prominence: 0, confidence: 0, usable: false, agreement: 1 };
 
   // Split both envelopes by identical index windows so each half's lag→offset mapping matches the global one.
-  const half = Math.floor(Math.min(ref.length, other.length) / 2);
+  const k = Math.round(g.offsetSec * rate);
+  const a = ref.subarray(Math.max(0, -k)), b = other.subarray(Math.max(0, k));
+  const half = Math.floor(Math.min(a.length, b.length) / 2);
   let agreement = 1; // default: a half too short or too quiet to be informative cannot veto the match.
   if (half >= rate * 2) {
-    const h1 = correlateOnce(ref.subarray(0, half), other.subarray(0, half), rate, maxLagSec);
-    const h2 = correlateOnce(ref.subarray(half, half * 2), other.subarray(half, half * 2), rate, maxLagSec);
+    const h1 = correlateOnce(a.subarray(0, half), b.subarray(0, half), rate, maxLagSec);
+    const h2 = correlateOnce(a.subarray(half, half * 2), b.subarray(half, half * 2), rate, maxLagSec);
     const informative = (h: Correlation) => h.peak > 0.05 && h.prominence > 1.3;
     if (informative(h1) && informative(h2)) agreement = Math.abs(h1.offsetSec - h2.offsetSec) <= 0.05 ? 1 : 0;
   }

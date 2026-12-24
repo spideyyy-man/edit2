@@ -81,6 +81,13 @@ describe('align', () => {
     expect(Number.isFinite(res.confidence)).toBe(true);
   });
 
+  it('finds a short clip in the middle of one long recording', () => {
+    const video = source.slice(25 * rate, 33 * rate);
+    const res = align(onsetEnvelope(video, rate, 1000), onsetEnvelope(source, rate, 1000), 1000, 60);
+    expect(res.offsetSec).toBeCloseTo(25, 2);
+    expect(res.usable).toBe(true);
+  });
+
   it('reports unusable for unrelated signals', () => {
     const a = onsetEnvelope(bursts(20, rate, 1), rate, 1000);
     const b = onsetEnvelope(bursts(20, rate, 2), rate, 1000);

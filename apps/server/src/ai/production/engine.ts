@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { ApprovalDecision, ApprovalMode, ApprovalPreset, ProductionScenario, StageState } from '@cutroom/shared';
+import { FEEDBACK_STAGES, type ApprovalDecision, type ApprovalMode, type ApprovalPreset, type ProductionScenario, type StageState } from '@cutroom/shared';
 import type { Ctx } from '../../http';
 import type { Providers } from '../../providers';
 import { enqueue } from '../../jobs';
@@ -619,7 +619,8 @@ export async function setStageMode(
 /**
  * The person's verdict on a "Show me" stage that was approved for them. "ok" clears the flag. "changes" records the
  * request (as a user change request, which the stage executor reads through stageFeedback) and re-runs the stage,
- * which invalidates what depends on it, so it is refused while any dependent stage is running.
+ * which invalidates what depends on it, so it is refused while any dependent stage is running. "changes" also works on
+ * a stage approved earlier: that is how a client's comments on the finished film go back into it.
  */
 export async function reviewStage(
   ctx: Ctx, providers: Providers, productionId: string, stageKey: string, decision: 'ok' | 'changes', feedback: string | undefined, userId: string | null,
@@ -630,7 +631,7 @@ export async function reviewStage(
   const stages = await getStages(ctx, productionId);
   const stage = stages.find((s) => s.stage_key === stageKey);
   if (!stage) return { ok: false, reason: 'Stage not found' };
-  if (!stage.needs_review) return { ok: false, reason: `"${stage.title}" is not waiting for your review` };
+  if (!stage.needs_review && !(decision === 'changes' && FEEDBACK_STAGES.includes(stageKey) && stage.status === 'APPROVED')) return { ok: false, reason: `"${stage.title}" is not waiting for your review` };
 
   if (decision === 'ok') {
     await ctx.db.query('UPDATE production_stages SET needs_review=false, updated_at=now() WHERE id=$1', [stage.id]);

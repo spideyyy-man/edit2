@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { ResultSource } from '@cutroom/shared';
@@ -208,6 +209,9 @@ export function selectImageProvider(cfg: Config): ImageProvider {
 // ---------------------------------------------------------------------------
 
 export const TTS_VOICES = ['alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer'] as const;
+/** The voices `hyperframes tts --list` names, by id. */
+const KOKORO_VOICES = ['af_heart', 'af_nova', 'af_sky', 'am_adam', 'am_michael', 'bf_emma', 'bf_isabella', 'bm_george', 'ef_dora', 'ff_siwis', 'jf_alpha', 'zf_xiaobei'];
+const piperVoiceId = (file: string) => path.basename(file).replace(/\.onnx$/i, '');
 
 export interface TtsRequest { text: string; voice?: string }
 
@@ -250,7 +254,7 @@ export function openAiTtsProvider(): TtsProvider {
  */
 export function piperTtsProvider(cfg: Config, deps: { run?: typeof run } = {}): TtsProvider {
   const exec = deps.run ?? run;
-  const voiceName = path.basename(cfg.piperVoice).replace(/\.onnx$/i, '') || 'voice';
+  const voiceName = piperVoiceId(cfg.piperVoice) || 'voice';
   return {
     name: `piper:${voiceName}`,
     source: 'real',
@@ -310,6 +314,27 @@ export function kokoroTtsProvider(cfg: Config, deps: { run?: typeof run } = {}):
       }
     },
   };
+}
+
+/** The voices the text-to-speech in use can speak with, and the one it uses when none is picked. */
+export function ttsVoices(cfg: Config): { voices: string[]; selected: string } {
+  const engine = selectTtsProvider(cfg)?.name.split(':')[0];
+  if (engine === 'openai') return { voices: [...TTS_VOICES], selected: cfg.ttsVoice };
+  if (engine === 'kokoro') return { voices: [...new Set([cfg.kokoroVoice, ...KOKORO_VOICES])], selected: cfg.kokoroVoice };
+  if (engine !== 'piper') return { voices: [], selected: '' };
+  const selected = piperVoiceId(cfg.piperVoice);
+  let files: string[] = [];
+  try { files = fs.readdirSync(path.dirname(cfg.piperVoice)).filter((f) => /\.onnx$/i.test(f)); } catch { /* only the configured voice */ }
+  return { voices: [...new Set([selected, ...files.map(piperVoiceId)])], selected };
+}
+
+/** The config that speaks with `voice`. A voice the text-to-speech in use does not have leaves its default. */
+export function withVoice(cfg: Config, voice: string): Config {
+  if (!voice || !ttsVoices(cfg).voices.includes(voice)) return cfg;
+  const engine = selectTtsProvider(cfg)!.name.split(':')[0];
+  if (engine === 'openai') return { ...cfg, ttsVoice: voice };
+  if (engine === 'kokoro') return { ...cfg, kokoroVoice: voice };
+  return voice === piperVoiceId(cfg.piperVoice) ? cfg : { ...cfg, piperVoice: path.join(path.dirname(cfg.piperVoice), `${voice}.onnx`) };
 }
 
 /** The TTS provider to use, or null when none is configured (narration stays a written script). */

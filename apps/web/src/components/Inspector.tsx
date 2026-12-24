@@ -1,4 +1,4 @@
-import { ANIMATIONS, findClip, formatTimecode, GRAPHIC_TEMPLATES, isAudioTrack, parseTimecode, resolveTextStyle, updateClip, type Clip, type TextStyle, type Timeline } from '@cutroom/shared';
+import { ANIMATIONS, clipEnd, findClip, formatTimecode, GRAPHIC_TEMPLATES, isAudioTrack, parseTimecode, resolveTextStyle, updateClip, type Clip, type TextStyle, type Timeline } from '@cutroom/shared';
 import { useEffect, useId, useState } from 'react';
 import type { Asset } from '../api';
 import { useEditor } from '../store';
@@ -83,6 +83,8 @@ export function Inspector({ tl, assets }: { tl: Timeline; assets: Map<string, As
         <TimeInput label="Duration" frames={clip.duration} fps={fps} onChange={(duration) => set({ duration: Math.max(1, duration) })} />
         {clip.type === 'media' && asset?.kind !== 'image' && <TimeInput label="Source in" frames={clip.sourceIn} fps={fps} onChange={(sourceIn) => set({ sourceIn })} />}
         <TimeInput label="Fade in" frames={clip.fadeIn} fps={fps} onChange={(fadeIn) => set({ fadeIn })} />
+        {!audio && clip.type === 'media' && track.clips.some((c) => c.type === 'media' && clipEnd(c) === clip.start) &&
+          <TimeInput label="Dissolve from previous clip" frames={clip.dissolve} fps={fps} onChange={(dissolve) => set({ dissolve })} />}
         <TimeInput label="Fade out" frames={clip.fadeOut} fps={fps} onChange={(fadeOut) => set({ fadeOut })} />
       </div>
       {clip.type === 'text' && (

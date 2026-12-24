@@ -7,7 +7,7 @@ import { requireProduction } from './production';
 
 // Client review and delivery (spec 2026-12-10 §3c, M3c). The team makes a link to the finished film; the client opens it
 // with no account, watches, and approves or asks for changes under their own name. That decision goes into the
-// production's history for the team to act on: it never re-runs anything by itself.
+// production's history for the team, who can send the comment to a stage as a change request: it never re-runs anything by itself.
 
 const REVIEW_DAYS = 14;
 const hash = (t: string) => crypto.createHash('sha256').update(t).digest('hex');

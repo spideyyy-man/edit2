@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { loadConfig } from '../src/config';
-import { piperTtsProvider, selectTtsProvider } from '../src/providers/media';
+import { piperTtsProvider, selectTtsProvider, ttsVoices, withVoice } from '../src/providers/media';
 
 // Phase (keyless): local Piper TTS. Skipped unless a Piper binary + voice are present (auto-detected
 // under .piper), so CI without them stays green; runs for real where they are installed.
@@ -25,6 +25,24 @@ describe('how Piper is started', () => {
       await expect(piperTtsProvider(c, { run }).synthesize({ text: 'Hé  là' }, path.join(dir, 'out.mp3'), c, AbortSignal.timeout(5000))).rejects.toThrow('stopped here');
       expect(calls[0]!.args).toEqual(['-m', c.piperVoice, '-f', path.join(dir, 'out.piper.wav')]);
       expect(calls[0]!.opts).toMatchObject({ env: { PYTHONUTF8: '1' }, input: 'Hé là' });
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('choosing the voice', () => {
+  it('offers what the engine in use has, and speaks with a picked voice only when it has it', async () => {
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'voices-'));
+    try {
+      for (const f of ['amy.onnx', 'joe.onnx', 'joe.onnx.json']) await fsp.writeFile(path.join(dir, f), '');
+      const piper = { ...cfg, piperPath: path.join(dir, 'piper.exe'), piperVoice: path.join(dir, 'amy.onnx') };
+      expect(ttsVoices(piper)).toEqual({ voices: ['amy', 'joe'], selected: 'amy' });
+      expect(withVoice(piper, 'joe').piperVoice).toBe(path.join(dir, 'joe.onnx'));
+      for (const no of ['', 'nova', '../joe']) expect(withVoice(piper, no)).toBe(piper);
+      const openai = { ...cfg, openaiApiKey: 'x' };
+      expect(withVoice(openai, 'nova').ttsVoice).toBe('nova');
+      expect(withVoice(openai, 'joe')).toBe(openai);
     } finally {
       await fsp.rm(dir, { recursive: true, force: true });
     }

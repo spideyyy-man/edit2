@@ -55,6 +55,8 @@ export const ClipSchema = z.object({
   volume: z.number().min(0).max(4).default(1),
   fadeIn: frames.default(0),
   fadeOut: frames.default(0),
+  /** Cross-dissolve from the clip this one touches before it on the same picture track. */
+  dissolve: frames.default(0),
   eq: EqSchema.optional(),
   denoise: z.boolean().default(false),
   transform: TransformSchema.default({}),
@@ -190,6 +192,19 @@ export function validateTimeline(tl: Timeline): string[] {
   return problems;
 }
 
+/**
+ * A clip as its picture plays: it fades in over the clip it dissolves from (the one it touches before), and stays on screen
+ * under the clip that dissolves in after it. Its sound keeps the clip's own cut. Other clips come back as they are.
+ */
+export function pictureOf(track: Track, clip: Clip): Clip {
+  if (isAudioTrack(track.kind) || clip.type !== 'media') return clip;
+  const media = track.clips.filter((c) => c.type === 'media');
+  const next = media.find((c) => c.start === clipEnd(clip));
+  const into = media.some((c) => clipEnd(c) === clip.start) ? Math.min(clip.dissolve, clip.duration) : 0;
+  const tail = next ? Math.min(next.dissolve, next.duration) : 0;
+  return { ...clip, duration: clip.duration + tail, fadeIn: into || clip.fadeIn, fadeOut: tail ? 0 : clip.fadeOut };
+}
+
 // ---------- Pure edit operations (return a new timeline; never mutate) ----------
 
 export class EditError extends Error {}
@@ -290,6 +305,7 @@ export function splitClip(tl: Timeline, clipId: string, at: number): { timeline:
     duration: c.duration - leftDur,
     sourceIn: c.type === 'media' ? c.sourceIn + leftDur : c.sourceIn,
     fadeIn: 0,
+    dissolve: 0,
     words: c.words?.filter((w) => w.start >= leftDur).map((w) => ({ ...w, start: w.start - leftDur, end: w.end - leftDur })),
   };
   if (left.words) left.words = left.words.filter((w) => w.start < leftDur).map((w) => ({ ...w, end: Math.min(w.end, leftDur) }));
@@ -337,6 +353,7 @@ export function rescaleTimeline(tl: Timeline, fps: number): Timeline {
         sourceIn: r(c.sourceIn),
         fadeIn: r(c.fadeIn),
         fadeOut: r(c.fadeOut),
+        dissolve: r(c.dissolve),
         words: c.words?.map((w) => ({ ...w, start: r(w.start), end: r(w.end) })),
       });
     });

@@ -18,7 +18,7 @@ import { aspectForFootage } from '../ai/intake';
 import { ingestGenerated } from '../ai/production/compose';
 import { signStockRef, stockSignKey, verifyStockRef } from '../ai/production/stocktoken';
 import { loadKey } from '../settings';
-import { selectTtsProvider, TTS_VOICES } from '../providers/media';
+import { selectTtsProvider, ttsVoices, withVoice } from '../providers/media';
 import { downloadStock, providersForKind, readCapped, safeStockFetch, stockCapabilities, type StockKind } from '../providers/stock';
 import { clientWorkspace, requireUsableClient, writableWorkspace } from './clients';
 import { z } from 'zod';
@@ -398,20 +398,20 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
   app.get('/api/media/voices', async (req) => {
     requireUser(req);
     const tts = selectTtsProvider(ctx.cfg);
-    return { available: !!tts, provider: tts?.name ?? null, selected: ctx.cfg.ttsVoice, voices: TTS_VOICES };
+    return { available: !!tts, provider: tts?.name ?? null, ...ttsVoices(ctx.cfg) };
   });
 
   // Synthesize a short spoken sample to preview a voice before committing to a production.
   app.post('/api/media/tts/preview', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
     requireUser(req);
-    const tts = selectTtsProvider(ctx.cfg);
-    if (!tts) throw new HttpError(409, 'No text-to-speech provider configured (set OPENAI_API_KEY).', 'unavailable');
-    const b = parse(z.object({ voice: z.enum(TTS_VOICES).optional(), text: z.string().trim().min(1).max(300).optional() }).default({}), req.body ?? {});
-    const dir = path.join(ctx.cfg.tmpDir, `ttsprev-${crypto.randomBytes(4).toString('hex')}`);
+    if (!selectTtsProvider(ctx.cfg)) throw new HttpError(409, 'No text-to-speech is set up on this computer.', 'unavailable');
+    const b = parse(z.object({ voice: z.string().max(80).refine((v) => ttsVoices(ctx.cfg).voices.includes(v), 'Unknown voice').optional(), text: z.string().trim().min(1).max(300).optional() }).default({}), req.body ?? {});
+    const cfg = withVoice(ctx.cfg, b.voice ?? '');
+    const dir = path.join(cfg.tmpDir, `ttsprev-${crypto.randomBytes(4).toString('hex')}`);
     await fsp.mkdir(dir, { recursive: true });
     try {
       const out = path.join(dir, 'preview.mp3');
-      await tts.synthesize({ text: b.text ?? 'This is a preview of the selected narration voice.', voice: b.voice ?? ctx.cfg.ttsVoice }, out, ctx.cfg, AbortSignal.timeout(60_000));
+      await selectTtsProvider(cfg)!.synthesize({ text: b.text ?? 'This is a preview of the selected narration voice.', voice: cfg.ttsVoice }, out, cfg, AbortSignal.timeout(60_000));
       reply.header('Content-Type', 'audio/mpeg').header('Cache-Control', 'no-store');
       return reply.send(await fsp.readFile(out));
     } finally {

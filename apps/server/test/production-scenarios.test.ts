@@ -12,6 +12,8 @@ import { enqueue } from '../src/jobs';
 import { loadTimeline } from '../src/routes/projects';
 import { computeSync } from '../src/processing';
 import { selectImageProvider } from '../src/providers/media';
+import type { ExecCtx } from '../src/ai/production/engine';
+import { defaultRegistry } from '../src/ai/production/stages';
 import { composeProductionTimeline, ingestGenerated, projectFrame, type ComposeScene, type VisualItem } from '../src/ai/production/compose';
 
 let A: App;
@@ -143,7 +145,7 @@ describe('AI Production — four scenarios as real media pipelines', () => {
 
     const res = await composeProductionTimeline(A.ctx, pid, null, {
       scenario: 'video_plus_audio', scenes: [], visuals: [], footage: [video],
-      sync: { audioAsset: clean, offsetSec: sync.offsetMs / 1000 },
+      sync: [{ videoAssetId: video.id, audioAsset: clean, offsetSec: sync.offsetMs / 1000 }],
       transcripts, wantCaptions: true, addCaptionsFromNarration: false,
     });
     expect(res.narrated).toBe(true);
@@ -160,6 +162,31 @@ describe('AI Production — four scenarios as real media pipelines', () => {
     expect(exp.status).toBe('succeeded');
     expect(exp.probe!.hasAudio).toBe(true);
     expect(exp.probe!.hasVideo).toBe(true);
+  }, 240_000);
+
+  it('several clips over one clean recording → each clip gets its own part of it; an unmatched clip keeps its sound', async () => {
+    const pid = await newProject('Two takes');
+    const cut = (from: number, name: string) => { const f = path.join(media, name); if (!fs.existsSync(f)) ff('-ss', String(from), '-i', fixtures.video, '-t', '5', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', f); return f; };
+    const one = await upload(pid, cut(0, 'take-1.mp4')), two = await upload(pid, cut(5, 'take-2.mp4'));
+    const other = await upload(pid, fixtures.broll, 'silent.mp4');
+    await A.ctx.db.query("UPDATE assets SET role='aroll' WHERE id=ANY($1::uuid[])", [[one.id, two.id, other.id]]);
+    const clean = await upload(pid, fixtures.clean, 'voiceover.wav');
+    const [prod] = await A.ctx.db.query<any>(`INSERT INTO productions(project_id, title, scenario) VALUES ($1,'Two takes','video_plus_audio') RETURNING *`, [pid]);
+    const ec = (stage_key: string, upstream = {}) => ({
+      ctx: A.ctx, providers: A.providers, production: prod, stage: { id: crypto.randomUUID(), stage_key, outputs: {} }, signal: AbortSignal.timeout(120_000), upstream, log: async () => {}, progress: async () => {},
+    }) as unknown as ExecCtx;
+    const sync = await defaultRegistry.sync!(ec('sync'));
+    const pairs = sync.outputs.pairs as { videoAssetId: string; offsetMs: number; usable: boolean }[];
+    expect(pairs.map((p) => [p.videoAssetId, p.usable])).toEqual([[one.id, true], [two.id, true], [other.id, false]]);
+    expect(Math.abs(pairs[0]!.offsetMs - 750)).toBeLessThan(60);
+    expect(Math.abs(pairs[1]!.offsetMs - 5750)).toBeLessThan(60);
+    const done = await defaultRegistry.compose!(ec('compose'));
+    expect(done.reasoning).toContain('their own sound: silent');
+    const tracks = (await loadTimeline(A.ctx, pid)).data.tracks;
+    const v = tracks.find((t) => t.kind === 'video')!.clips, d = tracks.find((t) => t.kind === 'dialogue')!.clips;
+    expect(v.map((c) => [c.assetId, c.volume])).toEqual([[one.id, 0], [two.id, 0], [other.id, 1]]);
+    expect(d.map((c) => [c.assetId, c.start])).toEqual([[clean.id, 0], [clean.id, v[1]!.start]]);
+    expect(Math.abs(d[1]!.sourceIn - 5.75 * 30)).toBeLessThan(3);
   }, 240_000);
 
   it('video-only → original embedded audio preserved in the export', async () => {

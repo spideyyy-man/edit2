@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { clipEnd, isAudioTrack, resolveTextStyle, timelineDuration, formatTimecode, type Clip, type Timeline, type Track } from '@cutroom/shared';
+import { clipEnd, isAudioTrack, pictureOf, resolveTextStyle, timelineDuration, formatTimecode, type Clip, type Timeline, type Track } from '@cutroom/shared';
 import { Pause, Play, SkipBack, SkipForward } from 'lucide-react';
 import { fileUrl, type Asset } from '../api';
 import { useEditor } from '../store';
@@ -15,18 +15,19 @@ function audibleTracks(tl: Timeline) {
   return new Set(tl.tracks.filter((t) => (solo ? t.solo : !t.muted)).map((t) => t.id));
 }
 
-function MediaEl({ clip, track, asset, fps, frame, playing, audible, visual, style }: {
-  clip: Clip; track: Track; asset: Asset; fps: number; frame: number; playing: boolean; audible: boolean; visual: boolean; style?: CSSProperties;
+/** `clip` sounds; `end` is the frame its picture leaves, later than the clip's own end under a dissolve. */
+function MediaEl({ clip, end, track, asset, fps, frame, playing, audible, visual, style }: {
+  clip: Clip; end: number; track: Track; asset: Asset; fps: number; frame: number; playing: boolean; audible: boolean; visual: boolean; style?: CSSProperties;
 }) {
   const ref = useRef<HTMLVideoElement & HTMLAudioElement>(null);
-  const active = frame >= clip.start && frame < clipEnd(clip);
+  const active = frame >= clip.start && frame < end;
   const local = Math.max(0, frame - clip.start);
   const target = (clip.sourceIn + local) / fps;
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     // Fades approximate the render: linear gain ramps.
-    let gain = clip.volume * track.volume;
+    let gain = local < clip.duration ? clip.volume * track.volume : 0;
     if (clip.fadeIn && local < clip.fadeIn) gain *= local / clip.fadeIn;
     if (clip.fadeOut && clip.duration - local < clip.fadeOut) gain *= (clip.duration - local) / clip.fadeOut;
     el.volume = Math.max(0, Math.min(1, gain)); // shortcut: browser preview caps gain at 100%; the render applies the full value.
@@ -143,25 +144,27 @@ export function Player({ tl, assets, className, compact }: { tl: Timeline; asset
   const overlays: React.ReactNode[] = [];
   tl.tracks.forEach((track, ti) => {
     for (const clip of track.clips) {
-      const near = frame >= clip.start - look && frame < clipEnd(clip);
-      const active = frame >= clip.start && frame < clipEnd(clip);
+      const pic = pictureOf(track, clip);
+      const near = frame >= clip.start - look && frame < clipEnd(pic);
+      const active = frame >= clip.start && frame < clipEnd(pic);
+      const z = 2 * ti + (frame < clip.start + pic.fadeIn ? 1 : 0); // over the clip it dissolves from
       if (clip.type === 'media' && clip.assetId && near) {
         const a = assets.get(clip.assetId);
         if (!a || a.status !== 'ready') continue;
         if (a.kind === 'image') {
           if (active && !track.hidden)
-            overlays.push(<img key={clip.id} src={fileUrl(a.id)} alt="" className="absolute pointer-events-none" style={{ ...boxStyle(clip, tl.width, tl.height, frame), zIndex: ti }} />);
+            overlays.push(<img key={clip.id} src={fileUrl(a.id)} alt="" className="absolute pointer-events-none" style={{ ...boxStyle(pic, tl.width, tl.height, frame), zIndex: z }} />);
           continue;
         }
         const audible = sounding.has(track.id) && (!!a.metadata.hasAudio);
-        media.push(<MediaEl key={clip.id} clip={clip} track={track} asset={a} fps={tl.fps} frame={frame} playing={playing} audible={audible}
-          visual={!isAudioTrack(track.kind) && !track.hidden} style={{ ...boxStyle(clip, tl.width, tl.height, frame), zIndex: ti }} />);
+        media.push(<MediaEl key={clip.id} clip={clip} end={clipEnd(pic)} track={track} asset={a} fps={tl.fps} frame={frame} playing={playing} audible={audible}
+          visual={!isAudioTrack(track.kind) && !track.hidden} style={{ ...boxStyle(pic, tl.width, tl.height, frame), zIndex: z }} />);
       } else if (active && !track.hidden && clip.type === 'text') {
         overlays.push(<div key={clip.id} className="absolute inset-0" style={{ zIndex: 100 + ti }}><TextLayer tl={tl} clip={clip} frame={frame} scale={scale} /></div>);
       } else if (active && !track.hidden && clip.type === 'shape' && clip.shape) {
         overlays.push(<div key={clip.id} className="absolute pointer-events-none" style={{
           left: `${clip.transform.x * 100}%`, top: `${clip.transform.y * 100}%`, width: `${clip.shape.w * 100}%`, height: `${clip.shape.h * 100}%`,
-          transform: 'translate(-50%,-50%)', background: clip.shape.color, opacity: clip.transform.opacity, zIndex: ti,
+          transform: 'translate(-50%,-50%)', background: clip.shape.color, opacity: clip.transform.opacity, zIndex: 2 * ti,
         }} />);
       }
     }

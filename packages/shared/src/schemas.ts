@@ -30,6 +30,8 @@ export const ProjectSettingsSchema = z.object({
   avoid: z.string().max(1000).default(''),
   /** Where an AI production renders its final video; 'cloud' is the person's consent to send this project's media there. */
   renderIn: z.enum(['local', 'cloud']).default('local'),
+  /** The narrator's voice id, one the text-to-speech in use has. Empty: its default voice. */
+  voice: z.string().max(80).default(''),
 });
 export type ProjectSettings = z.infer<typeof ProjectSettingsSchema>;
 
@@ -105,6 +107,9 @@ export type ApprovalPreset = (typeof APPROVAL_PRESETS)[number];
 export const ApprovalPresetSchema = z.enum(APPROVAL_PRESETS);
 
 export const StageModeSchema = z.object({ mode: z.enum(APPROVAL_MODES) });
+/** The stages that read a change request, so a client's comments can be sent to them. */
+export const FEEDBACK_STAGES = ['concept', 'script', 'storyboard', 'design', 'rhythm', 'visuals', 'roughcut', 'voiceover', 'broll', 'edit', 'sound'];
+
 export const StageReviewSchema = z.object({
   decision: z.enum(['ok', 'changes']),
   feedback: z.string().max(4000).optional(),

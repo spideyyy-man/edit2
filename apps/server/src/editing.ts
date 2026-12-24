@@ -1,5 +1,5 @@
 import {
-  clipEnd, makeClip, segmentWords, splitLongCue, secondsToFrames, timelineDuration, type Clip, type Timeline, type Word,
+  clipEnd, makeClip, overlaps, segmentWords, splitLongCue, secondsToFrames, timelineDuration, type Clip, type Timeline, type Word,
 } from '@cutroom/shared';
 
 // Deterministic editing logic. Every output carries a human-readable reason and the method that produced it.
@@ -232,12 +232,10 @@ export interface TranscriptSeg { start: number; end: number; text: string; words
  */
 export function timelineWords(tl: Timeline, transcripts: Map<string, TranscriptSeg[]>): Word[] {
   const fps = tl.fps;
-  const sourceKinds = ['dialogue', 'video'];
-  let clips: Clip[] = [];
-  for (const kind of sourceKinds) {
-    clips = tl.tracks.filter((t) => t.kind === kind && !t.muted).flatMap((t) => t.clips).filter((c) => c.assetId && transcripts.has(c.assetId));
-    if (clips.length) break;
-  }
+  const on = (kind: string) => tl.tracks.filter((t) => t.kind === kind && !t.muted).flatMap((t) => t.clips).filter((c) => c.assetId && transcripts.has(c.assetId));
+  // The dialogue track speaks first; footage speaks where no dialogue clip does.
+  const dialogue = on('dialogue');
+  const clips = [...dialogue, ...on('video').filter((v) => !dialogue.some((d) => overlaps(d, v)))];
   const out: Word[] = [];
   for (const c of clips) {
     const srcIn = c.sourceIn / fps;

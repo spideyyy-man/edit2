@@ -2,13 +2,25 @@ import { describe, expect, it } from 'vitest';
 import {
   addClip, clipEnd, emptyTimeline, EditError, findClip, formatTimecode, makeClip, moveClip, parseSubtitles,
   parseTimecode, removeClip, rescaleTimeline, secondsToFrames, segmentWords, snap, splitClip, splitLongCue,
-  timelineDuration, toSrt, toVtt, trimClip, validateTimeline, frameSize, updateClip,
+  pictureOf, timelineDuration, toSrt, toVtt, trimClip, validateTimeline, frameSize, updateClip,
 } from './index';
 
 const base = () => {
   const tl = emptyTimeline(30, 1920, 1080);
   return addClip(tl, 'v1', makeClip({ id: 'a', type: 'media', assetId: 'x', start: 30, duration: 90, sourceIn: 60 }));
 };
+
+describe('cross-dissolve between touching clips', () => {
+  it('holds the first clip under the second and leaves the timeline as it was', () => {
+    let tl = addClip(base(), 'v1', makeClip({ id: 'b', type: 'media', assetId: 'y', start: 120, duration: 60, dissolve: 15 }));
+    const pic = (id: string) => { const f = findClip(tl, id)!; return pictureOf(f.track, f.clip); };
+    expect(pic('a')).toMatchObject({ start: 30, duration: 105, fadeOut: 0 });
+    expect(pic('b')).toMatchObject({ start: 120, duration: 60, fadeIn: 15 });
+    expect(validateTimeline(tl)).toEqual([]);
+    tl = moveClip(tl, 'b', 130); // no longer touching: a plain cut again
+    expect([pic('a').duration, pic('b').fadeIn]).toEqual([90, 0]);
+  });
+});
 
 describe('time', () => {
   it('formats and parses timecode round-trip', () => {

@@ -12,7 +12,7 @@ import { projectQc } from '../../qc';
 import { blackEdgeCuts, greetingCut, keepRanges, proposeCuts, type EnergyAt, type TranscriptSeg } from '../../editing';
 import { ffmpeg, loudnessEnvelope, probe, SAFE_INPUT } from '../../media/ffmpeg';
 import { computeSync } from '../../processing';
-import { localImageProvider, piperTtsProvider, renderAmbientBed, resolveImageChoice, selectImageProvider, selectTtsProvider, type TtsProvider } from '../../providers/media';
+import { localImageProvider, piperTtsProvider, renderAmbientBed, resolveImageChoice, selectImageProvider, selectTtsProvider, withVoice, type TtsProvider } from '../../providers/media';
 import { downloadStock, stockProviders } from '../../providers/stock';
 import { proposeIdeaBlueprint, type Capabilities } from '../blueprint';
 import { renderSceneToVideo, resolveVisualEngine, sceneRenderStatus, SCENE_HW_MS, SCENE_SW_MS, SCENE_AUTHOR_MS, SCENE_RENDER_MAX } from '../../providers/sceneRender';
@@ -176,12 +176,6 @@ export function arollClips(list: AssetRow[]): AssetRow[] {
   return unmarked.length ? unmarked : videos;
 }
 
-/** The clip the clean audio is synced to: the first main clip with its own sound. */
-function syncedClip(list: AssetRow[]): AssetRow | undefined {
-  const clips = arollClips(list);
-  return clips.find((a) => a.metadata?.hasAudio) ?? clips[0];
-}
-
 type CutRange = { assetId: string; start: number; end: number };
 /** The rough cut's ranges in timeline order, each on its clip. A rough cut stored before several clips were cut has one clip's keep ranges. */
 export function cutRanges(rc: any): CutRange[] | undefined {
@@ -271,16 +265,31 @@ const transcribe: StageExecutor = async (ec) => {
 
 const sync: StageExecutor = async (ec) => {
   const list = await assets(ec.ctx, ec.production.project_id);
-  const video = syncedClip(list);
-  const audio = list.find((a) => a.kind === 'audio' && a.role !== 'music' && a.role !== 'sfx');
-  if (!video || !audio) return { outputs: {}, reasoning: 'No video+clean-audio pair to synchronise.', skip: true, skipReason: 'Missing a video/clean-audio pair.' };
+  const clips = arollClips(list);
+  const speech = list.filter((a) => a.kind === 'audio' && a.status === 'ready' && a.role !== 'sfx' && !isMusicAsset(a));
+  if (!clips.length || !speech.length) return { outputs: {}, reasoning: 'No video+clean-audio pair to synchronise.', skip: true, skipReason: 'Missing a video/clean-audio pair.' };
   // Compute the alignment INLINE so the sync record exists before the user approves and before compose.
-  await ec.log(`Aligning "${audio.name}" to "${video.name}"…`);
-  const res = await computeSync(ec.ctx, ec.production.project_id, video.id, audio.id, 60, ec.signal, ec.progress);
-  return {
-    outputs: { videoAssetId: video.id, audioAssetId: audio.id, offsetMs: res.offsetMs, usable: res.usable, confidence: res.confidence },
-    reasoning: `${res.reason} Detected offset ${(res.offsetMs / 1000).toFixed(2)}s${res.confidence != null ? ` (confidence ${Math.round(res.confidence * 100)}%)` : ''}. Approve to use the clean audio.`,
-  };
+  const pairs: { videoAssetId: string; audioAssetId: string; offsetMs: number; usable: boolean; confidence: number | null }[] = [];
+  const said: string[] = [];
+  for (const [i, video] of clips.entries()) {
+    await ec.progress(i / clips.length);
+    // One recorder can run across every clip, so with several clips the match may sit anywhere in the recording.
+    const align = (audio: AssetRow) => computeSync(ec.ctx, ec.production.project_id, video.id, audio.id,
+      clips.length > 1 ? Math.min(600, Math.max(60, Number(audio.metadata?.duration) || 0)) : 60, ec.signal);
+    let best: { audio: AssetRow; res: Awaited<ReturnType<typeof align>> } | null = null;
+    let last: AssetRow | null = null;
+    for (const audio of speech) {
+      await ec.log(`Aligning "${audio.name}" to "${video.name}"…`);
+      const res = await align((last = audio));
+      const score = (r: typeof res) => (r.usable ? 1 : 0) + (r.confidence ?? 0);
+      if (!best || score(res) > score(best.res)) best = { audio, res };
+    }
+    const { audio, res } = best!;
+    if (last !== audio) await align(audio); // each try overwrote the clip's record: leave the best one there
+    pairs.push({ videoAssetId: video.id, audioAssetId: audio.id, offsetMs: res.offsetMs, usable: res.usable, confidence: res.confidence });
+    said.push(`${clips.length > 1 ? `"${video.name}" with "${audio.name}": ` : ''}${res.reason} Detected offset ${(res.offsetMs / 1000).toFixed(2)}s${res.confidence != null ? ` (confidence ${Math.round(res.confidence * 100)}%)` : ''}.${clips.length > 1 && !res.usable ? ' This clip keeps its own sound unless you align it by hand on the Sync page.' : ''}`);
+  }
+  return { outputs: { ...pairs[0]!, pairs }, reasoning: `${said.join('\n')} Approve to use the clean audio.` };
 };
 
 /** What an idea-only production can make on this machine right now (the blueprint is planned against it). */
@@ -638,9 +647,8 @@ async function cutClip(ec: ExecCtx, video: AssetRow, clip: number, asked: CutReq
 
 const roughcut: StageExecutor = async (ec) => {
   const list = await assets(ec.ctx, ec.production.project_id);
-  // Clean audio is synced to one clip, so footage + clean audio cuts that clip; footage alone cuts every main clip.
   // shortcut: clips play in upload order; order them by recording time or content when people upload out of order.
-  const clips = ec.production.scenario === 'video_plus_audio' ? [syncedClip(list)].filter((c): c is AssetRow => !!c) : arollClips(list);
+  const clips = arollClips(list);
   if (!clips.length) return { outputs: {}, reasoning: 'No footage to rough-cut.', skip: true, skipReason: 'No video asset.' };
   const spoken = await transcriptsFor(ec.ctx, ec.production.project_id);
   let { asked, said } = await askedFor(ec, CutRequest, [
@@ -687,7 +695,7 @@ async function rewordedLines(ec: ExecCtx): Promise<Reworded> {
   const lines = (idea ? scenes.map((s) => String(s.narration ?? '')) : scriptLines(ec)).map((t) => t.trim()).filter(Boolean);
   const { asked, said } = await askedFor(ec, z.object({ lines: z.array(z.object({ index: z.number().int(), text: z.string().trim().min(1).max(8000) })).min(1) }), [
     'The step: a text-to-speech voice reads the narration. You can reword, shorten or respell lines (spell a word as it should sound, punctuate for pauses).',
-    'You cannot change which voice speaks, its speed or its volume, and you cannot add or remove a line.',
+    'You cannot change which voice speaks (the person picks it in the Voice list on this step), its speed or its volume, and you cannot add or remove a line.',
     `Narration lines (JSON): ${JSON.stringify(lines.map((text, index) => ({ index, text })))}`,
   ], '{ "lines"?: [{"index": n, "text": "<the whole new line>"}] } (only the lines that change)');
   const rewrites = (asked?.lines ?? []).filter((l) => lines[l.index] !== undefined && lines[l.index] !== l.text).map((l) => ({ from: lines[l.index]!, to: l.text }));
@@ -706,7 +714,9 @@ function scriptLines(ec: ExecCtx): string[] {
  * redoes the whole narration with Piper (when configured), so the film never mixes two voices.
  */
 export function voiceoverExecutor(deps: { select?: typeof selectTtsProvider; piper?: typeof piperTtsProvider } = {}): StageExecutor {
-  return async (ec) => {
+  return async (run) => {
+    const { settings } = await projectFrame(run.ctx, run.production.project_id);
+    const ec = { ...run, ctx: { ...run.ctx, cfg: withVoice(run.ctx.cfg, settings.voice) } };
     const list = await assets(ec.ctx, ec.production.project_id);
     const made = await madeByStages(ec);
     const uploaded = list.find((a) => a.role === 'voiceover' && a.status === 'ready' && !made.has(a.id));
@@ -754,7 +764,7 @@ async function voiceScript(ec: ExecCtx, tts: TtsProvider, { rewrites, said }: Re
   await fsp.mkdir(dir, { recursive: true });
   try {
     const out = path.join(dir, 'narration.mp3');
-    await ec.log(`Synthesizing narration with ${tts.name} (voice ${ec.ctx.cfg.ttsVoice})…`);
+    await ec.log(`Synthesizing narration with ${tts.name}…`);
     await tts.synthesize({ text: script, voice: ec.ctx.cfg.ttsVoice }, out, ec.ctx.cfg, ec.signal);
     const ing = await ingestGenerated(ec.ctx, ec.production.project_id, out, 'AI narration', 'voiceover');
     return {
@@ -786,7 +796,7 @@ async function voiceIdeaLines(ec: ExecCtx, tts: NonNullable<ReturnType<typeof se
   const dir = path.join(ec.ctx.cfg.tmpDir, `tts-${crypto.randomBytes(4).toString('hex')}`);
   await fsp.mkdir(dir, { recursive: true });
   try {
-    await ec.log(`Voicing ${todo.length} narration line(s) with ${tts.name} (voice ${ec.ctx.cfg.ttsVoice})…`);
+    await ec.log(`Voicing ${todo.length} narration line(s) with ${tts.name}…`);
     const files: string[] = [];
     const lines: { scene: number; offset: number; duration: number; text: string }[] = [];
     let offset = 0;
@@ -1110,7 +1120,7 @@ const compose: StageExecutor = async (ec) => {
     ...(s.textRole ? { textRole: s.textRole } : {}),
     ...(s.transition ? { transition: String(s.transition) } : {}),
   }));
-  const footage = scenario === 'video_plus_audio' ? [syncedClip(list)].filter((c): c is AssetRow => !!c) : arollClips(list);
+  const footage = arollClips(list);
   // The music stage's choice. Only a recipe with no music stage, or a stage that found none, falls back to the first track uploaded.
   const [chosen] = readItems('music', ec.upstream.music);
   const music = chosen?.decision === 'removed' ? null
@@ -1130,7 +1140,7 @@ const compose: StageExecutor = async (ec) => {
   // Scenario-specific audio sources.
   let primaryAudio: AssetRow | null = null;
   let audioIsSpeech = false;
-  let sync: { audioAsset: AssetRow; offsetSec: number } | null = null;
+  const sync: { videoAssetId: string; audioAsset: AssetRow; offsetSec: number }[] = [];
   let voiceover: AssetRow | null = null;
 
   if (scenario === 'audio_only') {
@@ -1141,13 +1151,16 @@ const compose: StageExecutor = async (ec) => {
     audioIsSpeech = content ? ['narration', 'podcast', 'mixed'].includes(content) : true;
   }
   if (scenario === 'video_plus_audio') {
-    const [rec] = await ec.ctx.db.query<{ audio_asset_id: string; offset_ms: number }>(
-      'SELECT audio_asset_id, offset_ms FROM sync_records WHERE project_id=$1 ORDER BY updated_at DESC LIMIT 1', [ec.production.project_id]);
-    if (rec) {
-      // The production's sync stage was approved to reach compose, so mark the record approved for QC too.
-      await ec.ctx.db.query('UPDATE sync_records SET approved=true WHERE project_id=$1 AND audio_asset_id=$2', [ec.production.project_id, rec.audio_asset_id]);
-      const audioAsset = list.find((a) => a.id === rec.audio_asset_id);
-      if (audioAsset) sync = { audioAsset, offsetSec: rec.offset_ms / 1000 };
+    const recs = await ec.ctx.db.query<{ id: string; video_asset_id: string; audio_asset_id: string; offset_ms: number }>(
+      `SELECT id, video_asset_id, audio_asset_id, offset_ms FROM sync_records WHERE project_id=$1 AND video_asset_id = ANY($2::uuid[])
+          AND ($3 OR approved OR method='manual' OR (detail->>'usable')::boolean)`,
+      // A lone clip has always taken the offset that was approved, found or not; of several, only the matched ones do.
+      [ec.production.project_id, footage.map((f) => f.id), footage.length === 1]);
+    // The production's sync stage was approved to reach compose, so mark the records approved for QC too.
+    await ec.ctx.db.query('UPDATE sync_records SET approved=true WHERE id = ANY($1::uuid[])', [recs.map((r) => r.id)]);
+    for (const r of recs) {
+      const audioAsset = list.find((a) => a.id === r.audio_asset_id);
+      if (audioAsset) sync.push({ videoAssetId: r.video_asset_id, audioAsset, offsetSec: r.offset_ms / 1000 });
     }
   }
   if (scenario === 'video_only' || scenario === 'idea_only') {

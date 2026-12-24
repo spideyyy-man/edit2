@@ -9,7 +9,7 @@ import type { AssetRow, Ctx } from '../../http';
 import { assetKey } from '../../storage';
 import { classify, makeThumb, probe } from '../../media/ffmpeg';
 import { buildRoughCut, captionClips, timelineWords, type TranscriptSeg } from '../../editing';
-import { loadTimeline, saveTimeline } from '../../routes/projects';
+import { AUTOMATIC_FILM, loadTimeline, saveTimeline } from '../../routes/projects';
 import { ideaShotTimings, type NarrationLine } from './ideaTiming';
 import { brandOverride } from './brand';
 import { frameFootage } from '../../render/framing';
@@ -95,8 +95,8 @@ export interface ComposeInput {
   primaryAudio?: AssetRow | null;
   /** audio_only: true for narration/podcast/mixed, false for music-only. */
   audioIsSpeech?: boolean;
-  /** video_plus_audio: approved alignment of the separate clean audio to the primary video. */
-  sync?: { audioAsset: AssetRow; offsetSec: number } | null;
+  /** video_plus_audio: the approved clean audio of each footage clip that has one. */
+  sync?: { videoAssetId: string; audioAsset: AssetRow; offsetSec: number }[];
   /** Spoken narration (uploaded voiceover or generated TTS) to lay on the dialogue track. */
   voiceover?: AssetRow | null;
   /** Uploaded music to score the piece. */
@@ -222,8 +222,8 @@ export async function projectFrame(ctx: Ctx, projectId: string): Promise<{ setti
  * original audio:
  *   - audio_only        → the uploaded audio is placed full-length (dialogue for speech, music track
  *                          for music-only) and visuals are laid across its exact duration.
- *   - video_plus_audio  → buildRoughCut applies the approved sync offset, mutes the video's embedded
- *                          scratch audio and uses the clean audio as dialogue (no double dialogue).
+ *   - video_plus_audio  → buildRoughCut applies each clip's approved sync offset, mutes its embedded scratch
+ *                          audio and uses the clean audio as dialogue (no double dialogue).
  *   - video_only        → the footage keeps its original embedded audio; uploaded music/voiceover add.
  *   - idea_only         → generated/uploaded narration + music when present; otherwise honestly silent.
  */
@@ -250,37 +250,26 @@ export async function composeProductionTimeline(
     // The cut: the rough cut's ranges in order (possibly over several clips), else every clip whole.
     const cut = (input.footageSegments?.length ? input.footageSegments : [...clips.values()].map((v) => ({ assetId: v.id, start: 0, end: Number(v.metadata.duration ?? 0) })))
       .filter((s) => clips.has(s.assetId));
-    const video = clips.get(cut[0]?.assetId ?? '');
-    if (!video) throw new Error('No footage to compose.');
-    // Clean audio is synced to one clip, so that path keeps only the first clip's ranges.
-    const keep = cut.filter((s) => s.assetId === video.id).map((s) => ({ start: s.start, end: s.end }));
-
-    if (input.scenario === 'video_plus_audio' && input.sync) {
-      // Correct sync: video audio muted, clean audio placed at the aligned offset.
-      tl = buildRoughCut(base, video.id, keep, {
-        audioAssetId: input.sync.audioAsset.id, offsetSec: input.sync.offsetSec,
-        audioDuration: Number(input.sync.audioAsset.metadata.duration ?? 0),
-      });
-      tl = { ...tl, tracks: tl.tracks.map((t) => (t.kind === 'dialogue' ? { ...t, clips: t.clips.map((c) => ({ ...c, denoise: true })) } : t)) };
-      audioTracks.add('dialogue');
-      narrated = true;
-      clipCount += tl.tracks.flatMap((t) => t.clips).length;
-    } else {
-      // video_only (or video_plus_audio with no approved sync): keep the footage's embedded audio.
-      if (input.scenario === 'video_plus_audio') warnings.push('No approved sync record — using the footage’s embedded audio instead of the clean audio.');
-      let cursor = 0;
-      for (const r of cut) {
-        const v = clips.get(r.assetId)!;
-        const dur = sec(Math.max(0, r.end - r.start));
-        if (dur <= 0) continue;
-        tl = addClip(tl, trackId('video'), makeClip({
-          type: 'media', assetId: v.id, start: cursor, duration: dur, sourceIn: sec(r.start),
-          volume: 1, label: v.name, origin: 'ai', denoise: !!v.metadata.hasAudio,
-        }));
-        clipCount++;
-        cursor += dur;
-      }
-      if (cut.some((r) => clips.get(r.assetId)!.metadata.hasAudio)) { audioTracks.add('dialogue'); narrated = true; }
+    if (!cut.length) throw new Error('No footage to compose.');
+    const syncOf = new Map((input.scenario === 'video_plus_audio' ? input.sync ?? [] : []).map((s) => [s.videoAssetId, s]));
+    const unsynced = new Set(cut.map((r) => r.assetId).filter((id) => !syncOf.has(id)));
+    if (input.scenario === 'video_plus_audio' && unsynced.size) warnings.push(syncOf.size
+      ? `${unsynced.size} clip(s) have no approved sync record, so they keep their own sound: ${[...unsynced].map((id) => clips.get(id)!.name).join(', ')}.`
+      : 'No approved sync record — using the footage’s embedded audio instead of the clean audio.');
+    let cursor = 0;
+    for (const r of cut) {
+      // A clip with clean audio is muted and its recording placed at the aligned offset; any other keeps its embedded audio.
+      const v = clips.get(r.assetId)!, s = syncOf.get(r.assetId);
+      const part = buildRoughCut(base, v.id, [{ start: r.start, end: r.end }], s ? { audioAssetId: s.audioAsset.id, offsetSec: s.offsetSec, audioDuration: Number(s.audioAsset.metadata.duration ?? 0) } : null);
+      for (const [kind, name, denoise] of [['video', v.name, !s && !!v.metadata.hasAudio], ['dialogue', s?.audioAsset.name, true]] as const)
+        for (const c of part.tracks.find((t) => t.kind === kind)!.clips) {
+          tl = addClip(tl, trackId(kind), { ...c, start: cursor, label: name ?? '', origin: 'ai', denoise });
+          clipCount++;
+        }
+      cursor += timelineDuration(part);
+      if (s || v.metadata.hasAudio) { audioTracks.add('dialogue'); narrated = true; }
+    }
+    if (!syncOf.size) {
       // Extra uploaded voiceover (narration) over footage, if provided.
       if (input.voiceover) {
         const vDur = Number(input.voiceover.metadata.duration ?? 0);
@@ -533,7 +522,7 @@ export async function composeProductionTimeline(
 
   const current = await loadTimeline(ctx, projectId);
   const saved = await saveTimeline(ctx, projectId, TimelineSchema.parse(tl), {
-    baseRevision: current.revision, snapshotLabel: 'Before AI composition', userId: userId ?? undefined,
+    baseRevision: current.revision, snapshotLabel: 'Before AI composition', keepAs: AUTOMATIC_FILM, userId: userId ?? undefined,
   });
   return {
     revision: saved.revision, durationFrames: timelineDuration(tl), clipCount,
@@ -572,6 +561,6 @@ export async function composeCrewTimeline(
   for (const [kind, name, assetId, gainDb] of audio)
     tl = addClip(tl, track(kind), makeClip({ type: 'media', assetId, start: 0, duration: frames(assetId), sourceIn: 0, volume: 10 ** (gainDb / 20), label: name, origin: 'ai' }));
   const current = await loadTimeline(ctx, projectId);
-  const saved = await saveTimeline(ctx, projectId, TimelineSchema.parse(tl), { baseRevision: current.revision, snapshotLabel: 'Before the film crew mix', userId: userId ?? undefined });
+  const saved = await saveTimeline(ctx, projectId, TimelineSchema.parse(tl), { baseRevision: current.revision, snapshotLabel: 'Before the film crew mix', keepAs: AUTOMATIC_FILM, userId: userId ?? undefined });
   return { timelineVersion: saved.revision };
 }

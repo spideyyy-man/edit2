@@ -223,10 +223,18 @@ describe('reviewing a Show me stage', () => {
     expect(seen).toEqual(['make the opening punchier']);
   });
 
-  it('"changes" needs feedback, and only a flagged stage can be reviewed', async () => {
+  it('"changes" also reaches a stage approved earlier (a client\'s comments on the finished film)', async () => {
+    const p = await flagged();
+    await finish(p, 'storyboard');
+    await reviewStage(A.ctx, A.providers, p.id, 'script', 'ok', undefined, userId);
+    expect(await reviewStage(A.ctx, A.providers, p.id, 'script', 'changes', 'Dana: shorter intro', userId)).toEqual({ ok: true });
+    expect((await stageMap(p)).get('script')).toMatchObject({ status: 'PROCESSING', version: 2 });
+  });
+
+  it('"changes" needs feedback, and is refused while a later stage runs', async () => {
     const p = await flagged();
     expect((await reviewStage(A.ctx, A.providers, p.id, 'script', 'changes', '  ', userId)).ok).toBe(false);
-    expect((await reviewStage(A.ctx, A.providers, p.id, 'concept', 'changes', 'x', userId)).ok).toBe(false); // approved by hand, not flagged
+    expect((await reviewStage(A.ctx, A.providers, p.id, 'concept', 'changes', 'x', userId)).ok).toBe(false); // the storyboard, built on it, is running
     expect((await stageMap(p)).get('script')!.needs_review).toBe(true);
   });
 
