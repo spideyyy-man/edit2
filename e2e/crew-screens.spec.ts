@@ -186,7 +186,7 @@ test('crew approval screens: style frames, rhythm, scene note, edit at 1440x900 
 
     // The voiceover stage: a voice to pick and hear, or the person's own recording.
     await open('Voiceover');
-    await page.getByLabel('Voice', { exact: true }).selectOption('joe');
+    await page.getByRole('combobox', { name: /^Voice\b/ }).selectOption('joe');
     await expect(page.getByRole('button', { name: 'Make the voiceover with this voice' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Listen' })).toBeEnabled();
     await expect(page.getByRole('button', { name: 'Use my own recording' })).toBeVisible();

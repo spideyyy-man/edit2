@@ -5,7 +5,7 @@ import {
 // Deterministic editing logic. Every output carries a human-readable reason and the method that produced it.
 
 export interface Range { start: number; end: number }
-export interface CutProposal extends Range { kind: 'silence' | 'filler' | 'retake' | 'head' | 'tail'; reason: string }
+export interface CutProposal extends Range { kind: 'silence' | 'filler' | 'retake' | 'head' | 'tail' | 'words'; reason: string }
 /** Relative vocal energy (0..1) of a source-time window; higher = louder/more emphatic delivery. */
 export type EnergyAt = (startSec: number, endSec: number) => number | null;
 
@@ -135,6 +135,19 @@ export function retakes(words: Word[]): CutProposal[] {
     }
   }
   return out;
+}
+
+/** The words from `start` to `end`, picked in the transcript, as a cut: it runs to the middle of the pause on each side. */
+export function wordsCut(words: Word[], start: number, end: number): CutProposal | null {
+  const inside = (w: Word) => w.start >= start - 0.001 && w.end <= end + 0.001;
+  const from = words.findIndex(inside), to = from + words.filter(inside).length - 1;
+  if (from < 0) return null;
+  const a = words[from]!, z = words[to]!, prev = words[from - 1], next = words[to + 1];
+  const text = words.slice(from, to + 1).map((w) => w.text.trim()).join(' ');
+  return {
+    start: prev ? (prev.end + a.start) / 2 : Math.max(0, a.start - 0.02), end: next ? (z.end + next.start) / 2 : z.end + 0.02,
+    kind: 'words', reason: `You cut "${text.length > 120 ? `${text.slice(0, 117)}…` : text}" at ${fmt(a.start)}`,
+  };
 }
 
 const GREETING_OPENERS = /^(hi|hey|hello|yo|hiya|howdy|welcome|greetings|good(morning|afternoon|evening)?|whats|sup)$/;

@@ -8,6 +8,7 @@ import { makeFixtures } from '../apps/server/test/fixtures';
 // The full editing journey through the real UI, verified against server state at each step.
 
 const fx = makeFixtures(path.join(os.tmpdir(), 'cutroom-fixtures'));
+const SHOTS = process.env.E2E_ARTIFACT_DIR || path.join(process.cwd(), 'e2e-artifacts');
 const STAGES = ['brief', 'import', 'analysis', 'sync', 'roughcut', 'broll', 'graphics', 'captions', 'sound', 'timeline', 'qc', 'export'];
 
 async function timeline(request: APIRequestContext, projectId: string) {
@@ -58,6 +59,16 @@ test('editor journey: upload → sync → rough cut → captions → graphics �
   await page.getByRole('link', { name: /Rough cut/ }).click();
   await page.getByRole('button', { name: 'Suggest cuts' }).click();
   await expect(page.getByText(/accepted\)/)).toBeVisible();
+  // Edit by transcript: cut a line, see it struck out, and put it back.
+  const line = page.getByRole('group', { name: 'Words in the footage' }).getByRole('button').first();
+  await line.click();
+  await page.getByRole('button', { name: 'Cut words' }).click();
+  await expect(line).toHaveAccessibleName(/, cut$/);
+  await expect(page.getByText(/^You cut "/)).toBeVisible();
+  await page.screenshot({ path: path.join(SHOTS, 'edit-by-transcript.png'), fullPage: true });
+  await line.click();
+  await page.getByRole('button', { name: 'Put back' }).click();
+  await expect(line).not.toHaveAccessibleName(/, cut$/);
   await page.getByRole('button', { name: 'Build rough cut' }).click();
   await expect(page.getByText(/Rough cut built: \d+ segments, dialogue from clean audio/)).toBeVisible();
   let tl = await timeline(page.request, projectId);

@@ -19,6 +19,7 @@ export default defineConfig({
     // Uses an installed browser (Edge ships with Windows); set E2E_CHANNEL=chromium after `npx playwright install chromium`.
     channel: process.env.E2E_CHANNEL ?? 'msedge',
     viewport: { width: 1440, height: 900 },
+    actionTimeout: 60_000, // a control that never appears fails in a minute, not after the whole test's 15
     acceptDownloads: true,
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',

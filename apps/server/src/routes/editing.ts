@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import {
   addClip, clipEnd, EditError, ExportSettingsSchema, makeClip, ManualSyncSchema, parseSubtitles, ProjectSettingsSchema, RoughCutRequestSchema, secondsToFrames,
@@ -7,7 +7,7 @@ import {
 } from '@cutroom/shared';
 import { audit, HttpError, parse, requireAsset, requireProject, requireUser, uuidParam, type AssetRow, type Ctx } from '../http';
 import { enqueue } from '../jobs';
-import { buildRoughCut, captionClips, keepRanges, longShotMoments, proposeBroll, proposeCuts, timelineWords, type EnergyAt, type Moment, type TranscriptSeg } from '../editing';
+import { buildRoughCut, captionClips, keepRanges, longShotMoments, proposeBroll, proposeCuts, timelineWords, wordsCut, type EnergyAt, type Moment, type TranscriptSeg } from '../editing';
 import { loudnessEnvelope } from '../media/ffmpeg';
 import { loadTimeline, saveTimeline } from './projects';
 import { projectQc } from '../qc';
@@ -126,17 +126,51 @@ export function registerEditingRoutes(app: FastifyInstance, ctx: Ctx, providers:
     return row;
   });
 
+  /** A video of the project and the words said in it, in its own time: read from the clean audio when that is synced (better signal). */
+  async function speechOf(req: FastifyRequest, projectId: string, videoAssetId: string) {
+    const { asset: video } = await requireAsset(ctx, req, videoAssetId, 'read');
+    if (video.project_id !== projectId || video.kind !== 'video') throw new HttpError(400, 'Choose a video from this project', 'validation');
+    const [sync] = await ctx.db.query<{ audio_asset_id: string; offset_ms: number; approved: boolean }>(
+      'SELECT audio_asset_id, offset_ms, approved FROM sync_records WHERE project_id=$1 AND video_asset_id=$2', [projectId, video.id]);
+    const speechAsset = sync?.approved ? sync.audio_asset_id : video.id;
+    const offset = sync?.approved ? sync.offset_ms / 1000 : 0;
+    const transcripts = await transcriptsFor(ctx, projectId);
+    const segments = transcripts.get(speechAsset) ?? [];
+    const here = <T extends Word>(w: T): T => ({ ...w, start: w.start - offset, end: w.end - offset });
+    return {
+      video, speechAsset, offset, words: segments.flatMap((s) => s.words ?? []).map(here),
+      // What can be picked in the transcript: words, or a whole line where only the line is timed (a subtitle file).
+      parts: segments.flatMap((s): Word[] => (s.words?.length ? s.words : [{ text: s.text, start: s.start, end: s.end }])).map(here),
+    };
+  }
+
+  app.get('/api/projects/:id/roughcut/words', async (req) => {
+    const p = await requireProject(ctx, req, (req.params as P).id, 'read');
+    const { videoAssetId } = parse(z.object({ videoAssetId: z.string().uuid() }), req.query);
+    const { video, parts } = await speechOf(req, p.id, videoAssetId);
+    const duration = Number(video.metadata.duration);
+    return { words: parts.filter((w) => w.start >= 0 && w.end <= duration + 0.05).map(({ text, start, end }) => ({ text, start, end })) };
+  });
+
+  // Words picked in the transcript join the cuts under review; "Build rough cut" applies them with the rest.
+  app.post('/api/projects/:id/roughcut/cut', async (req) => {
+    const p = await requireProject(ctx, req, (req.params as P).id, 'write');
+    const b = parse(z.object({ videoAssetId: z.string().uuid(), start: z.number().min(0), end: z.number().min(0) }), req.body);
+    const { video, parts } = await speechOf(req, p.id, b.videoAssetId);
+    const cut = wordsCut(parts, b.start, b.end);
+    if (!cut) throw new HttpError(400, 'Those words are not in the transcript any more. Reload the page and pick them again.', 'validation');
+    const [row] = await ctx.db.query(
+      `INSERT INTO suggestions(project_id, kind, batch, status, payload, reason, method)
+       VALUES ($1,'cut',coalesce((SELECT batch FROM suggestions WHERE project_id=$1 AND kind='cut' ORDER BY created_at DESC LIMIT 1), $2),'accepted',$3,$4,'picked in the transcript') RETURNING *`,
+      [p.id, crypto.randomUUID(), JSON.stringify({ ...cut, end: Math.min(cut.end, Number(video.metadata.duration)), videoAssetId: video.id }), cut.reason]);
+    return row;
+  });
+
   app.post('/api/projects/:id/roughcut/propose', async (req) => {
     const p = await requireProject(ctx, req, (req.params as P).id, 'write');
     const b = parse(RoughCutRequestSchema, req.body);
-    const { asset: video } = await requireAsset(ctx, req, b.videoAssetId, 'read');
-    if (video.project_id !== p.id || video.kind !== 'video') throw new HttpError(400, 'Choose a video from this project', 'validation');
+    const { video, speechAsset, offset, words } = await speechOf(req, p.id, b.videoAssetId);
     const duration = Number(video.metadata.duration);
-    const [sync] = await ctx.db.query<{ audio_asset_id: string; offset_ms: number; approved: boolean }>(
-      'SELECT audio_asset_id, offset_ms, approved FROM sync_records WHERE project_id=$1 AND video_asset_id=$2', [p.id, video.id]);
-    // Analyse speech on the clean audio when it is synced (better signal), mapped back to video time.
-    const speechAsset = sync?.approved ? sync.audio_asset_id : video.id;
-    const offset = sync?.approved ? sync.offset_ms / 1000 : 0;
     const [sil] = await ctx.db.query<{ data: { silences: { start: number; end: number }[]; noiseDb: number | null; effectiveNoiseDb?: number; auto?: boolean } }>(
       `SELECT data FROM analysis_results WHERE asset_id=$1 AND kind='silence'`, [speechAsset]);
     if (!sil) throw new HttpError(409, 'Run media analysis on the speech audio first (silence detection is missing).', 'analysis_missing');
@@ -150,8 +184,6 @@ export function registerEditingRoutes(app: FastifyInstance, ctx: Ctx, providers:
     }
     const usedDb = sil.data.effectiveNoiseDb ?? sil.data.noiseDb;
     const silences = sil.data.silences.map((s) => ({ start: s.start - offset, end: s.end - offset }));
-    const transcripts = await transcriptsFor(ctx, p.id);
-    const words: Word[] = (transcripts.get(speechAsset) ?? []).flatMap((s) => s.words ?? []).map((w) => ({ ...w, start: w.start - offset, end: w.end - offset }));
     // Emphasis-aware pacing (previously only the AI-Production path had this): hold a longer beat after
     // an emphasised line and tighten flat stretches — varying only how much of each pause is KEPT, never
     // the speech, so it is safe with synced clean audio. Vocal energy from the speech asset's loudness
@@ -182,6 +214,12 @@ export function registerEditingRoutes(app: FastifyInstance, ctx: Ctx, providers:
     const batch = crypto.randomUUID();
     const method = `${usedDb} dB silence detection${sil.data.auto ? ' (auto)' : ''}${words.length ? ' + transcript fillers' : ''}`;
     await ctx.db.tx(async (t) => {
+      // The words the person cut by hand stay cut when the suggestions are made again.
+      await t.query(
+        `INSERT INTO suggestions(project_id, kind, batch, status, payload, reason, method)
+         SELECT project_id, kind, $2, status, payload, reason, method FROM suggestions
+          WHERE project_id=$1 AND kind='cut' AND payload->>'kind'='words' AND payload->>'videoAssetId'=$3
+            AND batch=(SELECT batch FROM suggestions WHERE project_id=$1 AND kind='cut' ORDER BY created_at DESC LIMIT 1)`, [p.id, batch, video.id]);
       for (const c of cuts)
         await t.query(`INSERT INTO suggestions(project_id, kind, batch, status, payload, reason, method) VALUES ($1,'cut',$2,'accepted',$3,$4,$5)`, [
           p.id, batch, JSON.stringify({ ...c, videoAssetId: video.id }), c.reason, c.kind === 'filler' ? 'transcript filler word' : c.kind === 'retake' ? 'transcript retake' : method]);

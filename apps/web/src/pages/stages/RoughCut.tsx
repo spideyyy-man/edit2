@@ -10,6 +10,47 @@ import { Player, useAssetMap } from '../../components/Player';
 import { StageHeader } from '../Workspace';
 import { VersionHistory } from './Brief';
 
+interface SpokenWord { text: string; start: number; end: number }
+
+/** The footage as text: pick words and cut them, like deleting from a document. What the accepted cuts remove is struck through. */
+function TranscriptCuts({ projectId, videoId, cuts, onChanged }: { projectId: string; videoId: string; cuts: Suggestion[]; onChanged: () => Promise<unknown> }) {
+  const said = useQuery({ queryKey: ['roughcut-words', projectId, videoId], enabled: !!videoId, queryFn: () => api.get<{ words: SpokenWord[] }>(`/api/projects/${projectId}/roughcut/words?videoAssetId=${videoId}`) });
+  const [sel, setSel] = useState<[number, number] | null>(null); // the first word picked and the last
+  const [busy, setBusy] = useState(false);
+  useEffect(() => setSel(null), [videoId]);
+  const words = said.data?.words ?? [];
+  if (said.isError) return <Panel title="Edit by transcript"><p className="text-bad">{(said.error as Error).message}</p></Panel>;
+  if (!words.length) return <Panel title="Edit by transcript">{said.isLoading ? <Spinner /> : <p className="text-dim">Cutting by words needs a transcript. Transcribe this footage (or its synced clean audio) in Media analysis.</p>}</Panel>;
+  const [from, to] = sel ? [Math.min(...sel), Math.max(...sel)] : [-1, -1];
+  const on = cuts.filter((c) => c.status === 'accepted');
+  const mid = (w: SpokenWord) => (w.start + w.end) / 2;
+  const cutBy = (w: SpokenWord) => on.filter((c) => c.payload.start <= mid(w) && c.payload.end >= mid(w));
+  const picked = sel ? words.slice(from, to + 1) : [];
+  const undo = [...new Set(picked.flatMap(cutBy))];
+  const run = async (work: () => Promise<unknown>) => {
+    setBusy(true);
+    try { await work(); setSel(null); } catch (e) { toast('error', (e as Error).message); } finally { await onChanged(); setBusy(false); }
+  };
+  return (
+    <Panel title="Edit by transcript" actions={<>
+      <Button size="sm" busy={busy} disabled={!picked.some((w) => !cutBy(w).length)} onClick={() => void run(() => api.post(`/api/projects/${projectId}/roughcut/cut`, { videoAssetId: videoId, start: words[from]!.start, end: words[to]!.end }))}><Scissors size={13} />Cut words</Button>
+      <Button size="sm" variant="ghost" disabled={busy || !undo.length} onClick={() => void run(() => Promise.all(undo.map((c) => api.patch(`/api/suggestions/${c.id}`, { status: 'rejected' }))))}>Put back</Button>
+    </>}>
+      <p className="text-dim text-[12px] mb-2">Click a word, then another to pick everything between them. Nothing changes in the sequence until you build the rough cut.</p>
+      <div className="max-h-72 overflow-auto leading-7" role="group" aria-label="Words in the footage">
+        {words.map((w, i) => {
+          const gone = cutBy(w).length > 0, inside = i >= from && i <= to;
+          return (
+            <button key={i} aria-pressed={inside} aria-label={`${w.text.trim()}${gone ? ', cut' : ''}`} title={fmtDur(w.start)}
+              onClick={() => setSel(sel && sel[0] === sel[1] && sel[0] !== i ? [sel[0], i] : [i, i])}
+              className={cx('px-[3px] text-left rounded-[3px] hover:bg-hover', gone && 'line-through text-faint', inside && 'bg-accent/25')}>{w.text.trim()}</button>
+          );
+        })}
+      </div>
+    </Panel>
+  );
+}
+
 export default function RoughCut() {
   const projectId = useProjectId();
   const qc = useQueryClient();
@@ -53,7 +94,7 @@ export default function RoughCut() {
 
   return (
     <>
-      <StageHeader title="Rough cut" description="Proposes cuts for long pauses, dead air and filler words (when a word-timed transcript exists). Review each one, then build the sequence. It replaces the main video and dialogue tracks only.">
+      <StageHeader title="Rough cut" description="Proposes cuts for long pauses, dead air and filler words (when a word-timed transcript exists). Review each one, or cut words yourself in the transcript, then build the sequence. It replaces the main video and dialogue tracks only.">
         <Button onClick={() => void propose()} busy={busy === 'propose'} disabled={!videoId}><Scissors size={14} />Suggest cuts</Button>
         <Button variant="primary" onClick={() => void apply()} busy={busy === 'apply'} disabled={!videoId}>Build rough cut</Button>
       </StageHeader>
@@ -80,6 +121,7 @@ export default function RoughCut() {
               <div className="flex gap-3 mt-1.5 text-[11px] text-faint"><span><span className="inline-block w-2 h-2 bg-t-video mr-1" />kept</span><span><span className="inline-block w-2 h-2 bg-bad/80 mr-1" />cut</span><span><span className="inline-block w-2 h-2 bg-bad/20 mr-1" />rejected suggestion</span></div>
             </Panel>
           )}
+          {videoId && <TranscriptCuts projectId={projectId} videoId={videoId} cuts={list} onChanged={() => sugg.refetch()} />}
           {tl && <Panel title="Current sequence"><Player tl={tl} assets={map} compact /></Panel>}
         </div>
         <div className="flex flex-col gap-4">
