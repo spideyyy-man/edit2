@@ -72,7 +72,7 @@ describe('timeline ops', () => {
 
   it('keeps caption words on the speech when a caption is trimmed or split', () => {
     const words = [{ text: 'one', start: 0, end: 20 }, { text: 'two', start: 20, end: 50 }, { text: 'three', start: 50, end: 90 }];
-    const tl = addClip(emptyTimeline(30, 1920, 1080), 'c1', makeClip({ id: 'cap', type: 'caption', text: 'one two three', start: 100, duration: 90, words }));
+    const tl = addClip(emptyTimeline(30, 1920, 1080), 'c1', makeClip({ id: 'cap', type: 'text', text: 'one two three', start: 100, duration: 90, words }));
     expect(findClip(trimClip(tl, 'cap', 'start', 110), 'cap')!.clip.words!.map((w) => [w.start, w.end])).toEqual([[0, 10], [10, 40], [40, 80]]);
     expect(findClip(trimClip(tl, 'cap', 'start', 90), 'cap')!.clip.words![0]).toMatchObject({ start: 10, end: 30 });
     const { timeline } = splitClip(tl, 'cap', 140);

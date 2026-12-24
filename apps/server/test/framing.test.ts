@@ -28,7 +28,7 @@ const videoClips = (tl: Timeline) => tl.tracks.find((t) => t.kind === 'video')!.
 
 describe('phone footage', () => {
   it('reads the rotation from the display matrix, as ffmpeg 5+ reports it, or from the older tag', () => {
-    const video = (o: object) => classify({ streams: [{ index: 0, codec_type: 'video', codec_name: 'h264', width: 1920, height: 1080, ...o }], format: { duration: '3' } } as unknown as Parameters<typeof classify>[0]);
+    const video = (o: object) => classify({ streams: [{ index: 0, codec_type: 'video', codec_name: 'h264', width: 1920, height: 1080, ...o }], format: { format_name: 'mov,mp4,m4a,3gp,3g2,mj2', duration: '3' } } as unknown as Parameters<typeof classify>[0]);
     expect(video({ side_data_list: [{ side_data_type: 'Display Matrix', rotation: -90 }] }).rotation).toBe(-90);
     expect(video({ tags: { rotate: '90' } }).rotation).toBe(90);
     expect(video({}).rotation).toBeUndefined();
