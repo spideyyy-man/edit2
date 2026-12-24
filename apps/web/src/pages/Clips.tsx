@@ -257,7 +257,7 @@ function EditClip({ clip, asset, busy, onSave }: { clip: Clip; asset: { id: stri
         {(['start', 'end'] as const).map((k) => (
           <div key={k} className="flex flex-col gap-1.5">
             <Field label={k === 'start' ? 'Start (seconds)' : 'End (seconds)'}><Input type="number" step="0.01" min={0} max={asset.duration} value={v[k]} onChange={(e) => setV({ ...v, [k]: e.target.value })} /></Field>
-            <Button type="button" size="sm" onClick={() => here(k)}>{k === 'start' ? 'Start' : 'End'} where the video is now</Button>
+            <Button type="button" size="sm" onClick={() => here(k)}>{k === 'start' ? 'Start' : 'End'} here</Button>
           </div>
         ))}
       </div>
