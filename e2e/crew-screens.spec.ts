@@ -190,6 +190,7 @@ test('crew approval screens: style frames, rhythm, scene note, edit at 1440x900 
     await expect(page.getByRole('button', { name: 'Make the voiceover with this voice' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Listen' })).toBeEnabled();
     await expect(page.getByRole('button', { name: 'Use my own recording' })).toBeVisible();
+    await page.getByRole('button', { name: 'Listen' }).evaluate((el) => el.scrollIntoView({ block: 'center' }));
     await shoot(page, `voiceover-${size}`);
   }
 

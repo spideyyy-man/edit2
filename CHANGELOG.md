@@ -3,6 +3,7 @@
 ## 0.10.0 (unreleased): a studio that delivers
 - **The film crew works from your voice.** One spoken recording of up to 3 minutes becomes a crew film cut on its words, with a score of its own; longer talks, several files or a recording with your own music still become an editable timeline. In an idea film, *Use my own recording* on the voiceover stage replaces the generated voice: each storyboard line is found in the recording and cut out of it.
 - **Choose the voice.** Pick and hear the narrator when starting a film or on its voiceover stage.
+- **The checks catch text that goes too fast.** A title or lower third that leaves the screen before it can be read is now a warning, as captions already were.
 - **Edit by transcript.** On the Rough cut stage, pick words in the footage's transcript and cut them, or put them back. They join the suggested cuts and stay when suggestions are made again.
 - **A client's comments become changes.** *Make this change* on a review answer sends the comment to the stage you pick. A stage that was already approved can now be asked for changes.
 - **Back to the automatic film.** After editing by hand, one button on the timeline brings back the film as EDIT2 made it; your edit is kept as a version.

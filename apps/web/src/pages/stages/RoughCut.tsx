@@ -22,24 +22,30 @@ function TranscriptCuts({ projectId, videoId, cuts, onChanged }: { projectId: st
   if (said.isError) return <Panel title="Edit by transcript"><p className="text-bad">{(said.error as Error).message}</p></Panel>;
   if (!words.length) return <Panel title="Edit by transcript">{said.isLoading ? <Spinner /> : <p className="text-dim">Cutting by words needs a transcript. Transcribe this footage (or its synced clean audio) in Media analysis.</p>}</Panel>;
   const [from, to] = sel ? [Math.min(...sel), Math.max(...sel)] : [-1, -1];
-  const on = cuts.filter((c) => c.status === 'accepted');
-  const mid = (w: SpokenWord) => (w.start + w.end) / 2;
-  const cutBy = (w: SpokenWord) => on.filter((c) => c.payload.start <= mid(w) && c.payload.end >= mid(w));
+  const on = cuts.filter((c) => c.status === 'accepted').sort((a, b) => a.payload.start - b.payload.start);
+  const cutBy = (w: SpokenWord) => on.filter((c) => c.payload.start < w.end && c.payload.end > w.start);
+  // Gone when the cuts take most of it: a pause trimmed inside a line that is only timed as a whole leaves the line in.
+  const isGone = (w: SpokenWord) => {
+    let to = w.start, lost = 0;
+    for (const c of cutBy(w)) { const end = Math.min(c.payload.end, w.end); lost += Math.max(0, end - Math.max(c.payload.start, to)); to = Math.max(to, end); }
+    return lost >= 0.8 * (w.end - w.start);
+  };
   const picked = sel ? words.slice(from, to + 1) : [];
-  const undo = [...new Set(picked.flatMap(cutBy))];
+  const taking = [...new Set(picked.filter(isGone).flatMap(cutBy))], byHand = taking.filter((c) => c.payload.kind === 'words');
+  const undo = byHand.length ? byHand : taking; // the person's own cut goes first; the pauses inside it stay trimmed
   const run = async (work: () => Promise<unknown>) => {
     setBusy(true);
     try { await work(); setSel(null); } catch (e) { toast('error', (e as Error).message); } finally { await onChanged(); setBusy(false); }
   };
   return (
     <Panel title="Edit by transcript" actions={<>
-      <Button size="sm" busy={busy} disabled={!picked.some((w) => !cutBy(w).length)} onClick={() => void run(() => api.post(`/api/projects/${projectId}/roughcut/cut`, { videoAssetId: videoId, start: words[from]!.start, end: words[to]!.end }))}><Scissors size={13} />Cut words</Button>
+      <Button size="sm" busy={busy} disabled={!picked.some((w) => !isGone(w))} onClick={() => void run(() => api.post(`/api/projects/${projectId}/roughcut/cut`, { videoAssetId: videoId, start: words[from]!.start, end: words[to]!.end }))}><Scissors size={13} />Cut words</Button>
       <Button size="sm" variant="ghost" disabled={busy || !undo.length} onClick={() => void run(() => Promise.all(undo.map((c) => api.patch(`/api/suggestions/${c.id}`, { status: 'rejected' }))))}>Put back</Button>
     </>}>
       <p className="text-dim text-[12px] mb-2">Click a word, then another to pick everything between them. Nothing changes in the sequence until you build the rough cut.</p>
       <div className="max-h-72 overflow-auto leading-7" role="group" aria-label="Words in the footage">
         {words.map((w, i) => {
-          const gone = cutBy(w).length > 0, inside = i >= from && i <= to;
+          const gone = isGone(w), inside = i >= from && i <= to;
           return (
             <button key={i} aria-pressed={inside} aria-label={`${w.text.trim()}${gone ? ', cut' : ''}`} title={fmtDur(w.start)}
               onClick={() => setSel(sel && sel[0] === sel[1] && sel[0] !== i ? [sel[0], i] : [i, i])}

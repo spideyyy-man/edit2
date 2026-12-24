@@ -62,6 +62,14 @@ export async function projectQc(ctx: Ctx, projectId: string, tl: Timeline): Prom
   for (const g of uncovered(tl)) if (g.end - g.start > 0.05)
     issues.push({ severity: 'warning', stage: 'timeline', message: `No picture from ${g.start.toFixed(2)} s to ${g.end.toFixed(2)} s (black)`, at: g.start });
 
+  // Titles: half a second to notice one, then the captions' reading speed.
+  // shortcut: a title split in two is timed as two, merge touching clips with the same text if that is ever reported.
+  for (const c of tl.tracks.filter((t) => t.kind === 'graphics' && !t.hidden).flatMap((t) => t.clips)) {
+    const text = c.type === 'text' ? (c.text ?? '').trim() : '';
+    const secs = c.duration / fps, needs = 0.5 + text.length / 20;
+    if (text && secs < needs - 0.05) issues.push({ severity: 'warning', stage: 'timeline', message: `"${text.length > 40 ? `${text.slice(0, 39)}…` : text}" at ${(c.start / fps).toFixed(1)} s is on screen for ${secs.toFixed(1)} s; reading it takes about ${needs.toFixed(1)} s`, clipId: c.id, at: c.start / fps });
+  }
+
   const caps = tl.tracks.filter((t) => t.kind === 'caption' && !t.hidden).flatMap((t) => t.clips);
   for (const c of caps) {
     const secs = c.duration / fps;
