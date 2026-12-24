@@ -1,10 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ProjectSettingsSchema, type ProjectSettings } from '@cutroom/shared';
 import { History } from 'lucide-react';
 import { api } from '../../api';
-import { useProject, useProjectId } from '../../hooks';
-import { toast, useEditor } from '../../store';
+import { useLeaveWarning, useProject, useProjectId } from '../../hooks';
+import { saveFirst, toast, useEditor } from '../../store';
 import { Button, Dialog, Empty, ErrorNote, Field, Input, Panel, Spinner } from '../../ui';
 import { fmtAgo } from '../../ui';
 import { SettingsForm } from '../NewProject';
@@ -16,14 +16,14 @@ export function VersionHistory({ projectId }: { projectId: string }) {
   const [label, setLabel] = useState('');
   const [restore, setRestore] = useState<{ id: string; label: string } | null>(null);
   const save = async () => {
-    await useEditor.getState().flush();
+    await saveFirst();
     await api.post(`/api/projects/${projectId}/versions`, { label });
     setLabel('');
     toast('ok', 'Version saved');
     void qc.invalidateQueries({ queryKey: ['versions', projectId] });
   };
   const doRestore = async () => {
-    await useEditor.getState().flush();
+    await saveFirst();
     await api.post(`/api/projects/${projectId}/versions/${restore!.id}/restore`);
     await useEditor.getState().load(projectId, true);
     setRestore(null);
@@ -58,23 +58,22 @@ export default function Brief() {
   const projectId = useProjectId();
   const project = useProject(projectId);
   const qc = useQueryClient();
-  const [name, setName] = useState('');
-  const [settings, setSettings] = useState<ProjectSettings | null>(null);
+  const stored = useMemo(() => project.data && { name: project.data.name, settings: ProjectSettingsSchema.parse(project.data.settings) }, [project.data]);
+  // What the person changed; null while the form is untouched, so a refetch refills it only then.
+  const [draft, setDraft] = useState<{ name: string; settings: ProjectSettings } | null>(null);
   const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    if (project.data) {
-      setName(project.data.name);
-      setSettings(ProjectSettingsSchema.parse(project.data.settings));
-    }
-  }, [project.data]);
-  if (!settings) return <div className="p-6">{project.isError ? <ErrorNote error={project.error} onRetry={() => void project.refetch()} /> : <Spinner label="Loading settings" />}</div>;
+  const form = draft ?? stored;
+  const dirty = !!draft && JSON.stringify(draft) !== JSON.stringify(stored);
+  useLeaveWarning(dirty);
+  if (!form) return <div className="p-6">{project.isError ? <ErrorNote error={project.error} onRetry={() => void project.refetch()} /> : <Spinner label="Loading settings" />}</div>;
   const save = async () => {
     setBusy(true);
     try {
-      await useEditor.getState().flush();
-      await api.patch(`/api/projects/${projectId}`, { name, settings });
+      await saveFirst();
+      await api.patch(`/api/projects/${projectId}`, form);
       await useEditor.getState().load(projectId, true); // format changes rescale the timeline server-side
-      void qc.invalidateQueries({ queryKey: ['project', projectId] });
+      await qc.invalidateQueries({ queryKey: ['project', projectId] });
+      setDraft((now) => (now === draft ? null : now)); // typed on while saving: keep it
       toast('ok', 'Project settings saved');
     } catch (e) {
       toast('error', (e as Error).message);
@@ -85,13 +84,14 @@ export default function Brief() {
   return (
     <>
       <StageHeader title="Brief & settings" description="The objective and brief guide editing decisions. Changing frame rate or format rescales the timeline; a version is saved first.">
-        <Button variant="primary" busy={busy} onClick={() => void save()}>Save settings</Button>
+        {dirty && <><span role="status" className="text-warn text-[12px]">Unsaved changes</span><Button disabled={busy} onClick={() => setDraft(null)}>Discard</Button></>}
+        <Button variant="primary" busy={busy} disabled={!form.name.trim()} onClick={() => void save()}>Save settings</Button>
       </StageHeader>
       <div className="px-4 sm:px-6 pb-8 grid gap-4 xl:grid-cols-[1fr_380px]">
         <Panel title="Project">
           <div className="flex flex-col gap-4">
-            <Field label="Name"><Input value={name} onChange={(e) => setName(e.target.value)} maxLength={120} /></Field>
-            <SettingsForm value={settings} onChange={setSettings} />
+            <Field label="Name"><Input value={form.name} onChange={(e) => setDraft({ ...form, name: e.target.value })} maxLength={120} /></Field>
+            <SettingsForm value={form.settings} onChange={(settings) => setDraft({ ...form, settings })} />
           </div>
         </Panel>
         <VersionHistory projectId={projectId} />

@@ -4,10 +4,11 @@ import { Link } from 'react-router-dom';
 import { AlertOctagon, AlertTriangle, Info, RefreshCw } from 'lucide-react';
 import { api, type ExportRow, type QcIssue } from '../../api';
 import { useAssets, useProjectId, useTimeline } from '../../hooks';
-import { toast, useEditor } from '../../store';
-import { Badge, Button, Empty, Panel, Progress, Spinner } from '../../ui';
+import { saveFirst, toast, useEditor } from '../../store';
+import { Badge, Button, Empty, ErrorNote, Panel, Progress, Spinner } from '../../ui';
 import { Player, useAssetMap } from '../../components/Player';
 import { StageHeader } from '../Workspace';
+import { RenderChecks } from './Export';
 
 const ICON = { error: AlertOctagon, warning: AlertTriangle, info: Info };
 const TONE = { error: 'text-bad', warning: 'text-warn', info: 'text-info' };
@@ -33,7 +34,7 @@ export default function Qc() {
   const counts = { error: list.filter((i) => i.severity === 'error').length, warning: list.filter((i) => i.severity === 'warning').length };
   const renderPreview = async () => {
     try {
-      await useEditor.getState().flush();
+      await saveFirst();
       await api.post(`/api/projects/${projectId}/exports`, { preview: true, quality: 'draft', resolution: '720p' });
       void qc.invalidateQueries({ queryKey: ['exports', projectId] });
       void qc.invalidateQueries({ queryKey: ['jobs', projectId] });
@@ -43,7 +44,7 @@ export default function Qc() {
     <>
       <StageHeader title="Preview & quality control" description="Checks run on the saved timeline. Errors block export; warnings link to the stage that fixes them. A preview render runs the real export engine at 540p.">
         <Button onClick={() => void issues.refetch()} busy={issues.isFetching}><RefreshCw size={14} />Re-run checks</Button>
-        <Button variant="primary" onClick={() => void renderPreview()} disabled={counts.error > 0}>Render preview</Button>
+        <Button variant="primary" onClick={() => void renderPreview()} disabled={!issues.data || counts.error > 0}>Render preview</Button>
       </StageHeader>
       <div className="px-4 sm:px-6 pb-8 grid gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
         <div className="flex flex-col gap-4 min-w-0">
@@ -53,16 +54,17 @@ export default function Qc() {
               : preview.status === 'succeeded' ? (
                 <div className="flex flex-col gap-2">
                   <video src={`/api/exports/${preview.id}/file`} controls className="w-full rounded bg-black" />
-                  <div className="flex flex-wrap gap-1.5">{preview.qc?.checks.map((c) => <Badge key={c.id} tone={c.ok ? (c.warn ? 'warn' : 'ok') : 'bad'} title={c.detail}>{c.id.replace('_', ' ')}</Badge>)}</div>
-                  <span className="text-[11px] text-faint">From timeline revision {preview.timeline_revision}{issues.data && preview.timeline_revision !== issues.data.revision ? ' (the timeline has changed since; render again to review the latest)' : ''}</span>
+                  {preview.qc && <RenderChecks checks={preview.qc.checks} />}
+                  {issues.data && preview.timeline_revision !== issues.data.revision && <span className="text-[12px] text-warn">The timeline has changed since this preview. Render again to review the latest.</span>}
                 </div>
               ) : preview.status === 'failed' ? <p className="text-bad">Preview failed: {preview.error}</p>
-                : <div className="flex flex-col gap-2"><Spinner label="Rendering preview" /><Progress value={preview.progress ?? 0} /></div>}
+                : <div className="flex flex-col gap-2"><Spinner label="Rendering preview" /><Progress label="Rendering preview" value={preview.progress ?? 0} /></div>}
           </Panel>
         </div>
         <div className="flex flex-col gap-4">
           <Panel title="Checks" actions={issues.data && <><Badge tone={counts.error ? 'bad' : 'ok'}>{counts.error} errors</Badge><Badge tone={counts.warning ? 'warn' : 'ok'}>{counts.warning} warnings</Badge></>} bodyClass="p-0">
-            {issues.isLoading ? <div className="p-3"><Spinner /></div> : !list.length ? <div className="p-3"><Empty title="No issues found">The automated checks passed. Watch the preview render before exporting.</Empty></div> : (
+            {issues.isError && <div className="p-3"><ErrorNote error={new Error(`The checks could not run: ${(issues.error as Error).message}`)} onRetry={() => void issues.refetch()} /></div>}
+            {!issues.data ? !issues.isError && <div className="p-3"><Spinner label="Checking" /></div> : !list.length ? !issues.isError && <div className="p-3"><Empty title="No issues found">The automated checks passed. Watch the preview render before exporting.</Empty></div> : (
               <ul className="divide-y divide-line max-h-[60vh] overflow-auto">
                 {list.map((i, n) => {
                   const Icon = ICON[i.severity];

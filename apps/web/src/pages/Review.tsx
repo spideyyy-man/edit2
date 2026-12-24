@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useParams } from 'react-router-dom';
 import { CheckCircle2, MessageSquare } from 'lucide-react';
-import { api } from '../api';
+import { api, ApiError } from '../api';
+import { useTitle } from '../hooks';
 import { Button, ErrorNote, Field, Input, Spinner, Textarea, fmtDur } from '../ui';
 
 interface ReviewView {
@@ -22,8 +23,11 @@ export function ReviewPage() {
     mutationFn: (decision: 'approved' | 'changes') => api.post(`/api/review/${token}/decision`, { decision, name: name.trim(), comment: comment.trim() }),
     onSuccess: () => { setComment(''); void qc.invalidateQueries({ queryKey: ['public-review', token] }); },
   });
+  useTitle(view.data?.title);
   if (view.isLoading) return <div className="h-full grid place-items-center"><Spinner label="Loading the film" /></div>;
-  if (view.isError || !view.data) return <main className="h-full grid place-items-center p-6 text-center"><div className="max-w-sm"><h1 className="text-lg font-semibold">This link does not work</h1><p className="text-dim mt-2 text-[14px]">It may have expired or been withdrawn. Ask the person who sent it for a new one.</p></div></main>;
+  // Only the server can say a link is no good. No answer, or a broken one, says nothing about the link.
+  if (!view.data && !(view.error instanceof ApiError && view.error.status >= 400 && view.error.status < 500 && view.error.status !== 429)) return <main className="h-full grid place-items-center p-6 text-center"><div className="max-w-sm flex flex-col items-center"><h1 className="text-lg font-semibold">The film could not be reached</h1><p className="text-dim mt-2 mb-4 text-[14px]">Your link may be fine. Check your connection, or try again in a few minutes.</p><Button variant="primary" busy={view.isFetching} onClick={() => void view.refetch()}>Try again</Button></div></main>;
+  if (!view.data) return <main className="h-full grid place-items-center p-6 text-center"><div className="max-w-sm"><h1 className="text-lg font-semibold">This link does not work</h1><p className="text-dim mt-2 text-[14px]">It may have expired or been withdrawn. Ask the person who sent it for a new one.</p></div></main>;
   const v = view.data;
   const tall = (v.film.height ?? 0) > (v.film.width ?? 1);
   return (

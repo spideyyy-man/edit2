@@ -3,8 +3,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { CheckCircle2, AlertTriangle, Info, X } from 'lucide-react';
 import { api, ApiError } from './api';
-import { useEditor } from './store';
-import { Button, ClaudeFix, cx, Spinner } from './ui';
+import { saveFirst, signedIn, useEditor } from './store';
+import { ask, Button, ClaudeFix, ConfirmHost, cx, Spinner } from './ui';
 import { AuthPage } from './pages/Auth';
 import { Dashboard } from './pages/Dashboard';
 import { Workspace } from './pages/Workspace';
@@ -26,11 +26,14 @@ const ClipsPage = lazy(() => import('./pages/Clips').then((m) => ({ default: m.C
 export interface Me { id: string; email: string; brand: string; isAdmin: boolean }
 
 export function useMe() {
+  const qc = useQueryClient();
   return useQuery({
     queryKey: ['me'],
     queryFn: async () => {
       try {
-        return await api.get<Me>('/api/auth/me');
+        const me = await api.get<Me>('/api/auth/me');
+        if (signedIn(me.id)) qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'me' });
+        return me;
       } catch (e) {
         if (e instanceof ApiError && e.status === 401) return null;
         throw e;
@@ -43,8 +46,10 @@ export function useMe() {
 export function useLogout() {
   const qc = useQueryClient();
   return async () => {
-    await useEditor.getState().flush();
+    const saved = await saveFirst().then(() => true, () => false);
+    if (!saved && !(await ask({ title: 'Sign out without saving?', body: 'Your last timeline edits could not be saved. If you sign out now they are lost.', action: 'Sign out anyway', keep: 'Stay signed in', danger: true }))) return;
     await api.post('/api/auth/logout');
+    useEditor.getState().reset();
     qc.clear();
     qc.setQueryData(['me'], null);
   };
@@ -136,6 +141,7 @@ export function App() {
           </>
         )}
       </Routes></Suspense></PageErrors>
+      <ConfirmHost />
       <Toasts />
     </>
   );

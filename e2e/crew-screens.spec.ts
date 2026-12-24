@@ -31,6 +31,15 @@ function stage(seq: number, stage_key: string, title: string, status: string, ou
   };
 }
 
+/** Picks a stage: from the rail on a wide screen, from the list behind the current stage on a small one. */
+async function openStage(page: Page, title: string) {
+  const nav = page.getByRole('navigation', { name: 'Production stages' });
+  await nav.waitFor();
+  const list = nav.getByRole('button', { expanded: false });
+  if (await list.isVisible()) await list.click();
+  await nav.getByRole('button', { name: new RegExp(`^${title}`) }).click();
+}
+
 async function shoot(page: Page, name: string) {
   await page.evaluate(() => document.fonts.ready);
   await page.screenshot({ path: path.join(SHOTS, `crew-${name}.png`), fullPage: true });
@@ -104,21 +113,23 @@ test('crew approval screens: style frames, rhythm, scene note, edit at 1440x900 
     expect(Math.max(...rights), `top bar at ${w} px`).toBeLessThanOrEqual(team.x + 0.5);
   }
 
-  const open = async (title: string) => {
-    await page.getByRole('navigation', { name: 'Production stages' }).getByRole('button', { name: new RegExp(`^${title}`) }).click();
-  };
+  const open = (title: string) => openStage(page, title);
   for (const [w, h, size] of [[1440, 900, 'desktop'], [390, 844, 'phone']] as const) {
     await page.setViewportSize({ width: w, height: h });
     await page.goto(`/ai/${PID}`);
-    // The top bar's items stay inside it (at 390 px the review count and Cancel used to spill onto Team and Settings).
+    // The top bar's items stay inside it (at 390 px the review count used to spill onto Team and Settings).
     const header = page.locator('header').first();
-    await expect(header.getByRole('button', { name: '1 to review' })).toBeVisible();
-    const cancel = (await header.getByRole('button', { name: 'Cancel', exact: true }).boundingBox())!;
+    const count = header.getByRole('button', { name: '1 to review' });
+    await expect(count).toBeVisible();
+    const right = (await count.boundingBox())!;
     const team = (await header.getByRole('link', { name: 'Team', exact: true }).boundingBox())!;
-    expect(cancel.x + cancel.width, 'Cancel overlaps Team').toBeLessThanOrEqual(team.x + 0.5);
+    expect(right.x + right.width, 'the review count overlaps Team').toBeLessThanOrEqual(team.x + 0.5);
+    // Cancel is a word at both sizes: in the top bar, or beside the title under it.
+    await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible();
 
     await open('Rhythm');
     await expect(page.getByText('96 BPM · synthesised score')).toBeVisible();
+    await page.getByText('For the person who runs EDIT2').click();
     await expect(page.getByText('npx tsx apps/server/scripts/fetch-samples.mts all')).toBeVisible();
     await shoot(page, `rhythm-${size}`);
 
@@ -201,7 +212,7 @@ test('item approvals: one cutaway, track and effect at a time, at 1440x900 and 3
     sent.push([new URL(route.request().url()).pathname.split('/stages/')[1]!, route.request().postDataJSON()]);
     return route.fulfill({ json: view });
   });
-  const open = (title: string) => page.getByRole('navigation', { name: 'Production stages' }).getByRole('button', { name: new RegExp(`^${title}`) }).click();
+  const open = (title: string) => openStage(page, title);
 
   for (const [w, h, size] of [[1440, 900, 'desktop'], [390, 844, 'phone']] as const) {
     sent.length = 0;

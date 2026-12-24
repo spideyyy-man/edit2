@@ -4,7 +4,7 @@ import { Check, RefreshCw, Repeat2, RotateCcw, Trash2 } from 'lucide-react';
 import { readItems, SFX_KINDS, type ItemSource, type StageItem } from '@cutroom/shared';
 import { api, fileUrl, type Asset, type ProductionStage } from '../api';
 import { toast } from '../store';
-import { Badge, Button, cx, Dialog, Field, Input, Select, fmtDur } from '../ui';
+import { Badge, Button, cx, Dialog, Field, Input, Select, Thumb, fmtDur } from '../ui';
 import type { StockResult } from './Production';
 
 // One cutaway, music track or sound effect at a time: hear or see it, approve it, swap it, make it again or leave it out.
@@ -37,8 +37,8 @@ const useMedia = (projectId?: string) => useQuery({
 
 function Preview({ stageKey, assetId, image, label }: { stageKey: Key; assetId: string; image: boolean; label: string }) {
   if (stageKey !== 'broll') return <audio controls preload="none" src={fileUrl(assetId)} aria-label={label} className="w-full h-8" />;
-  return image ? <img src={fileUrl(assetId)} alt={label} className="w-full aspect-video object-cover" loading="lazy" />
-    : <video controls muted playsInline preload="metadata" src={fileUrl(assetId)} aria-label={label} className="w-full aspect-video object-cover bg-black" />;
+  return image ? <a href={fileUrl(assetId)} target="_blank" rel="noreferrer" title="Open the full picture"><Thumb assetId={assetId} alt={label} className="w-full aspect-video object-contain bg-black" /></a>
+    : <video controls muted playsInline preload="metadata" src={fileUrl(assetId)} aria-label={label} className="w-full aspect-video object-contain bg-black" />;
 }
 
 export function StageItems({ stage, busy, edit }: { stage: ProductionStage; busy: boolean; edit?: ItemEditing }) {
@@ -70,7 +70,7 @@ export function StageItems({ stage, busy, edit }: { stage: ProductionStage; busy
             <li key={i.id} className={cx('border rounded-[var(--radius-sm)] overflow-hidden bg-canvas flex flex-col', ok ? 'border-ok/50' : 'border-line', gone && 'opacity-60')}>
               {/* An earlier version is only looked at, and has no media list to tell a still from a clip: its thumbnail works for both. */}
               {key === 'broll' && (edit ? <Preview stageKey={key} assetId={i.assetId} image={isImage(i.assetId)} label={label} />
-                : <img src={fileUrl(i.assetId, 'thumb')} alt={label} className="w-full aspect-video object-cover" loading="lazy" />)}
+                : <Thumb assetId={i.assetId} alt={label} className="w-full aspect-video object-contain bg-black" />)}
               <div className="p-2 flex flex-col gap-1.5 text-[12px]">
                 <div className="flex items-center gap-1.5">
                   <span className="font-medium text-[13px] truncate flex-1" title={name}>{name}</span>

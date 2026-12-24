@@ -25,7 +25,7 @@ export default function Sound() {
   if (!tl) return null;
   const fps = tl.fps;
   const levels = details.map((d) => d.data).filter(Boolean).map((d) => ({ asset: d!, loud: d!.analysis.find((r) => r.kind === 'loudness')?.data as { maxDb: number; meanDb: number; clipping: boolean } | undefined }));
-  const setTrack = (id: string, patch: Partial<Track>) => apply((t) => ({ ...t, tracks: t.tracks.map((x) => (x.id === id ? { ...x, ...patch } : x)) }));
+  const setTrack = (id: string, patch: Partial<Track>) => apply((t) => ({ ...t, tracks: t.tracks.map((x) => (x.id === id ? { ...x, ...patch } : x)) }), `${id} ${Object.keys(patch).join()}`);
   const addTo = (track: Track, assetId: string) => {
     const a = map.get(assetId);
     if (!a) return;
@@ -108,7 +108,7 @@ export default function Sound() {
                 <TimeInput label="Fade in" frames={sel.c.fadeIn} fps={fps} onChange={(fadeIn) => apply((t) => updateClip(t, sel.c.id, { fadeIn }))} />
                 <TimeInput label="Fade out" frames={sel.c.fadeOut} fps={fps} onChange={(fadeOut) => apply((t) => updateClip(t, sel.c.id, { fadeOut }))} />
               </div>
-              <AudioFields clip={sel.c} set={(p) => apply((t) => updateClip(t, sel.c.id, p))} />
+              <AudioFields clip={sel.c} set={(p, what = Object.keys(p).join()) => apply((t) => updateClip(t, sel.c.id, p), `${sel.c.id} ${what}`)} />
               <Field label="Note"><span className="text-[11px] text-faint">Preview plays gain up to 100% and skips EQ and denoise; the render applies all of them.</span></Field>
             </div>
           )}

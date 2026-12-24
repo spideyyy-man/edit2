@@ -115,9 +115,13 @@ export function Player({ tl, assets, className, compact }: { tl: Timeline; asset
   useEffect(() => {
     if (!playing) return;
     let raf = 0;
-    const t0 = performance.now();
-    const f0 = useEditor.getState().frame >= duration ? 0 : useEditor.getState().frame;
+    let t0 = performance.now();
+    let last = useEditor.getState().frame;
+    let f0 = last >= duration ? 0 : last;
     const tick = (now: number) => {
+      // Someone moved the playhead (Go to start, a caption in the list): carry on from there.
+      const at = useEditor.getState().frame;
+      if (at !== last) { f0 = at; t0 = now; }
       const f = f0 + ((now - t0) / 1000) * tl.fps;
       if (f >= duration) {
         setFrame(duration);
@@ -125,11 +129,13 @@ export function Player({ tl, assets, className, compact }: { tl: Timeline; asset
         return;
       }
       setFrame(f);
+      last = useEditor.getState().frame;
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
   }, [playing, duration, tl.fps, setFrame, setPlaying]);
+  useEffect(() => () => setPlaying(false), [setPlaying]);
 
   const sounding = useMemo(() => audibleTracks(tl), [tl]);
   const look = LOOKAHEAD * tl.fps;

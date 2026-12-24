@@ -4,7 +4,7 @@ import { CheckCircle2, Pause, Play } from 'lucide-react';
 import { api, fileUrl, type SyncRecord } from '../../api';
 import { useAssets, useJobs, useProject, useProjectId } from '../../hooks';
 import { toast } from '../../store';
-import { Badge, Button, Empty, ErrorNote, Field, Input, Panel, Select, Spinner } from '../../ui';
+import { ask, Badge, Button, Empty, ErrorNote, Field, Input, Panel, Select, Spinner } from '../../ui';
 import { Waveform } from '../../components/Waveform';
 import { StageHeader } from '../Workspace';
 
@@ -24,9 +24,10 @@ export default function Sync() {
     if (!videoId && videos[0]) setVideoId((videos.find((v) => v.role === 'aroll') ?? videos[0]).id);
     if (!audioId && audios[0]) setAudioId((audios.find((a) => a.role === 'voiceover') ?? audios[0]).id);
   }, [videos, audios, videoId, audioId]);
-  const rec = records.data?.find((r) => r.video_asset_id === videoId);
+  const rec = records.data?.find((r) => r.video_asset_id === videoId && r.audio_asset_id === audioId);
   const [offset, setOffset] = useState(0); // ms
-  useEffect(() => { if (rec) setOffset(rec.offset_ms); }, [rec?.offset_ms, rec?.id]);
+  // Another pair starts from its own stored offset, or from 0: never from the pair shown before.
+  useEffect(() => setOffset(rec?.offset_ms ?? 0), [videoId, audioId, rec?.offset_ms, rec?.id]);
   const running = (jobs.data ?? []).find((j) => j.type === 'sync' && (j.status === 'queued' || j.status === 'running'));
   const lastSync = (jobs.data ?? []).find((j) => j.type === 'sync');
   const video = videos.find((v) => v.id === videoId);
@@ -60,10 +61,10 @@ export default function Sync() {
   }, [offset, videoId, audioId]);
 
   const save = async (approved: boolean) => {
-    if (approved && rec && rec.audio_asset_id === audioId && rec.detail.usable === false && rec.method !== 'manual' && Math.round(offset) === rec.offset_ms
-      && !confirm('Automatic sync found no reliable match. Approve this offset anyway? Check lip sync in the preview first.')) return;
+    if (approved && rec && rec.detail.usable === false && rec.method !== 'manual' && Math.round(offset) === rec.offset_ms
+      && !(await ask({ title: 'Approve without a reliable match?', body: 'Automatic sync found no reliable match for these two files. Check lip sync in the preview first.', action: 'Approve anyway', keep: 'Keep checking' }))) return;
     try {
-      if (rec && rec.audio_asset_id === audioId) await api.put(`/api/projects/${projectId}/sync/${rec.id}`, { offsetMs: Math.round(offset), approved });
+      if (rec) await api.put(`/api/projects/${projectId}/sync/${rec.id}`, { offsetMs: Math.round(offset), approved });
       else {
         const r = await api.post<SyncRecord>(`/api/projects/${projectId}/sync/manual`, { videoAssetId: videoId, audioAssetId: audioId, offsetMs: Math.round(offset) });
         if (approved) await api.put(`/api/projects/${projectId}/sync/${r.id}`, { offsetMs: Math.round(offset), approved });
@@ -95,7 +96,7 @@ export default function Sync() {
         </div>
         {!video?.metadata.hasAudio && <p className="text-warn">This video has no audio, so there's no reference to sync against automatically. Line it up by ear with the preview and the offset controls.</p>}
         {lastSync?.status === 'failed' && <ErrorNote error={new Error(lastSync.error ?? 'Sync failed')} />}
-        {rec && rec.audio_asset_id === audioId && (
+        {rec && (
           <Panel title="Result">
             <div className="flex flex-wrap items-center gap-3">
               <span className="tc text-lg">{rec.offset_ms >= 0 ? '+' : ''}{rec.offset_ms} ms</span>

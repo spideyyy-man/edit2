@@ -16,6 +16,8 @@ import { Badge, Button, cx, Dialog, Empty, ErrorNote, Field, fmtDur, Input, Load
 type RunStatus = 'waiting' | 'importing' | 'transcribing' | 'finding' | 'ready' | 'failed';
 interface Run { id: string; project_id: string; name: string; source_url: string | null; status: RunStatus; method: 'claude' | 'rules' | null; note: string | null; error: string | null; created_at: string }
 interface Clip {
+  /** Its start, end or words changed after the reel was made. Missing from an older server. */
+  reel_stale?: boolean;
   id: string; start_sec: number; end_sec: number; title: string; hook: string; show_hook: boolean; reason: string; score: number; status: 'proposed' | 'approved' | 'dismissed';
   export: { id: string; status: 'queued' | 'rendering' | 'succeeded' | 'failed' | 'cancelled'; error: string | null; size: number | null; progress: number | null } | null;
 }
@@ -153,7 +155,7 @@ export function ClipRunPage() {
   const make = (list: Clip[]) => act.mutate(async () => { let v!: RunView; for (const c of list) v = await api.post<RunView>(`${url(c)}/make`, { where: cloud ? 'cloud' : 'local' }); return v; });
   const shown = clips.filter((c) => c.status !== 'dismissed');
   const dismissed = clips.filter((c) => c.status === 'dismissed');
-  const toMake = shown.filter((c) => c.status === 'approved' && !working(c) && c.export?.status !== 'succeeded');
+  const toMake = shown.filter((c) => c.status === 'approved' && !working(c) && (c.export?.status !== 'succeeded' || c.reel_stale));
   const edited = clips.find((c) => c.id === editing);
 
   return (
@@ -218,18 +220,19 @@ function ClipCard({ clip: c, assetId, busy, onPatch, onMake, onEdit, onOpen }: {
       <div className="p-3 flex flex-col gap-2 flex-1">
         <div className="flex items-start gap-2">
           <h2 className="font-medium flex-1 min-w-0 break-words">{c.title}</h2>
-          {made && <Badge tone="ok">Reel made</Badge>}
+          {made && (c.reel_stale ? <Badge tone="warn">Older reel</Badge> : <Badge tone="ok">Reel made</Badge>)}
           <span className="tc text-[12px] text-dim whitespace-nowrap" title="How strongly this moment was rated, out of 100">{c.score}/100</span>
         </div>
         <p className="text-[12px] text-faint">{fmtDur(c.start_sec)} to {fmtDur(c.end_sec)} · {Math.round(c.end_sec - c.start_sec)} s before pauses are cut</p>
         {c.show_hook && c.hook && <p className="text-[13px]">On screen first: “{c.hook}”</p>}
         {c.reason && <p className="text-[13px] text-dim">{c.reason}</p>}
+        {made && c.reel_stale && <p className="text-warn text-[12px]">Changed since this reel was made. Press Make again to bring it up to date.</p>}
         {making && <div role="status" className="flex items-center gap-2 text-[12px] text-dim"><Progress value={c.export!.progress ?? 0} className="flex-1" />Making the reel</div>}
         {c.export?.status === 'failed' && <ErrorNote error={new Error(c.export.error ?? 'The reel could not be made.')} />}
         <div className="flex flex-wrap gap-1.5 mt-auto pt-1">
           {made && <a href={`/api/exports/${c.export!.id}/file?download=1`} className="inline-flex items-center gap-1.5 h-7 px-2.5 text-[12px] font-medium rounded-[var(--radius-md)] bg-accent text-accent-fg hover:brightness-110"><Download size={13} />Download</a>}
           {!ok && <Button size="sm" disabled={busy} aria-label={`Approve ${c.title}`} onClick={() => onPatch({ status: 'approved' })}><Check size={13} />Approve</Button>}
-          <Button size="sm" variant={ok && !made ? 'primary' : undefined} disabled={busy || making} aria-label={`${made ? 'Make again' : 'Make reel'}: ${c.title}`} onClick={onMake}><Clapperboard size={13} />{made ? 'Make again' : 'Make reel'}</Button>
+          <Button size="sm" variant={ok && (!made || c.reel_stale) ? 'primary' : undefined} disabled={busy || making} aria-label={`${made ? 'Make again' : 'Make reel'}: ${c.title}`} onClick={onMake}><Clapperboard size={13} />{made ? 'Make again' : 'Make reel'}</Button>
           <Button size="sm" disabled={busy || making} aria-label={`Change ${c.title}`} onClick={onEdit}><Pencil size={13} />Change</Button>
           <Button size="sm" disabled={busy} title="Puts this clip on the project's timeline. What is there now stays in its history." onClick={onOpen}>Open in editor</Button>
           <Button size="sm" variant="ghost" disabled={busy || making} aria-label={`Dismiss ${c.title}`} onClick={() => onPatch({ status: 'dismissed' })}><Trash2 size={13} />Dismiss</Button>

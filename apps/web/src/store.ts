@@ -7,6 +7,9 @@ import { api, ApiError, claudeRefusals } from './api';
 
 type SaveState = 'idle' | 'dirty' | 'saving' | 'saved' | 'conflict' | 'error';
 
+/** The server has everything that is in memory. */
+export const isSaved = (s: SaveState) => s === 'idle' || s === 'saved';
+
 interface Toast { id: number; kind: 'info' | 'error' | 'ok'; text: string }
 
 interface EditorState {
@@ -23,10 +26,13 @@ interface EditorState {
   saveError: string | null;
   toasts: Toast[];
   load(projectId: string, force?: boolean): Promise<void>;
-  apply(fn: (tl: Timeline) => Timeline): boolean;
+  /** `mergeKey` names what is being changed: quick changes to the same thing (a slider, typing) are one undo step. */
+  apply(fn: (tl: Timeline) => Timeline, mergeKey?: string): boolean;
   undo(): void;
   redo(): void;
   flush(): Promise<void>;
+  /** Forgets the timeline, for example when someone else signs in. */
+  reset(): void;
   select(id: string | null): void;
   setFrame(f: number): void;
   setPlaying(p: boolean): void;
@@ -38,29 +44,45 @@ interface EditorState {
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let toastId = 0;
 const HISTORY = 200;
+const MERGE_MS = 600;
+let lastEdit: { key: string; at: number } | null = null;
+let saving: Promise<void> | null = null;
+let loads = 0;
+const EMPTY = { projectId: null, revision: 0, tl: null, past: [], future: [], selected: null, frame: 0, playing: false, saveState: 'idle', saveError: null } as const;
 
 export const useEditor = create<EditorState>((set, get) => ({
-  projectId: null, revision: 0, tl: null, past: [], future: [], selected: null, frame: 0, playing: false, snapping: true,
-  saveState: 'idle', saveError: null, toasts: [],
+  ...EMPTY, past: [], future: [], snapping: true, toasts: [],
 
   async load(projectId, force = false) {
-    const s = get();
-    if (!force && s.projectId === projectId && s.tl) return;
-    if (s.projectId && s.projectId !== projectId) await get().flush();
+    if (get().projectId && get().projectId !== projectId) await get().flush();
+    const before = get();
+    const refresh = !force && before.projectId === projectId && !!before.tl;
+    // The film page or another tab may have changed the timeline, so ask again; but never over edits that are not saved.
+    if (refresh && !isSaved(before.saveState)) return;
+    const mine = ++loads;
     const r = await api.get<{ revision: number; data: Timeline }>(`/api/projects/${projectId}/timeline`);
+    const now = get();
+    if (mine !== loads) return; // a newer load answers for this one
+    if (refresh && (now.tl !== before.tl || !isSaved(now.saveState) || r.revision === now.revision)) return;
+    lastEdit = null;
+    if (!refresh && now.projectId !== projectId && !isSaved(now.saveState)) now.toast('error', 'The last edits to the other project could not be saved.');
     set({
       projectId, revision: r.revision, tl: r.data, saveState: 'idle', saveError: null,
-      ...(s.projectId !== projectId ? { past: [], future: [], selected: null, frame: 0, playing: false } : {}),
+      ...(refresh ? { past: [], future: [] } : {}), // undo would bring back the timeline from before that change
+      ...(now.projectId !== projectId ? { past: [], future: [], selected: null, frame: 0, playing: false } : {}),
     });
   },
 
-  apply(fn) {
+  apply(fn, mergeKey) {
     const { tl } = get();
     if (!tl) return false;
     try {
       const next = fn(tl);
       if (next === tl) return true;
-      set((s) => ({ tl: next, past: [...s.past.slice(-HISTORY), tl], future: [], saveState: 'dirty' }));
+      const at = Date.now();
+      const joins = !!mergeKey && lastEdit?.key === mergeKey && at - lastEdit.at < MERGE_MS;
+      lastEdit = mergeKey ? { key: mergeKey, at } : null;
+      set((s) => ({ tl: next, past: joins ? s.past : [...s.past.slice(-HISTORY), tl], future: [], saveState: 'dirty' }));
       scheduleSave();
       return true;
     } catch (e) {
@@ -72,12 +94,14 @@ export const useEditor = create<EditorState>((set, get) => ({
   undo() {
     const { past, tl, future } = get();
     if (!past.length || !tl) return;
+    lastEdit = null;
     set({ tl: past[past.length - 1]!, past: past.slice(0, -1), future: [tl, ...future], saveState: 'dirty' });
     scheduleSave();
   },
   redo() {
     const { past, tl, future } = get();
     if (!future.length || !tl) return;
+    lastEdit = null;
     set({ tl: future[0]!, future: future.slice(1), past: [...past, tl], saveState: 'dirty' });
     scheduleSave();
   },
@@ -85,19 +109,37 @@ export const useEditor = create<EditorState>((set, get) => ({
   async flush() {
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = null;
+    // One save at a time: a second one would carry the old revision and look like a change made elsewhere.
+    while (saving) await saving;
     const { projectId, tl, revision, saveState } = get();
     if (!projectId || !tl || (saveState !== 'dirty' && saveState !== 'error')) return;
     set({ saveState: 'saving' });
-    try {
-      const r = await api.put<{ revision: number }>(`/api/projects/${projectId}/timeline`, { baseRevision: revision, data: tl });
-      // An edit may have happened while saving; keep it dirty if so.
-      set((s) => ({ revision: r.revision, saveState: s.tl === tl ? 'saved' : 'dirty', saveError: null }));
-      if (get().saveState === 'dirty') scheduleSave();
-    } catch (e) {
-      const conflict = e instanceof ApiError && e.status === 409;
-      set({ saveState: conflict ? 'conflict' : 'error', saveError: (e as Error).message });
-      if (!conflict) get().toast('error', `Autosave failed: ${(e as Error).message}`);
-    }
+    const save = async () => {
+      try {
+        const r = await api.put<{ revision: number }>(`/api/projects/${projectId}/timeline`, { baseRevision: revision, data: tl });
+        if (get().projectId !== projectId) return;
+        // An edit may have happened while saving; keep it dirty if so.
+        set((s) => ({ revision: r.revision, saveState: s.tl === tl ? 'saved' : 'dirty', saveError: null }));
+        if (get().saveState === 'dirty') scheduleSave();
+      } catch (e) {
+        if (get().projectId !== projectId) return;
+        const conflict = e instanceof ApiError && e.status === 409;
+        set({ saveState: conflict ? 'conflict' : 'error', saveError: (e as Error).message });
+        if (!conflict) get().toast('error', `Autosave failed: ${(e as Error).message}`);
+      } finally {
+        saving = null;
+      }
+    };
+    saving = save();
+    await saving;
+  },
+
+  reset() {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = null;
+    lastEdit = null;
+    loads++; // an answer still on its way is not for this person
+    set({ ...EMPTY, past: [], future: [] });
   },
 
   select: (id) => set({ selected: id }),
@@ -117,15 +159,32 @@ function scheduleSave() {
   saveTimer = setTimeout(() => void useEditor.getState().flush(), 800);
 }
 
+/** Saves pending edits, and stops with a reason when that does not work: what comes next replaces the timeline in memory. */
+export async function saveFirst() {
+  do await useEditor.getState().flush(); while (useEditor.getState().saveState === 'dirty');
+  const s = useEditor.getState().saveState;
+  if (s === 'conflict') throw new Error('The timeline was changed elsewhere. Press Reload latest at the top first.');
+  if (!isSaved(s)) throw new Error('Your last timeline edits are not saved yet, so nothing was changed. Press Try again at the top first.');
+}
+
 // Recovery from interrupted editing: try to save pending edits when the tab is hidden or closed.
 if (typeof window !== 'undefined') {
   window.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') void useEditor.getState().flush();
   });
   window.addEventListener('beforeunload', (e) => {
-    const s = useEditor.getState().saveState;
-    if (s === 'dirty' || s === 'saving') e.preventDefault();
+    if (!isSaved(useEditor.getState().saveState)) e.preventDefault();
   });
+}
+
+let owner: string | null = null;
+/** Someone signed in: edits that were waiting are saved, unless this is another person. True when it is. */
+export function signedIn(userId: string) {
+  const other = !!owner && owner !== userId;
+  owner = userId;
+  if (other) useEditor.getState().reset();
+  else void useEditor.getState().flush();
+  return other;
 }
 
 export const toast = (kind: Toast['kind'], text: string) => useEditor.getState().toast(kind, text);

@@ -2,10 +2,10 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { addClip, makeClip, removeClip, secondsToFrames, formatTimecode } from '@cutroom/shared';
 import { Plus, Sparkles, Trash2 } from 'lucide-react';
-import { api, fileUrl, type Suggestion } from '../../api';
+import { api, type Suggestion } from '../../api';
 import { serverEdit, useAssets, useProjectId, useTimeline } from '../../hooks';
 import { toast, useEditor } from '../../store';
-import { Badge, Button, cx, Empty, Field, IconButton, Input, Panel, Select, Spinner } from '../../ui';
+import { Badge, Button, cx, Empty, Field, IconButton, Input, Panel, Select, Spinner, Thumb } from '../../ui';
 import { fmtDur } from '../../ui';
 import { Player, useAssetMap } from '../../components/Player';
 import { StageHeader } from '../Workspace';
@@ -66,7 +66,7 @@ export default function Broll() {
                   const a = map.get(s.payload.assetId);
                   return (
                     <li key={s.id} className={cx('flex gap-3 p-3', s.status === 'rejected' && 'opacity-50')}>
-                      <div className="w-28 aspect-video bg-canvas rounded overflow-hidden shrink-0">{a && <img src={a.kind === 'image' ? fileUrl(a.id) : fileUrl(a.id, 'thumb')} alt="" className="w-full h-full object-cover" />}</div>
+                      <div className="w-28 aspect-video bg-canvas rounded overflow-hidden shrink-0">{a && <Thumb key={a.id} assetId={a.id} alt="" className="w-full h-full object-cover" />}</div>
                       <div className="flex-1 min-w-0 flex flex-col gap-1">
                         <div className="flex items-center gap-2"><span className="tc text-[12px] text-dim">{fmtDur(s.payload.start)}</span><span className="truncate">{s.payload.text ? `“${s.payload.text}”` : 'Long shot'}</span></div>
                         <div className="text-[12px] text-dim">{s.reason} <span className="text-faint">· {s.method}</span></div>

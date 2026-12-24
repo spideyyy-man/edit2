@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Search } from 'lucide-react';
 import { Link } from 'react-router-dom';
@@ -74,7 +74,16 @@ export default function Analysis() {
   const analyzing = (jobs.data ?? []).some((j) => j.type === 'analyze' && j.asset_id === id && (j.status === 'queued' || j.status === 'running'));
   const [desc, setDesc] = useState('');
   const [tags, setTags] = useState('');
-  useEffect(() => { if (detail.data) { setDesc(detail.data.description); setTags(detail.data.tags.join(', ')); } }, [detail.data]);
+  // Fresh data refills a field only when another file is shown or the field was not touched.
+  const filled = useRef({ id: '', desc: '', tags: '' });
+  useEffect(() => {
+    const a = detail.data;
+    if (!a) return;
+    const was = filled.current, next = { id: a.id, desc: a.description, tags: a.tags.join(', ') };
+    filled.current = next;
+    setDesc((v) => (was.id !== next.id || v === was.desc ? next.desc : v));
+    setTags((v) => (was.id !== next.id || v === was.tags ? next.tags : v));
+  }, [detail.data]);
   const d = detail.data;
   const res = (k: string) => d?.analysis.find((r) => r.kind === k);
 
@@ -102,7 +111,7 @@ export default function Analysis() {
             ))}</ul>
           )}
         </Panel>
-        {!d ? (detail.isLoading ? <Spinner label="Loading" /> : <Empty title="Select footage">Pick a file to see its analysis.</Empty>) : (
+        {!d ? (detail.isLoading ? <Spinner label="Loading" /> : detail.isError ? <div><ErrorNote error={detail.error} onRetry={() => void detail.refetch()} /></div> : <Empty title="Select footage">Pick a file to see its analysis.</Empty>) : (
           <div className="flex flex-col gap-4 min-w-0">
             <Panel title={d.name} actions={
               <div className="flex items-center gap-2">

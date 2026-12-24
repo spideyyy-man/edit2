@@ -118,8 +118,8 @@ test('editor journey: upload → sync → rough cut → captions → graphics �
   await page.getByLabel('Resolution').selectOption('720p');
   await page.getByLabel('Quality').selectOption('draft');
   await page.getByRole('button', { name: 'Export MP4' }).click();
-  await expect(page.getByText('succeeded', { exact: true })).toBeVisible({ timeout: 300_000 });
-  await expect(page.getByText(/decodable: ok/)).toBeVisible();
+  await expect(page.getByText('Finished', { exact: true })).toBeVisible({ timeout: 300_000 });
+  await expect(page.getByText('Plays from start to end: yes')).toBeVisible();
   const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('link', { name: /^Download/ }).click()]);
   const out = path.join(os.tmpdir(), `e2e-export-${Date.now()}.mp4`);
   await download.saveAs(out);

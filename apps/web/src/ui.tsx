@@ -1,7 +1,8 @@
-import { useEffect, useId, useRef, type ButtonHTMLAttributes, type ReactNode, type InputHTMLAttributes, type SelectHTMLAttributes } from 'react';
-import { Loader2, X } from 'lucide-react';
+import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type ReactNode, type InputHTMLAttributes, type SelectHTMLAttributes } from 'react';
+import { ChevronDown, ChevronLeft, ChevronRight, Loader2, X } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { claudeRefusals } from './api';
+import { create } from 'zustand';
+import { claudeRefusals, fileUrl } from './api';
 
 export const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ');
 
@@ -12,7 +13,7 @@ export function Button({ variant = 'default', busy, className, children, size = 
       {...rest}
       disabled={rest.disabled || busy}
       className={cx(
-        'inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-md)] border font-medium whitespace-nowrap transition-colors duration-100 disabled:opacity-45 disabled:cursor-not-allowed',
+        'btn inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-md)] border font-medium whitespace-nowrap transition-colors duration-100 disabled:opacity-45 disabled:cursor-not-allowed',
         size === 'sm' ? 'h-7 px-2.5 text-[12px]' : 'h-8 px-3',
         variant === 'primary' && 'bg-accent text-accent-fg border-accent hover:brightness-110',
         variant === 'default' && 'bg-raised border-line-strong hover:bg-hover',
@@ -30,7 +31,7 @@ export function Button({ variant = 'default', busy, className, children, size = 
 export function IconButton({ label, children, active, className, ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string; active?: boolean }) {
   return (
     <button {...rest} aria-label={label} title={label} aria-pressed={active}
-      className={cx('inline-grid place-items-center h-7 w-7 rounded-[var(--radius-sm)] text-dim hover:text-fg hover:bg-hover disabled:opacity-40', active && 'text-accent bg-accent/10', className)}>
+      className={cx('btn-icon inline-grid place-items-center h-7 w-7 rounded-[var(--radius-sm)] text-dim hover:text-fg hover:bg-hover disabled:opacity-40', active && 'text-accent bg-accent/10', className)}>
       {children}
     </button>
   );
@@ -86,7 +87,7 @@ export function Panel({ title, actions, children, className, bodyClass }: { titl
   return (
     <section className={cx('bg-panel border border-line rounded-[var(--radius-md)] flex flex-col min-h-0', className)}>
       {(title || actions) && (
-        <header className="flex items-center justify-between gap-2 h-9 px-3 border-b border-line shrink-0">
+        <header className="flex items-center justify-between gap-2 min-h-9 px-3 border-b border-line shrink-0">
           <h2 className="text-[12px] font-semibold tracking-wide text-dim uppercase">{title}</h2>
           <div className="flex items-center gap-1">{actions}</div>
         </header>
@@ -118,9 +119,85 @@ export function Dialog({ open, onClose, title, children, footer }: { open: boole
   );
 }
 
-export function Progress({ value, className }: { value: number; className?: string }) {
+interface Ask { title: string; body: ReactNode; /** What the button does, in its own words. */ action: string; /** The safe button. */ keep?: string; danger?: boolean }
+const useAsk = create<{ now: (Ask & { answer: (yes: boolean) => void }) | null }>(() => ({ now: null }));
+
+/** Asks before something big. Resolves to true only when the action's own button is pressed. */
+export const ask = (a: Ask) => new Promise<boolean>((done) => {
+  useAsk.getState().now?.answer(false);
+  useAsk.setState({ now: { ...a, answer: (yes) => { useAsk.setState({ now: null }); done(yes); } } });
+});
+
+/** The one dialog `ask` shows. Focus starts on the safe button; Escape is the same as pressing it. */
+export function ConfirmHost() {
+  const now = useAsk((s) => s.now);
+  const buttons = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (now) buttons.current?.querySelector('button')?.focus(); }, [now]); // the first one is the safe one
   return (
-    <div className={cx('h-1 w-full bg-line rounded overflow-hidden', className)} role="progressbar" aria-valuenow={Math.round(value * 100)} aria-valuemin={0} aria-valuemax={100}>
+    <Dialog open={!!now} onClose={() => now?.answer(false)} title={now?.title ?? ''}
+      footer={now && <div ref={buttons} className="contents">
+        <Button onClick={() => now.answer(false)}>{now.keep ?? 'Cancel'}</Button>
+        <Button variant={now.danger ? 'danger' : 'primary'} onClick={() => now.answer(true)}>{now.action}</Button>
+      </div>}>
+      <div className="text-dim">{now?.body}</div>
+    </Dialog>
+  );
+}
+
+export interface Step { key: string; title: string; /** Where it stands, e.g. "Needs you". */ note?: string; icon?: ReactNode }
+
+/** Steps on a small screen: the one you are on with its name, the ones beside it, and a list to pick from. */
+export function StepPicker({ label, steps, current, onPick }: { label: string; steps: Step[]; current: string | undefined; onPick: (key: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const at = steps.findIndex((s) => s.key === current);
+  const now = steps[at];
+  useEffect(() => {
+    if (!open) return;
+    const outside = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener('pointerdown', outside);
+    return () => document.removeEventListener('pointerdown', outside);
+  }, [open]);
+  const pick = (key: string) => { setOpen(false); toggle.current?.focus(); onPick(key); };
+  return (
+    <nav ref={box} aria-label={label} className="lg:hidden relative z-[35] shrink-0 flex items-center gap-1 px-2 py-1 border-b border-line bg-panel"
+      onKeyDown={(e) => { if (e.key === 'Escape' && open) { setOpen(false); toggle.current?.focus(); } }}>
+      <IconButton label="Previous step" disabled={at < 1} onClick={() => onPick(steps[at - 1]!.key)}><ChevronLeft size={16} /></IconButton>
+      <button ref={toggle} type="button" aria-expanded={open} onClick={() => setOpen(!open)}
+        className="flex-1 min-w-0 min-h-10 px-2 flex items-center gap-2 rounded-[var(--radius-sm)] text-left hover:bg-hover">
+        {now?.icon}
+        <span className="text-faint text-[12px] whitespace-nowrap">{at + 1} of {steps.length}</span>
+        <span className="font-medium truncate flex-1">{now?.title ?? 'Pick a step'}</span>
+        {now?.note && <span className="text-dim text-[12px] whitespace-nowrap">{now.note}</span>}
+        <ChevronDown size={14} aria-hidden className={cx('shrink-0 text-dim', open && 'rotate-180')} />
+      </button>
+      <IconButton label="Next step" disabled={at < 0 || at >= steps.length - 1} onClick={() => onPick(steps[at + 1]!.key)}><ChevronRight size={16} /></IconButton>
+      {open && (
+        <ol className="absolute left-0 right-0 top-full max-h-[60vh] overflow-y-auto bg-panel border-b border-line-strong shadow-2xl shadow-black/50 py-1">
+          {steps.map((s) => (
+            <li key={s.key}>
+              <button type="button" aria-label={s.note ? `${s.title}, ${s.note}` : s.title} aria-current={s.key === current ? 'step' : undefined} onClick={() => pick(s.key)}
+                className={cx('w-full min-h-11 px-4 flex items-center gap-2.5 text-left', s.key === current ? 'bg-raised text-fg' : 'text-dim hover:text-fg hover:bg-hover')}>
+                {s.icon}<span className="flex-1 truncate">{s.title}</span>{s.note && <span className="text-[12px] text-faint whitespace-nowrap">{s.note}</span>}
+              </button>
+            </li>
+          ))}
+        </ol>
+      )}
+    </nav>
+  );
+}
+
+/** A small picture of an image or video. Files made before thumbnails existed show the original. */
+export function Thumb({ assetId, alt, className, onMissing }: { assetId: string; alt: string; className?: string; /** Even the original is no picture. */ onMissing?: () => void }) {
+  const [variant, setVariant] = useState<'thumb' | 'original'>('thumb');
+  return <img src={fileUrl(assetId, variant)} alt={alt} loading="lazy" className={className} onError={() => (variant === 'thumb' ? setVariant('original') : onMissing?.())} />;
+}
+
+export function Progress({ value, className, label = 'Progress' }: { value: number; className?: string; label?: string }) {
+  return (
+    <div className={cx('h-1 w-full bg-line rounded overflow-hidden', className)} role="progressbar" aria-label={label} aria-valuenow={Math.round(value * 100)} aria-valuemin={0} aria-valuemax={100}>
       <div className="h-full bg-accent transition-[width] duration-300" style={{ width: `${Math.round(value * 100)}%` }} />
     </div>
   );

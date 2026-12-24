@@ -4,11 +4,29 @@ import { DELIVERY_PROFILES, ExportSettingsSchema, frameSize, LOUDNESS_TARGETS, t
 import { Download, Film } from 'lucide-react';
 import { api, type ExportRow } from '../../api';
 import { useProject, useProjectId, useTimeline } from '../../hooks';
-import { toast, useEditor } from '../../store';
-import { Badge, Button, CANCELLED, Empty, ErrorNote, Field, Panel, Progress, Select, Spinner } from '../../ui';
+import { saveFirst, toast, useEditor } from '../../store';
+import { ask, Badge, Button, CANCELLED, Empty, ErrorNote, Field, Panel, Progress, Select, Spinner } from '../../ui';
 import { fmtAgo, fmtBytes, fmtDur } from '../../ui';
 import { CloudChoice } from '../CloudChoice';
 import { StageHeader } from '../Workspace';
+
+const CHECK_NAME: Record<string, string> = {
+  decodable: 'Plays from start to end', duration: 'Right length', resolution: 'Right picture size', audio: 'Has sound', black_frames: 'No black gaps',
+  frozen_frames: 'No frozen picture', length: 'Short enough for the platform', loudness: 'Right loudness',
+};
+/** What was measured on the finished file, in plain words. What to look at is written out, not only coloured. */
+export function RenderChecks({ checks }: { checks: NonNullable<ExportRow['qc']>['checks'] }) {
+  const name = (id: string) => CHECK_NAME[id] ?? id.replaceAll('_', ' ');
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex flex-wrap gap-1.5">{checks.map((c) => <Badge key={c.id} tone={c.ok ? (c.warn ? 'warn' : 'ok') : 'bad'} title={c.detail}>{name(c.id)}: {c.ok ? (c.warn ? 'have a look' : 'yes') : 'no'}</Badge>)}</div>
+      {checks.filter((c) => !c.ok || c.warn).map((c) => <p key={c.id} className="text-[12px] text-dim">{name(c.id)}: {c.detail}</p>)}
+    </div>
+  );
+}
+
+const QUALITY_LABEL: Record<string, string> = { draft: 'Draft', standard: 'Standard', high: 'High' };
+const running = (e: ExportRow) => e.status === 'queued' || e.status === 'rendering';
 
 export default function Export() {
   const projectId = useProjectId();
@@ -18,9 +36,11 @@ export default function Export() {
   const [s, setS] = useState<ExportSettings>(ExportSettingsSchema.parse({}));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const [watching, setWatching] = useState<string | null>(null);
+  const revision = useEditor((x) => (x.projectId === projectId ? x.revision : null));
   const exports = useQuery({
     queryKey: ['exports', projectId], queryFn: () => api.get<ExportRow[]>(`/api/projects/${projectId}/exports`),
-    refetchInterval: (q) => ((q.state.data ?? []).some((e) => e.status === 'queued' || e.status === 'rendering') ? 1500 : false),
+    refetchInterval: (q) => ((q.state.data ?? []).some(running) ? 1500 : false),
   });
   const projectAspect = project.data?.settings.aspect ?? '16:9';
   const profile = DELIVERY_PROFILES[s.profile];
@@ -33,7 +53,7 @@ export default function Export() {
     setBusy(true);
     setError(null);
     try {
-      await useEditor.getState().flush();
+      await saveFirst();
       await api.post(`/api/projects/${projectId}/exports`, { ...s, preview: false });
       void qc.invalidateQueries({ queryKey: ['exports', projectId] });
       void qc.invalidateQueries({ queryKey: ['jobs', projectId] });
@@ -41,9 +61,23 @@ export default function Export() {
     } catch (e) { setError(e); } finally { setBusy(false); }
   };
   const finals = (exports.data ?? []).filter((e) => !e.settings.preview);
+
+  const act = (fn: () => Promise<unknown>) => void fn().catch((e) => toast('error', (e as Error).message)).finally(() => {
+    void qc.invalidateQueries({ queryKey: ['exports', projectId] });
+    void qc.invalidateQueries({ queryKey: ['jobs', projectId] });
+  });
+  const remove = async (e: ExportRow) => {
+    if (await ask({
+      title: e.status === 'succeeded' ? 'Delete this film file?' : 'Delete this export?', action: 'Delete', keep: 'Keep it', danger: true,
+      body: e.status === 'succeeded' ? 'The finished video file is removed from this computer and cannot be brought back. Your edit stays, so you can export it again.' : 'It is taken off this list. Your edit stays as it is.',
+    })) {
+      setWatching(null); // a file that is playing cannot be deleted
+      act(() => api.del(`/api/exports/${e.id}`));
+    }
+  };
   return (
     <>
-      <StageHeader title="Export & delivery" description="Renders an H.264/AAC MP4 from the current saved timeline. Each export records the timeline revision it was made from and is checked after rendering." />
+      <StageHeader title="Export & delivery" description="Makes an MP4 video file from your edit as it is now, and checks it afterwards." />
       <div className="px-4 sm:px-6 pb-8 grid gap-4 xl:grid-cols-[380px_minmax(0,1fr)]">
         <Panel title="Settings">
           <div className="flex flex-col gap-3">
@@ -58,8 +92,8 @@ export default function Export() {
             </Field>
             <Field label="Frame rate"><Select value={s.fps ?? ''} onChange={(e) => setS({ ...s, fps: e.target.value ? (Number(e.target.value) as ExportSettings['fps']) : undefined })}>
               <option value="">Project ({tl?.fps ?? '—'} fps)</option>{[24, 25, 30, 50, 60].map((f) => <option key={f} value={f}>{f} fps</option>)}</Select></Field>
-            <Field label="Quality" hint="Draft is fast for review; High is slower with fewer artefacts.">
-              <Select value={s.quality} onChange={(e) => setS({ ...s, quality: e.target.value as ExportSettings['quality'] })}><option value="draft">Draft (CRF 28)</option><option value="standard">Standard (CRF 20)</option><option value="high">High (CRF 17)</option></Select>
+            <Field label="Quality" hint="Draft is quick, for a first look. High takes longest.">
+              <Select value={s.quality} onChange={(e) => setS({ ...s, quality: e.target.value as ExportSettings['quality'] })}><option value="draft">Draft (smallest file)</option><option value="standard">Standard (good for most uses)</option><option value="high">High (best picture, biggest file)</option></Select>
             </Field>
             <Field label="Audio"><Select value={s.audioBitrateKbps} onChange={(e) => setS({ ...s, audioBitrateKbps: Number(e.target.value) as ExportSettings['audioBitrateKbps'] })}>{[128, 192, 256, 320].map((b) => <option key={b} value={b}>AAC {b} kbps, 48 kHz stereo</option>)}</Select></Field>
             <Field label="Loudness" hint="The finished mix is measured and mastered to this target, true peak at most -1 dBTP.">
@@ -80,17 +114,21 @@ export default function Export() {
               {finals.map((e) => (
                 <li key={e.id} className="p-3 flex flex-col gap-2">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium">{e.settings.profile && e.settings.profile !== 'project' ? `${DELIVERY_PROFILES[e.settings.profile as DeliveryProfile]?.label ?? e.settings.profile} · ` : ''}{e.settings.resolution} · {e.settings.quality}</span>
-                    {e.error === CANCELLED ? <Badge>cancelled</Badge> : <Badge tone={e.status === 'succeeded' ? 'ok' : e.status === 'failed' ? 'bad' : 'accent'}>{e.status}</Badge>}
-                    <span className="text-[12px] text-faint">{e.settings.where === 'cloud' && 'in the cloud · '}revision {e.timeline_revision} · {fmtAgo(e.created_at)}</span>
+                    <span className="font-medium">{e.settings.profile && e.settings.profile !== 'project' ? `${DELIVERY_PROFILES[e.settings.profile as DeliveryProfile]?.label ?? e.settings.profile} · ` : ''}{e.settings.resolution} · {QUALITY_LABEL[e.settings.quality] ?? e.settings.quality}</span>
+                    {e.error === CANCELLED || e.status === 'cancelled' ? <Badge>Cancelled</Badge> : <Badge tone={e.status === 'succeeded' ? 'ok' : e.status === 'failed' ? 'bad' : 'accent'}>{e.status === 'succeeded' ? 'Finished' : e.status === 'failed' ? 'Failed' : e.status === 'queued' ? 'Waiting to start' : `Rendering ${Math.round((e.progress ?? 0) * 100)}%`}</Badge>}
+                    <span className="text-[12px] text-faint">{e.settings.where === 'cloud' && 'in the cloud · '}{revision !== null && (e.timeline_revision === revision ? 'your current edit · ' : 'an earlier edit · ')}{fmtAgo(e.created_at)}</span>
                     <span className="flex-1" />
+                    {running(e) && e.job_id && <Button size="sm" onClick={() => act(() => api.post(`/api/jobs/${e.job_id}/cancel`))}>Cancel</Button>}
+                    {e.status === 'succeeded' && <Button size="sm" aria-expanded={watching === e.id} onClick={() => setWatching(watching === e.id ? null : e.id)}>{watching === e.id ? 'Close' : 'Watch'}</Button>}
                     {e.status === 'succeeded' && <a href={`/api/exports/${e.id}/file?download=1`} className="inline-flex items-center gap-1 h-7 px-2.5 rounded-[var(--radius-md)] bg-accent text-accent-fg font-medium"><Download size={13} />Download {e.size ? fmtBytes(e.size) : ''}</a>}
-                    {e.status === 'failed' && e.job_id && <Button size="sm" onClick={() => void api.post(`/api/jobs/${e.job_id}/retry`).then(() => qc.invalidateQueries({ queryKey: ['exports', projectId] })).catch((er) => toast('error', er.message))}>Retry</Button>}
+                    {e.status === 'failed' && e.job_id && <Button size="sm" onClick={() => act(() => api.post(`/api/jobs/${e.job_id}/retry`))}>Retry</Button>}
+                    {!running(e) && <Button size="sm" variant="ghost" onClick={() => void remove(e)}>Delete</Button>}
                   </div>
-                  {(e.status === 'queued' || e.status === 'rendering') && <Progress value={e.progress ?? 0} />}
+                  {running(e) && <Progress label="Rendering" value={e.progress ?? 0} />}
+                  {watching === e.id && <video controls autoPlay playsInline aria-label="The finished film" src={`/api/exports/${e.id}/file`} className="w-full max-h-[60vh] rounded bg-black" />}
                   {e.error && e.error !== CANCELLED && <ErrorNote error={new Error(e.error)} />}
                   {e.probe && <div className="text-[12px] text-dim">{e.probe.width}×{e.probe.height} · {e.probe.fps} fps · {fmtDur(e.probe.duration)} · {e.probe.videoCodec}/{e.probe.audioCodec}</div>}
-                  {e.qc && <div className="flex flex-wrap gap-1.5">{e.qc.checks.map((c) => <Badge key={c.id} tone={c.ok ? (c.warn ? 'warn' : 'ok') : 'bad'} title={c.detail}>{c.id.replace('_', ' ')}: {c.ok ? (c.warn ? 'check' : 'ok') : 'fail'}</Badge>)}</div>}
+                  {e.qc && <RenderChecks checks={e.qc.checks} />}
                 </li>
               ))}
             </ul>

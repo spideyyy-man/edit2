@@ -2,10 +2,10 @@ import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Archive, ArchiveRestore, Briefcase, Copy, Film, LogOut, MoreHorizontal, Pencil, Plus, RotateCcw, Scissors, Search, Settings, Sparkles, Trash2, Users } from 'lucide-react';
-import { api, fileUrl, type Project } from '../api';
+import { api, type Project } from '../api';
 import { useLogout, useMe } from '../App';
 import { toast } from '../store';
-import { Badge, Button, cx, Dialog, Empty, ErrorNote, Field, Input, Spinner } from '../ui';
+import { Badge, Button, cx, Dialog, Empty, ErrorNote, Field, Input, Spinner, Thumb } from '../ui';
 import { fmtAgo } from '../ui';
 import { FirstFilm } from '../components/Claude';
 import { STAGES } from './Workspace';
@@ -24,7 +24,7 @@ export function TopBar({ children }: { children?: React.ReactNode }) {
       <Link to="/team" className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[var(--radius-md)] text-dim hover:text-fg hover:bg-hover font-medium text-[12px]" aria-label="Team"><Users size={14} /><span className="hidden lg:inline">Team</span></Link>
       <Link to="/settings" className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[var(--radius-md)] text-dim hover:text-fg hover:bg-hover font-medium text-[12px]" aria-label="Settings"><Settings size={14} /><span className="hidden lg:inline">Settings</span></Link>
       <span className="text-faint text-[12px] hidden 2xl:block truncate max-w-48">{me.data?.email}</span>
-      <Button variant="ghost" size="sm" aria-label="Sign out" onClick={() => void logout()}><LogOut size={14} /><span className="hidden lg:inline">Sign out</span></Button>
+      <Button variant="ghost" size="sm" aria-label="Sign out" onClick={() => void logout().catch((e) => toast('error', (e as Error).message))}><LogOut size={14} /><span className="hidden lg:inline">Sign out</span></Button>
     </header>
   );
 }
@@ -55,11 +55,6 @@ function SectionNav() {
   );
 }
 
-function stageInfo(stage: string) {
-  const i = STAGES.findIndex((s) => s.id === stage);
-  return { label: STAGES[i]?.label ?? stage, progress: (Math.max(0, i) + 1) / STAGES.length };
-}
-
 export function Dashboard() {
   const qc = useQueryClient();
   const nav = useNavigate();
@@ -75,6 +70,7 @@ export function Dashboard() {
       : api.get<Project[]>(`/api/projects?status=${tab}&search=${encodeURIComponent(search)}`),
     // While typing a search, the last list stays instead of blinking out at every letter.
     placeholderData: (before, q) => (q?.queryKey[1] === tab ? before : undefined),
+    refetchInterval: (q) => (q.state.data?.some((p) => p.active_jobs) ? 5000 : false),
   });
   // An open card menu closes on a click elsewhere or Escape.
   useEffect(() => {
@@ -149,25 +145,25 @@ export function Dashboard() {
             ) : (
               <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 {projects.data.map((p) => {
-                  const st = stageInfo(p.stage);
+                  const last = STAGES.find((s) => s.id === p.stage)?.label ?? p.stage;
                   return (
                     <li key={p.id} className="group relative bg-panel border border-line rounded-[var(--radius-md)] overflow-hidden hover:border-line-strong">
                       <Link to={`/p/${p.id}/${p.stage}`} className="block" aria-label={`Open ${p.name}`}>
                         <div className="aspect-video bg-canvas grid place-items-center overflow-hidden">
-                          {p.thumbnail_asset_id ? <img src={fileUrl(p.thumbnail_asset_id, 'thumb')} alt="" className="w-full h-full object-cover" loading="lazy" /> : <Film size={26} className="text-faint" />}
+                          {p.thumbnail_asset_id ? <Thumb key={p.thumbnail_asset_id} assetId={p.thumbnail_asset_id} alt="" className="w-full h-full object-cover" /> : <Film size={26} className="text-faint" />}
                         </div>
                         <div className="p-3">
                           <div className="font-medium truncate pr-8">{p.name}</div>
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-1 text-[12px] text-dim whitespace-nowrap">
-                            <span>{st.label}</span><span aria-hidden>·</span><span>{p.asset_count ?? 0} files</span><span aria-hidden>·</span><span>{fmtAgo(p.updated_at)}</span>
+                            <span>Last on: {last}</span><span aria-hidden>·</span><span>{p.asset_count ?? 0} files</span><span aria-hidden>·</span><span>{fmtAgo(p.updated_at)}</span>
                             {!!p.active_jobs && <Badge tone="accent">{p.active_jobs} running</Badge>}
                             {p.production_id && <Badge tone="accent"><Sparkles size={11} />AI production</Badge>}
                             {p.shared_by && <Badge tone="info" title={`Shared by ${p.shared_by} · you are ${p.role}`}>Shared{p.role === 'viewer' ? ' · view only' : ''}</Badge>}
                           </div>
-                          <div className="h-0.5 bg-line mt-2.5 rounded" aria-label={`Progress: ${st.label}`}><div className="h-full bg-accent/70 rounded" style={{ width: `${st.progress * 100}%` }} /></div>
+
                         </div>
                       </Link>
-                      <details data-menu className="absolute top-2 right-2">
+                      {p.role !== 'viewer' && <details data-menu className="absolute top-2 right-2">
                         <summary className="list-none cursor-pointer h-7 w-7 grid place-items-center rounded bg-black/60 text-fg hover:bg-black/80" aria-label={`Actions for ${p.name}`}><MoreHorizontal size={15} /></summary>
                         <div className="absolute right-0 mt-1 w-44 bg-raised border border-line-strong rounded-[var(--radius-md)] py-1 z-10 shadow-lg shadow-black/40">
                           <MenuItem icon={<Pencil size={13} />} onClick={() => { setRenaming(p); setName(p.name); }}>Rename</MenuItem>
@@ -175,7 +171,7 @@ export function Dashboard() {
                           <MenuItem icon={tab === 'archived' ? <ArchiveRestore size={13} /> : <Archive size={13} />} onClick={() => mutate.mutate(() => api.patch(`/api/projects/${p.id}`, { archived: tab !== 'archived' }))}>{tab === 'archived' ? 'Unarchive' : 'Archive'}</MenuItem>
                           <MenuItem icon={<Trash2 size={13} />} danger onClick={() => setDeleting(p)}>Delete…</MenuItem>
                         </div>
-                      </details>
+                      </details>}
                     </li>
                   );
                 })}

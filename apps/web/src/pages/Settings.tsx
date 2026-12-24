@@ -5,9 +5,9 @@ import { CheckCircle2, KeyRound, ShieldCheck, XCircle } from 'lucide-react';
 import { api, type ProviderStatus } from '../api';
 import { useMe } from '../App';
 import { linkButton, MISSING, useClaudeState, useMyClaude, type MyClaude } from '../components/Claude';
-import { copyText } from '../hooks';
+import { copyText, useLeaveWarning } from '../hooks';
 import { toast } from '../store';
-import { Badge, Button, cx, ErrorNote, Field, Input, Panel, Select, Spinner } from '../ui';
+import { ask, Badge, Button, cx, ErrorNote, Field, Input, Panel, Select, Spinner } from '../ui';
 import { TopBar } from './Dashboard';
 
 type Source = 'app' | 'environment' | 'default';
@@ -42,7 +42,7 @@ function KeyField({ label, name, provider, view, onSave, help }: {
   const cur = view.secrets[name];
   const [value, setValue] = useState('');
   const [test, setTest] = useState<{ ok: boolean; message: string } | null>(null);
-  const [busy, setBusy] = useState<'save' | 'test' | null>(null);
+  const [busy, setBusy] = useState<'save' | 'test' | 'remove' | null>(null);
   const runTest = async () => {
     setBusy('test');
     try { setTest(await api.post('/api/settings/test', { provider, ...(value ? { apiKey: value } : {}) })); } catch (e) { setTest({ ok: false, message: (e as Error).message }); } finally { setBusy(null); }
@@ -60,8 +60,12 @@ function KeyField({ label, name, provider, view, onSave, help }: {
           onChange={(e) => { setValue(e.target.value); setTest(null); }} className="flex-1 min-w-60 tc" aria-label={`${label} API key`} />
         <Button onClick={() => void runTest()} busy={busy === 'test'} disabled={!value && !cur.set}>Test</Button>
         <Button variant="primary" busy={busy === 'save'} disabled={value.trim().length < 10}
-          onClick={async () => { setBusy('save'); try { await onSave({ [name]: value.trim() }); setValue(''); } finally { setBusy(null); } }}>Save key</Button>
-        {cur.source === 'app' && <Button variant="ghost" onClick={() => void onSave({ [name]: null })}>Remove</Button>}
+          onClick={async () => { setBusy('save'); try { await onSave({ [name]: value.trim() }); setValue(''); } catch { /* onSave said why */ } finally { setBusy(null); } }}>Save key</Button>
+        {cur.source === 'app' && <Button variant="ghost" busy={busy === 'remove'} onClick={async () => {
+          if (!(await ask({ title: `Remove the ${label} key?`, body: `Everyone who uses this EDIT2 loses what the key is for. ${label} does not show a key twice, so keep a copy if you may need it again.`, action: 'Remove key', keep: 'Keep it', danger: true }))) return;
+          setBusy('remove');
+          try { await onSave({ [name]: null }); } catch { /* onSave said why */ } finally { setBusy(null); }
+        }}>Remove</Button>}
       </div>
       <TestResult r={test} />
     </div>
@@ -129,8 +133,8 @@ function YourClaude() {
             setResult({ ok: s.available && s.authenticated, message: s.reason });
           })}>Check</Button>
           {!missing && <Link to="/ai/new" className={linkButton()}>Make a film</Link>}
-          {c.kind && <Button variant="ghost" busy={busy === 'remove'} onClick={() => {
-            if (confirm(c.kind === 'account' ? 'Sign your Claude account out of EDIT2?' : 'Remove your API key from EDIT2?')) void act('remove', () => api.del<MyClaude>('/api/me/claude'));
+          {c.kind && <Button variant="ghost" busy={busy === 'remove'} onClick={async () => {
+            if (await ask({ title: c.kind === 'account' ? 'Sign your Claude account out?' : 'Remove your API key?', body: 'Films cannot be made or changed with your Claude until you connect it again.', action: c.kind === 'account' ? 'Sign out of Claude' : 'Remove key', keep: 'Keep it', danger: true })) void act('remove', () => api.del<MyClaude>('/api/me/claude'));
           }}>Remove</Button>}
         </div>
       )}
@@ -196,8 +200,8 @@ function CloudTaskCard() {
       {connected && (
         <div className="flex flex-wrap items-center gap-2">
           <Badge tone="ok">Task connected</Badge><span className="text-[12px] text-dim">Token {hint}</span>
-          <Button variant="ghost" busy={busy === 'remove'} onClick={() => {
-            if (confirm('Disconnect your claude.ai task from EDIT2?')) void act('remove', () => api.del<CloudTask>('/api/me/cloud-task'));
+          <Button variant="ghost" busy={busy === 'remove'} onClick={async () => {
+            if (await ask({ title: 'Disconnect your claude.ai task?', body: 'Your films are made on this computer again. The task stays on claude.ai until you delete it there.', action: 'Disconnect', keep: 'Keep it', danger: true })) void act('remove', () => api.del<CloudTask>('/api/me/cloud-task'));
           }}>Disconnect task</Button>
         </div>
       )}
@@ -214,22 +218,21 @@ export function SettingsPage() {
   const admin = !!me.data?.isAdmin;
   const view = useQuery({ queryKey: ['settings'], queryFn: () => api.get<SettingsView>('/api/settings'), enabled: admin });
   const sys = useQuery({ queryKey: ['system'], queryFn: () => api.get<SystemInfo>('/api/system'), enabled: admin });
-  const [general, setGeneral] = useState<Record<string, string>>({});
-  const [whisper, setWhisper] = useState({ python: '', model: 'base' });
-  const [anthropicModel, setAnthropicModel] = useState('');
+  // Only what the person typed; every other field shows what is stored. Saving one part leaves the others as typed.
+  type Key = keyof SettingsView['settings'];
+  const [typed, setTyped] = useState<Partial<Record<Key, string>>>({});
+  const stored = (k: Key) => String(view.data?.settings[k].value ?? '');
+  const val = (k: Key) => typed[k] ?? stored(k);
+  const set = (k: Key) => (e: { target: { value: string } }) => { const { value } = e.target; setTyped((t) => ({ ...t, [k]: value })); };
+  useLeaveWarning((Object.keys(typed) as Key[]).some((k) => typed[k] !== stored(k)));
   const [wTest, setWTest] = useState<{ ok: boolean; message: string } | null>(null);
-  useEffect(() => {
-    const s = view.data?.settings;
-    if (!s) return;
-    setGeneral({ brandName: String(s.brandName.value), maxUploadMb: String(s.maxUploadMb.value), maxFilesPerUpload: String(s.maxFilesPerUpload.value), maxAssetsPerProject: String(s.maxAssetsPerProject.value), cloudRenderRepo: String(s.cloudRenderRepo.value) });
-    setWhisper({ python: String(s.whisperPython.value ?? ''), model: String(s.whisperModel.value) });
-    setAnthropicModel(String(s.anthropicModel.value));
-  }, [view.data]);
+  const [wBusy, setWBusy] = useState(false);
 
   const save = async (body: { settings?: Record<string, unknown>; secrets?: Record<string, string | null> }, ok = 'Settings saved') => {
     try {
       const v = await api.put<SettingsView>('/api/settings', body);
       qc.setQueryData(['settings'], v);
+      setTyped((t) => Object.fromEntries(Object.entries(t).filter(([k]) => !(k in (body.settings ?? {})))) as typeof t);
       void qc.invalidateQueries({ queryKey: ['providers'] });
       void qc.invalidateQueries({ queryKey: ['me'] });
       toast('ok', ok);
@@ -237,6 +240,21 @@ export function SettingsPage() {
       toast('error', (e as Error).message);
       throw e;
     }
+  };
+
+  const saveWhisper = async () => {
+    setWBusy(true);
+    setWTest(null);
+    try {
+      await save({ settings: { whisperPython: val('whisperPython').trim() || null, whisperModel: val('whisperModel') } });
+      setWTest(await api.post('/api/settings/test', { provider: 'whisper' }));
+    } catch (e) { setWTest({ ok: false, message: (e as Error).message }); } finally { setWBusy(false); }
+  };
+  const reset = async () => {
+    if (await ask({
+      title: 'Reset the general settings?', action: 'Reset to defaults', keep: 'Keep my settings', danger: true,
+      body: 'The product name, the file size limit, both file count limits and the cloud render repository go back to their defaults. API keys and Whisper settings stay.',
+    })) void save({ settings: { brandName: null, maxUploadMb: null, maxFilesPerUpload: null, maxAssetsPerProject: null, cloudRenderRepo: null } }, 'Reset to defaults').catch(() => {});
   };
 
   // ---- account (everyone) ----
@@ -271,7 +289,7 @@ export function SettingsPage() {
             </div>
           </Panel>
 
-          {admin && (view.isLoading ? <Spinner label="Loading settings" /> : view.isError ? <ErrorNote error={view.error} /> : v && (
+          {admin && (view.isLoading ? <Spinner label="Loading settings" /> : view.isError && !v ? <ErrorNote error={view.error} onRetry={() => void view.refetch()} /> : v && (
             <>
               <Panel title="AI providers">
                 <div className="flex flex-col gap-6">
@@ -284,25 +302,25 @@ export function SettingsPage() {
                       </div>
                     ))}
                   </div>
-                  <KeyField label="OpenAI" name="openaiApiKey" provider="openai" view={v} onSave={(secrets) => save({ secrets }, 'OpenAI key saved')}
+                  <KeyField label="OpenAI" name="openaiApiKey" provider="openai" view={v} onSave={(secrets) => save({ secrets }, secrets.openaiApiKey ? 'OpenAI key saved' : 'OpenAI key removed')}
                     help="Used for speech-to-text (Whisper API) with word timestamps. Audio is sent to OpenAI when you press Transcribe." />
                   <div className="flex flex-col gap-3">
-                    <KeyField label="Anthropic" name="anthropicApiKey" provider="anthropic" view={v} onSave={(secrets) => save({ secrets }, 'Anthropic key saved')}
+                    <KeyField label="Anthropic" name="anthropicApiKey" provider="anthropic" view={v} onSave={(secrets) => save({ secrets }, secrets.anthropicApiKey ? 'Anthropic key saved' : 'Anthropic key removed')}
                       help="Used to describe shots from a few still frames per clip, which improves B-roll matching and footage search." />
                     <div className="flex flex-wrap items-end gap-2">
-                      <Field label="Vision model" hint={<SourceTag source={v.settings.anthropicModel.source} />} className="w-64"><Input value={anthropicModel} onChange={(e) => setAnthropicModel(e.target.value)} className="tc" /></Field>
-                      <Button className="mb-5" disabled={anthropicModel === v.settings.anthropicModel.value} onClick={() => void save({ settings: { anthropicModel } })}>Save model</Button>
+                      <Field label="Vision model" hint={<SourceTag source={v.settings.anthropicModel.source} />} className="w-64"><Input value={val('anthropicModel')} onChange={set('anthropicModel')} className="tc" /></Field>
+                      <Button className="mb-5" disabled={val('anthropicModel') === stored('anthropicModel')} onClick={() => void save({ settings: { anthropicModel: val('anthropicModel') } }).catch(() => {})}>Save model</Button>
                     </div>
                   </div>
                   <div className="flex flex-col gap-2">
                     <div className="flex items-center gap-2"><span className="font-medium">Local Whisper (offline transcription)</span><SourceTag source={v.settings.whisperPython.source} /></div>
                     <p className="text-[12px] text-dim">Alternative to OpenAI: runs on this server's CPU. Needs a Python with <code className="tc">faster-whisper</code> installed (<code className="tc">pip install faster-whisper</code>). Used only when no OpenAI key is set.</p>
                     <div className="flex flex-wrap items-end gap-2">
-                      <Field label="Python executable" className="flex-1 min-w-60"><Input value={whisper.python} placeholder="C:\Python313\python.exe" onChange={(e) => { setWhisper({ ...whisper, python: e.target.value }); setWTest(null); }} className="tc" /></Field>
+                      <Field label="Python executable" className="flex-1 min-w-60"><Input value={val('whisperPython')} placeholder="C:\Python313\python.exe" onChange={(e) => { set('whisperPython')(e); setWTest(null); }} className="tc" /></Field>
                       <Field label="Model (larger = slower)" className="w-44">
-                        <Select value={whisper.model} onChange={(e) => setWhisper({ ...whisper, model: e.target.value })}>{['tiny', 'base', 'small', 'medium', 'large-v3'].map((m) => <option key={m}>{m}</option>)}</Select>
+                        <Select value={val('whisperModel')} onChange={set('whisperModel')}>{['tiny', 'base', 'small', 'medium', 'large-v3'].map((m) => <option key={m}>{m}</option>)}</Select>
                       </Field>
-                      <Button onClick={() => void save({ settings: { whisperPython: whisper.python.trim() || null, whisperModel: whisper.model } }).then(async () => setWTest(await api.post('/api/settings/test', { provider: 'whisper' })))}>Save & test</Button>
+                      <Button busy={wBusy} onClick={() => void saveWhisper()}>Save & test</Button>
                     </div>
                     <TestResult r={wTest} />
                   </div>
@@ -312,25 +330,25 @@ export function SettingsPage() {
               <Panel title="General">
                 <form className="grid gap-4 sm:grid-cols-2" onSubmit={(e) => {
                   e.preventDefault();
-                  void save({ settings: { brandName: general.brandName?.trim(), maxUploadMb: Number(general.maxUploadMb), maxFilesPerUpload: Number(general.maxFilesPerUpload), maxAssetsPerProject: Number(general.maxAssetsPerProject),
+                  void save({ settings: { brandName: val('brandName').trim(), maxUploadMb: Number(val('maxUploadMb')), maxFilesPerUpload: Number(val('maxFilesPerUpload')), maxAssetsPerProject: Number(val('maxAssetsPerProject')),
                     // Only when changed: the server asks GitHub about it, which must not stop the other settings from being saved.
-                    ...(general.cloudRenderRepo?.trim() !== v.settings.cloudRenderRepo.value ? { cloudRenderRepo: general.cloudRenderRepo?.trim() || null } : {}) } }).then(() => qc.invalidateQueries({ queryKey: ['cloud-render'] }));
+                    ...(val('cloudRenderRepo').trim() !== stored('cloudRenderRepo') ? { cloudRenderRepo: val('cloudRenderRepo').trim() || null } : {}) } }).then(() => qc.invalidateQueries({ queryKey: ['cloud-render'] }), () => {});
                 }}>
-                  <Field label="Product name" hint={<SourceTag source={v.settings.brandName.source} />}><Input maxLength={40} value={general.brandName ?? ''} onChange={(e) => setGeneral({ ...general, brandName: e.target.value })} /></Field>
-                  <Field label="Max file size (MB)" hint={<SourceTag source={v.settings.maxUploadMb.source} />}><Input type="number" min={1} max={102400} value={general.maxUploadMb ?? ''} onChange={(e) => setGeneral({ ...general, maxUploadMb: e.target.value })} /></Field>
-                  <Field label="Max files per upload" hint={<SourceTag source={v.settings.maxFilesPerUpload.source} />}><Input type="number" min={1} max={200} value={general.maxFilesPerUpload ?? ''} onChange={(e) => setGeneral({ ...general, maxFilesPerUpload: e.target.value })} /></Field>
-                  <Field label="Max files per project" hint={<SourceTag source={v.settings.maxAssetsPerProject.source} />}><Input type="number" min={1} max={10000} value={general.maxAssetsPerProject ?? ''} onChange={(e) => setGeneral({ ...general, maxAssetsPerProject: e.target.value })} /></Field>
+                  <Field label="Product name" hint={<SourceTag source={v.settings.brandName.source} />}><Input maxLength={40} value={val('brandName')} onChange={set('brandName')} /></Field>
+                  <Field label="Max file size (MB)" hint={<SourceTag source={v.settings.maxUploadMb.source} />}><Input type="number" min={1} max={102400} value={val('maxUploadMb')} onChange={set('maxUploadMb')} /></Field>
+                  <Field label="Max files per upload" hint={<SourceTag source={v.settings.maxFilesPerUpload.source} />}><Input type="number" min={1} max={200} value={val('maxFilesPerUpload')} onChange={set('maxFilesPerUpload')} /></Field>
+                  <Field label="Max files per project" hint={<SourceTag source={v.settings.maxAssetsPerProject.source} />}><Input type="number" min={1} max={10000} value={val('maxAssetsPerProject')} onChange={set('maxAssetsPerProject')} /></Field>
                   <Field className="sm:col-span-2" label="Cloud render repository" hint={<>A private GitHub repository, as owner/name. Prepare it once on this computer with <code>npm run cloud:setup -- owner/name</code>. Videos go there only when someone chooses the cloud for a render. <SourceTag source={v.settings.cloudRenderRepo.source} /></>}>
-                    <Input maxLength={140} placeholder="owner/edit2-renders" value={general.cloudRenderRepo ?? ''} onChange={(e) => setGeneral({ ...general, cloudRenderRepo: e.target.value })} /></Field>
+                    <Input maxLength={140} placeholder="owner/edit2-renders" value={val('cloudRenderRepo')} onChange={set('cloudRenderRepo')} /></Field>
                   <div className="sm:col-span-2 flex gap-2">
                     <Button type="submit" variant="primary">Save</Button>
-                    <Button type="button" variant="ghost" onClick={() => void save({ settings: { brandName: null, maxUploadMb: null, maxFilesPerUpload: null, maxAssetsPerProject: null, cloudRenderRepo: null } }, 'Reset to defaults')}>Reset to defaults</Button>
+                    <Button type="button" variant="ghost" onClick={() => void reset()}>Reset to defaults</Button>
                   </div>
                 </form>
               </Panel>
 
               <Panel title="System">
-                {sys.isLoading ? <Spinner /> : sys.data && (
+                {sys.isLoading ? <Spinner label="Checking" /> : !sys.data ? <ErrorNote error={sys.error} onRetry={() => void sys.refetch()} /> : (
                   <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 text-[12px]">
                     {([
                       ['Media tools', `${sys.data.ffmpeg}`], ['Database', sys.data.database], ['Storage', sys.data.storage], ['Background jobs', `${sys.data.worker} · ${sys.data.jobs.running} running, ${sys.data.jobs.queued} queued, ${sys.data.jobs.failedLast24h} failed in 24 h`],

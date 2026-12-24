@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { api, sendFile, type Asset, type Job, type Project, type ProviderStatus } from './api';
-import { useEditor } from './store';
+import { saveFirst, useEditor } from './store';
 
 export const useProjectId = () => useParams<{ projectId: string }>().projectId!;
 
@@ -45,6 +45,16 @@ export function useJobs(id: string) {
     }
   }, [q.data, qc, id]);
   return q;
+}
+
+const SITE = typeof document === 'undefined' ? '' : document.title;
+/** Names the browser tab, so a film that needs someone is seen from another tab. */
+export function useTitle(title: string | undefined) {
+  useEffect(() => {
+    if (!title) return;
+    document.title = `${title} · ${SITE}`;
+    return () => { document.title = SITE; };
+  }, [title]);
 }
 
 /** While `active`, the browser asks before the page is closed or reloaded. */
@@ -101,9 +111,7 @@ export function useTimeline(projectId: string) {
 
 /** Saves pending edits, runs a server-side timeline operation, then reloads the document. */
 export async function serverEdit<T>(projectId: string, op: () => Promise<T>): Promise<T> {
-  const ed = useEditor.getState();
-  await ed.flush();
-  if (useEditor.getState().saveState === 'conflict') throw new Error('Resolve the timeline conflict first (reload).');
+  await saveFirst();
   const out = await op();
   await useEditor.getState().load(projectId, true);
   return out;

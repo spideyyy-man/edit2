@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
   clipEnd, formatTimecode, isAudioTrack, moveClip, removeClip, snap, snapPoints, splitClip, timelineDuration, trimClip,
@@ -10,7 +10,9 @@ import { useEditor } from '../store';
 import { cx, IconButton } from '../ui';
 import { Waveform } from './Waveform';
 
-const HEADER_W = 184;
+// On a phone the full header took half of the timeline.
+const phone = window.matchMedia('(max-width: 639px)');
+const usePhone = () => useSyncExternalStore((f) => { phone.addEventListener('change', f); return () => phone.removeEventListener('change', f); }, () => phone.matches);
 const RULER_H = 24;
 const rowH = (t: Track) => (t.kind === 'caption' || t.kind === 'graphics' ? 30 : 42);
 const KIND_COLOR: Record<string, string> = {
@@ -28,6 +30,8 @@ export function TimelineEditor({ tl, assets, className }: { tl: Timeline; assets
   // Not the playhead: it moves on every drawn frame, and would redraw every clip and waveform with it. Playhead and Ruler follow it.
   const { selected, snapping, past, future } = useEditor(useShallow((s) => ({ selected: s.selected, snapping: s.snapping, past: s.past.length, future: s.future.length })));
   const { apply, select, setFrame, setPlaying, undo, redo, setSnapping } = useEditor.getState();
+  const small = usePhone();
+  const headerW = small ? 72 : 184;
   const [pps, setPps] = useState(40); // pixels per second
   const [drag, setDrag] = useState<Drag | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -71,9 +75,11 @@ export function TimelineEditor({ tl, assets, className }: { tl: Timeline; assets
         apply((t) => drag.mode === 'move' ? moveClip(t, drag.clip.id, drag.frame, drag.targetTrack) : trimClip(t, drag.clip.id, drag.mode === 'trimStart' ? 'start' : 'end', drag.frame));
       setDrag(null);
     };
+    const onCancel = () => setDrag(null); // the browser took the finger to scroll: nothing was dropped
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp, { once: true });
-    return () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); };
+    window.addEventListener('pointercancel', onCancel);
+    return () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); window.removeEventListener('pointercancel', onCancel); };
   }, [drag, tl, snapping, x2f, apply]);
 
   const startDrag = (e: React.PointerEvent, clip: Clip, track: Track, mode: Drag['mode']) => {
@@ -103,7 +109,7 @@ export function TimelineEditor({ tl, assets, className }: { tl: Timeline; assets
       if (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable], dialog')) return;
       const s = useEditor.getState();
       const mod = e.ctrlKey || e.metaKey;
-      if (e.code === 'Space') { e.preventDefault(); s.setPlaying(!s.playing); }
+      if (e.code === 'Space') { if (e.target instanceof Element && e.target.closest('button, a, summary')) return; e.preventDefault(); s.setPlaying(!s.playing); }
       else if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); (e.shiftKey ? redo : undo)(); }
       else if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); }
       else if (e.key === 's' && !mod) split();
@@ -120,14 +126,25 @@ export function TimelineEditor({ tl, assets, className }: { tl: Timeline; assets
     return () => window.removeEventListener('keydown', onKey);
   }, [split, del, undo, redo, fps, duration]);
 
+  // React listens for the wheel passively, so its preventDefault does not stop the browser from zooming the whole page.
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const zoom = (e: WheelEvent) => { if (e.ctrlKey) { e.preventDefault(); setPps((p) => Math.min(400, Math.max(4, p * (e.deltaY < 0 ? 1.15 : 1 / 1.15)))); } };
+    el.addEventListener('wheel', zoom, { passive: false });
+    return () => el.removeEventListener('wheel', zoom);
+  }, []);
+
   const scrub = (e: React.PointerEvent) => {
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const go = (cx: number) => setFrame(Math.max(0, x2f(cx - rect.left)));
     setPlaying(false);
     go(e.clientX);
     const mv = (ev: PointerEvent) => go(ev.clientX);
+    const end = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', end); };
     window.addEventListener('pointermove', mv);
-    window.addEventListener('pointerup', () => window.removeEventListener('pointermove', mv), { once: true });
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
   };
 
   const tickSec = pps > 120 ? 1 : pps > 40 ? 2 : pps > 15 ? 5 : pps > 6 ? 10 : 30;
@@ -151,12 +168,11 @@ export function TimelineEditor({ tl, assets, className }: { tl: Timeline; assets
         <input type="range" aria-label="Zoom" min={4} max={400} value={pps} onChange={(e) => setPps(Number(e.target.value))} className="w-24 accent-[var(--color-accent)]" />
         <IconButton label="Zoom in (+)" onClick={() => setPps((p) => Math.min(400, p * 1.4))}><Plus size={15} /></IconButton>
       </div>
-      <div ref={scroller} className="relative overflow-auto min-h-0 flex-1 select-none"
-        onWheel={(e) => { if (e.ctrlKey) { e.preventDefault(); setPps((p) => Math.min(400, Math.max(4, p * (e.deltaY < 0 ? 1.15 : 1 / 1.15)))); } }}>
-        <div className="relative" style={{ width: width + HEADER_W, height: totalH + RULER_H }}>
+      <div ref={scroller} className="relative overflow-auto min-h-0 flex-1 select-none">
+        <div className="relative" style={{ width: width + headerW, height: totalH + RULER_H }}>
           {/* ruler */}
-          <div className="sticky top-0 z-20 flex h-6 bg-panel border-b border-line" style={{ width: width + HEADER_W }}>
-            <div className="sticky left-0 z-10 bg-panel border-r border-line shrink-0" style={{ width: HEADER_W }} />
+          <div className="sticky top-0 z-20 flex h-6 bg-panel border-b border-line" style={{ width: width + headerW }}>
+            <div className="sticky left-0 z-10 bg-panel border-r border-line shrink-0" style={{ width: headerW }} />
             <Ruler onPointerDown={scrub} fps={fps} duration={duration}>
               {ticks.map((s) => (
                 <div key={s} className="absolute top-0 h-full border-l border-line-strong" style={{ left: s * pps }}>
@@ -167,11 +183,11 @@ export function TimelineEditor({ tl, assets, className }: { tl: Timeline; assets
           </div>
           {/* tracks */}
           {tl.tracks.map((track, i) => (
-            <div key={track.id} className="absolute left-0 flex border-b border-line" style={{ top: RULER_H + rowTops[i]!, height: rowH(track), width: width + HEADER_W }}>
-              <div className="sticky left-0 z-10 flex items-center gap-1 px-2 bg-raised border-r border-line shrink-0" style={{ width: HEADER_W }}>
+            <div key={track.id} className="absolute left-0 flex border-b border-line" style={{ top: RULER_H + rowTops[i]!, height: rowH(track), width: width + headerW }}>
+              <div className={cx('tight sticky left-0 z-10 flex items-center bg-raised border-r border-line shrink-0', small ? 'gap-0.5 px-1' : 'gap-1 px-2')} style={{ width: headerW }}>
                 <span className="w-1 self-stretch my-2 rounded" style={{ background: KIND_COLOR[track.kind] }} />
-                <span className={cx('flex-1 truncate text-[12px]', track.hidden || track.muted ? 'text-faint' : 'text-dim')}>{track.name}</span>
-                {!isAudioTrack(track.kind) && (
+                <span title={track.name} className={cx('flex-1 truncate', small ? 'text-[10px]' : 'text-[12px]', track.hidden || track.muted ? 'text-faint' : 'text-dim')}>{track.name}</span>
+                {!isAudioTrack(track.kind) && !(small && (track.kind === 'video' || track.kind === 'broll')) && (
                   <IconButton label={track.hidden ? `Show ${track.name}` : `Hide ${track.name}`} onClick={() => toggle(track.id, 'hidden')} className="h-6 w-6">
                     {track.hidden ? <EyeOff size={13} /> : <Eye size={13} />}
                   </IconButton>
@@ -181,8 +197,8 @@ export function TimelineEditor({ tl, assets, className }: { tl: Timeline; assets
                     <IconButton label={track.muted ? `Unmute ${track.name}` : `Mute ${track.name}`} active={track.muted} onClick={() => toggle(track.id, 'muted')} className="h-6 w-6">
                       {track.muted ? <VolumeX size={13} /> : <Volume2 size={13} />}
                     </IconButton>
-                    <button aria-label={`Solo ${track.name}`} aria-pressed={track.solo} onClick={() => toggle(track.id, 'solo')}
-                      className={cx('h-6 w-6 rounded-[3px] text-[10px] font-bold', track.solo ? 'bg-accent text-accent-fg' : 'text-faint hover:bg-hover')}>S</button>
+                    {!small && <button aria-label={`Solo ${track.name}`} aria-pressed={track.solo} onClick={() => toggle(track.id, 'solo')}
+                      className={cx('h-6 w-6 rounded-[3px] text-[10px] font-bold', track.solo ? 'bg-accent text-accent-fg' : 'text-faint hover:bg-hover')}>S</button>}
                   </>
                 )}
               </div>
@@ -205,7 +221,7 @@ export function TimelineEditor({ tl, assets, className }: { tl: Timeline; assets
               </div>
             </div>
           ))}
-          <Playhead f2x={f2x} height={totalH + RULER_H} scroller={scroller} />
+          <Playhead f2x={f2x} headerW={headerW} height={totalH + RULER_H} scroller={scroller} />
         </div>
       </div>
     </div>
@@ -216,19 +232,19 @@ export function TimelineEditor({ tl, assets, className }: { tl: Timeline; assets
 function Ruler({ onPointerDown, fps, duration, children }: { onPointerDown: (e: React.PointerEvent) => void; fps: number; duration: number; children: React.ReactNode }) {
   const frame = useEditor((s) => Math.round(s.frame));
   return (
-    <div className="relative flex-1 cursor-text" onPointerDown={onPointerDown} role="slider" aria-label="Playhead" tabIndex={0}
+    <div className="relative flex-1 cursor-text touch-none" onPointerDown={onPointerDown} role="slider" aria-label="Playhead" tabIndex={0}
       aria-valuemin={0} aria-valuemax={Math.max(duration, frame)} aria-valuenow={frame} aria-valuetext={formatTimecode(frame, fps)}>{children}</div>
   );
 }
 
-function Playhead({ f2x, height, scroller }: { f2x: (f: number) => number; height: number; scroller: React.RefObject<HTMLDivElement> }) {
-  const x = f2x(useEditor((s) => s.frame)) + HEADER_W;
+function Playhead({ f2x, headerW, height, scroller }: { f2x: (f: number) => number; headerW: number; height: number; scroller: React.RefObject<HTMLDivElement> }) {
+  const x = f2x(useEditor((s) => s.frame)) + headerW;
   // Keep the playhead in view during playback.
   useEffect(() => {
     const sc = scroller.current;
     if (!sc) return;
-    if (x > sc.scrollLeft + sc.clientWidth - 40 || x < sc.scrollLeft + HEADER_W) sc.scrollLeft = Math.max(0, x - HEADER_W - 80);
-  }, [x, scroller]);
+    if (x > sc.scrollLeft + sc.clientWidth - 40 || x < sc.scrollLeft + headerW) sc.scrollLeft = Math.max(0, x - headerW - 80);
+  }, [x, headerW, scroller]);
   return (
     <div className="absolute top-0 z-30 w-px bg-accent pointer-events-none" style={{ left: x, height }}>
       <div className="absolute -left-[5px] top-0 w-[11px] h-[8px] bg-accent [clip-path:polygon(0_0,100%_0,50%_100%)]" />
@@ -249,7 +265,7 @@ function ClipBox({ clip, track, assets, left, width, fps, selected, ghost, onDow
       onPointerDown={(e) => onDown(e, 'move')}
       onKeyDown={(e) => { if (e.key === 'Enter') useEditor.getState().select(clip.id); }}
       className={cx('absolute top-[3px] bottom-[3px] rounded-[3px] overflow-hidden cursor-grab active:cursor-grabbing border text-[11px]',
-        selected ? 'border-accent ring-1 ring-accent' : 'border-black/40', ghost && 'opacity-80', missing && 'bg-[repeating-linear-gradient(45deg,#4a1f1f,#4a1f1f_6px,#3a1818_6px,#3a1818_12px)]')}
+        selected ? 'touch-none border-accent ring-1 ring-accent' : 'border-black/40', ghost && 'opacity-80', missing && 'bg-[repeating-linear-gradient(45deg,#4a1f1f,#4a1f1f_6px,#3a1818_6px,#3a1818_12px)]')}
       style={{ left, width, background: missing ? undefined : KIND_COLOR[track.kind] }}
     >
       {audio && asset && width > 20 && (
@@ -257,8 +273,8 @@ function ClipBox({ clip, track, assets, left, width, fps, selected, ghost, onDow
       )}
       <div className="relative px-1.5 pt-0.5 truncate text-white/90">{missing ? 'Missing media' : clipLabel(clip, assets)}</div>
       {clip.origin !== 'manual' && width > 60 && <span className="absolute right-1 bottom-0.5 text-[9px] text-white/50">{clip.origin === 'ai' ? 'AI' : 'auto'}</span>}
-      <div className="absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-white/30" onPointerDown={(e) => onDown(e, 'trimStart')} aria-hidden />
-      <div className="absolute right-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-white/30" onPointerDown={(e) => onDown(e, 'trimEnd')} aria-hidden />
+      <div className={cx('absolute left-0 top-0 bottom-0 w-1.5 touch-none cursor-ew-resize hover:bg-white/30', selected && '[@media(pointer:coarse)]:w-4')} onPointerDown={(e) => onDown(e, 'trimStart')} aria-hidden />
+      <div className={cx('absolute right-0 top-0 bottom-0 w-1.5 touch-none cursor-ew-resize hover:bg-white/30', selected && '[@media(pointer:coarse)]:w-4')} onPointerDown={(e) => onDown(e, 'trimEnd')} aria-hidden />
     </div>
   );
 }

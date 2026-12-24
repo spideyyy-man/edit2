@@ -1,13 +1,13 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { Link, NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   AudioWaveform, Captions, CheckSquare, Clapperboard, Download, FileText, Layers, ListChecks, Scissors, Shapes, Sparkles, Upload, Workflow, X,
 } from 'lucide-react';
 import { api, type Job } from '../api';
-import { useJobs, useProject, useProjectId } from '../hooks';
+import { useJobs, useProject, useProjectId, useTitle } from '../hooks';
 import { useEditor } from '../store';
-import { Badge, Button, cx, ErrorNote, IconButton, LoadFailed, Progress, Spinner } from '../ui';
+import { Badge, Button, cx, ErrorNote, IconButton, LoadFailed, Progress, Spinner, StepPicker } from '../ui';
 import { fmtAgo } from '../ui';
 import { TopBar } from './Dashboard';
 
@@ -52,7 +52,12 @@ function SaveStatus() {
       <span className="flex items-center gap-2"><Badge tone="bad" title={err ?? ''}>Changed elsewhere</Badge>
         <Button size="sm" onClick={() => projectId && void useEditor.getState().load(projectId, true)}>Reload latest</Button></span>
     );
-  const map = { idle: null, dirty: <Badge>Unsaved</Badge>, saving: <Spinner label="Saving" />, saved: <Badge tone="ok">Saved</Badge>, error: <Badge tone="bad" title={err ?? ''}>Save failed</Badge> } as const;
+  if (s === 'error')
+    return (
+      <span className="flex items-center gap-2"><Badge tone="bad" title={err ?? ''}>Save failed</Badge>
+        <Button size="sm" onClick={() => void useEditor.getState().flush()}>Try again</Button></span>
+    );
+  const map = { idle: null, dirty: <Badge>Unsaved</Badge>, saving: <Spinner label="Saving" />, saved: <Badge tone="ok">Saved</Badge> } as const;
   return map[s];
 }
 
@@ -74,7 +79,7 @@ function JobsDrawer({ jobs, onClose }: { jobs: Job[]; onClose: () => void }) {
               <span className="flex-1 font-medium">{JOB_LABEL[j.type] ?? j.type}</span>
               <Badge tone={j.status === 'succeeded' ? 'ok' : j.status === 'failed' ? 'bad' : j.status === 'cancelled' ? 'neutral' : 'accent'}>{j.status}</Badge>
             </div>
-            {(j.status === 'running' || j.status === 'queued') && <Progress value={j.progress} />}
+            {(j.status === 'running' || j.status === 'queued') && <Progress label={JOB_LABEL[j.type] ?? j.type} value={j.progress} />}
             {j.error && <ErrorNote error={new Error(j.error)} />}
             <div className="flex items-center gap-2 text-[11px] text-faint">
               <span>{fmtAgo(j.created_at)}</span>{j.attempts > 1 && <span>attempt {j.attempts}/{j.max_attempts}</span>}
@@ -95,9 +100,14 @@ export function Workspace() {
   const jobs = useJobs(projectId);
   const [drawer, setDrawer] = useState(false);
   const loc = useLocation();
+  const nav = useNavigate();
   const current = loc.pathname.split('/')[3] ?? 'import';
   const active = (jobs.data ?? []).filter((j) => j.status === 'queued' || j.status === 'running');
   const failed = (jobs.data ?? []).filter((j) => j.status === 'failed').length;
+
+  const render = active.find((j) => j.type === 'render');
+  const title = project.data?.name;
+  useTitle(title && (render ? `Rendering ${Math.round(render.progress * 100)}%: ${title}` : title));
 
   // Remember the last stage visited so the dashboard can resume there.
   useEffect(() => {
@@ -122,8 +132,9 @@ export function Workspace() {
           {!!failed && <Badge tone="bad">{failed} failed</Badge>}
         </Button>
       </TopBar>
-      <div className="flex-1 flex min-h-0">
-        <nav aria-label="Editing stages" className="w-14 lg:w-52 shrink-0 border-r border-line bg-panel overflow-y-auto py-2">
+      <div className="flex-1 flex flex-col lg:flex-row min-h-0">
+        <StepPicker label="Editing stages" steps={STAGES.map((s) => ({ key: s.id, title: s.label, icon: <s.icon size={15} aria-hidden className="shrink-0" /> }))} current={current} onPick={(id) => nav(`/p/${projectId}/${id}`)} />
+        <nav aria-label="Editing stages" className="hidden lg:block w-52 shrink-0 border-r border-line bg-panel overflow-y-auto py-2">
           <ol>
             {STAGES.map((s, i) => (
               <li key={s.id}>
@@ -131,8 +142,8 @@ export function Workspace() {
                   className={({ isActive }) => cx('flex items-center gap-2.5 h-9 mx-1.5 px-2.5 rounded-[var(--radius-sm)] text-[13px]',
                     isActive ? 'bg-raised text-fg shadow-[inset_2px_0_0_var(--color-accent)]' : 'text-dim hover:text-fg hover:bg-hover')}>
                   <s.icon size={15} aria-hidden className="shrink-0" />
-                  <span className="hidden lg:inline flex-1 truncate">{s.label}</span>
-                  <span className="hidden lg:inline tc text-[10px] text-faint">{String(i + 1).padStart(2, '0')}</span>
+                  <span className="flex-1 truncate">{s.label}</span>
+                  <span className="tc text-[10px] text-faint">{String(i + 1).padStart(2, '0')}</span>
                 </NavLink>
               </li>
             ))}

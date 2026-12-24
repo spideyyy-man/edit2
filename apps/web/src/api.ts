@@ -9,6 +9,10 @@ export class ApiError extends Error {
 /** Messages the server sent because Claude refused the sign-in. Notes and toasts that show one add the way to fix it. */
 export const claudeRefusals = new Set<string>();
 
+let onSignedOut = () => {};
+/** `f` runs when the server says nobody is signed in any more, whichever call finds out. */
+export const whenSignedOut = (f: () => void) => { onSignedOut = f; };
+
 async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
   const res = await fetch(url, {
     method,
@@ -21,6 +25,7 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
   if (!res.ok) {
     const e = new ApiError(res.status, (data && typeof data === 'object' && 'error' in data ? String(data.error) : res.statusText) || 'Request failed', data?.code ?? 'error');
     if (e.code === 'claude_refused') claudeRefusals.add(e.message);
+    if (e.status === 401) onSignedOut();
     throw e;
   }
   return data as T;
@@ -112,13 +117,15 @@ async function uploadResumable(projectId: string, file: File, onProgress: (f: nu
       if (e instanceof ApiError && (e.code === 'aborted' || (e.status >= 400 && e.status < 500))) throw e;
       if (++failures > 5) throw e;
       await new Promise((res) => setTimeout(res, 1000 * 2 ** failures));
-      offset = (await api.get<{ received: number }>(`/api/uploads/${id}`)).received; // resume where the server is
+      // Resume where the server is. Still no connection: the next chunk fails as well, counts, and waits longer.
+      offset = await api.get<{ received: number }>(`/api/uploads/${id}`).then((s) => s.received, () => offset);
     }
   }
   onProgress(1);
   const res = await fetch(`/api/uploads/${id}/complete`, { method: 'POST', headers: { 'x-requested-with': 'cutroom' } });
-  remember(null);
   const body = await res.json().catch(() => ({}));
+  // Kept after a server that did not answer properly or a sign-in that ended, so Retry sends only what is missing.
+  if (body.result || (res.status >= 400 && res.status < 500 && res.status !== 401)) remember(null);
   return body.result ?? { name: file.name, error: body.error ?? 'Upload failed' };
 }
 
@@ -224,6 +231,8 @@ export interface ProductionSummary {
   approved_stages: number; active_stages: number;
   /** Title of the first stage that failed, while the production itself is still active. */
   failed_stage: string | null;
+  /** Title of the first stage that waits for the person. Missing from an older server. */
+  waiting_stage?: string | null;
   client_id: string | null;
   client: { id: string; name: string } | null;
 }

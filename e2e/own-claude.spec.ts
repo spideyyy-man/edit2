@@ -145,8 +145,10 @@ test('the "Your Claude" card: every state, a key, a refused key, signing in, at 
     await expect(panel.getByLabel('Task token')).toHaveValue('');
     expect(await page.evaluate(() => document.documentElement.scrollWidth), 'nothing runs off the side').toBeLessThanOrEqual(w);
     await shoot(page, `task-connected-${size}`);
-    page.once('dialog', (d) => void d.accept());
     await panel.getByRole('button', { name: 'Disconnect task' }).click();
+    const sure = page.getByRole('dialog', { name: 'Disconnect your claude.ai task?' });
+    await expect(sure.getByRole('button', { name: 'Keep it' })).toBeFocused();
+    await sure.getByRole('button', { name: 'Disconnect', exact: true }).click();
     await expect(panel.getByText('Task connected')).toHaveCount(0);
   }
   expect(keys).toEqual(['sk-ant-bad-0000', 'sk-ant-good-1234', 'sk-ant-bad-0000', 'sk-ant-good-1234']);

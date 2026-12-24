@@ -50,4 +50,12 @@
 @layer utilities {
   .tc { font-family: var(--font-mono); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
 }
+/* Fingers need bigger targets, and iPhones zoom in on fields with text under 16 px. Unlayered, so these win over the size utilities. */
+@media (pointer: coarse) {
+  .btn { min-height: 40px; }
+  .btn-icon { min-height: 40px; min-width: 40px; }
+  .tight .btn-icon { min-height: 0; min-width: 0; }
+  input, select, textarea { font-size: 16px; }
+  select, input:not([type="checkbox"], [type="radio"], [type="range"]) { min-height: 40px; }
+}
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { transition: none !important; animation: none !important; } }

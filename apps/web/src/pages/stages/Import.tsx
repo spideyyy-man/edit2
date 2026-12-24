@@ -1,15 +1,21 @@
 import { useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { create } from 'zustand';
 import { ASSET_ROLES } from '@cutroom/shared';
 import { AlertTriangle, FileAudio, FileImage, FileText, FileVideo, RotateCcw, Trash2, UploadCloud, X } from 'lucide-react';
 import { api, fileUrl, sendFile, type Asset } from '../../api';
 import { useAssets, useProjectId } from '../../hooks';
 import { toast } from '../../store';
-import { Badge, Button, cx, Dialog, Empty, ErrorNote, IconButton, Input, Panel, Progress, Select, Spinner } from '../../ui';
+import { Badge, Button, cx, Dialog, Empty, ErrorNote, IconButton, Input, Panel, Progress, Select, Spinner, Thumb } from '../../ui';
 import { fmtBytes, fmtDur } from '../../ui';
 import { StageHeader } from '../Workspace';
 
-interface QueueItem { key: string; file: File; progress: number; status: 'uploading' | 'done' | 'error'; error?: string; ctrl: AbortController }
+interface QueueItem { key: string; projectId: string; file: File; progress: number; status: 'uploading' | 'done' | 'error'; error?: string; ctrl: AbortController }
+
+// Outside the page: uploads go on while another page is open, and are shown again on return.
+const useQueue = create<{ items: QueueItem[] }>(() => ({ items: [] }));
+const setQueue = (fn: (q: QueueItem[]) => QueueItem[]) => useQueue.setState((s) => ({ items: fn(s.items) }));
+window.addEventListener('beforeunload', (e) => { if (useQueue.getState().items.some((x) => x.status === 'uploading')) e.preventDefault(); });
 
 const KIND_ICON = { video: FileVideo, audio: FileAudio, image: FileImage, subtitle: FileText } as const;
 
@@ -28,7 +34,7 @@ export default function Import() {
   const projectId = useProjectId();
   const qc = useQueryClient();
   const assets = useAssets(projectId);
-  const [queue, setQueue] = useState<QueueItem[]>([]);
+  const queue = useQueue((s) => s.items).filter((x) => x.projectId === projectId);
   const [over, setOver] = useState(false);
   const [preview, setPreview] = useState<Asset | null>(null);
   const [removing, setRemoving] = useState<Asset | null>(null);
@@ -37,6 +43,7 @@ export default function Import() {
 
   const start = (item: QueueItem): Promise<void> => {
     const upd = (patch: Partial<QueueItem>) => setQueue((q) => q.map((x) => (x.key === item.key ? { ...x, ...patch } : x)));
+    if (item.ctrl.signal.aborted) { upd({ status: 'error', error: 'Upload cancelled' }); return Promise.resolve(); } // cancelled while it waited its turn
     return sendFile(projectId, item.file, (p) => upd({ progress: p }), item.ctrl.signal)
       .then((r) => {
         if (r.error) upd({ status: 'error', error: r.error });
@@ -50,7 +57,7 @@ export default function Import() {
       .catch((e) => upd({ status: 'error', error: (e as Error).message }));
   };
   const add = (files: FileList | File[]) => {
-    const items = [...files].map((file) => ({ key: `${file.name}-${file.size}-${Math.random()}`, file, progress: 0, status: 'uploading' as const, ctrl: new AbortController() }));
+    const items = [...files].map((file) => ({ key: `${file.name}-${file.size}-${Math.random()}`, projectId, file, progress: 0, status: 'uploading' as const, ctrl: new AbortController() }));
     setQueue((q) => [...q, ...items]);
     // Two uploads at a time: keeps progress meaningful and leaves browser connections free for the UI.
     let i = 0;
@@ -61,7 +68,7 @@ export default function Import() {
   const retry = (it: QueueItem) => {
     const fresh = { ...it, status: 'uploading' as const, progress: 0, error: undefined, ctrl: new AbortController() };
     setQueue((q) => q.map((x) => (x.key === it.key ? fresh : x)));
-    start(fresh);
+    void start(fresh);
   };
   const patch = async (a: Asset, body: object) => {
     try { await api.patch(`/api/assets/${a.id}`, body); void refresh(); } catch (e) { toast('error', (e as Error).message); }
@@ -93,7 +100,7 @@ export default function Import() {
                   <span className="text-faint text-[12px] w-20">{fmtBytes(it.file.size)}</span>
                   {it.status === 'error' ? (
                     <span className="flex-1 flex items-center gap-2 text-bad text-[12px]"><AlertTriangle size={13} />{it.error}</span>
-                  ) : <Progress value={it.progress} className="flex-1" />}
+                  ) : <Progress value={it.progress} label={`Uploading ${it.file.name}`} className="flex-1" />}
                   {it.status === 'uploading' && <IconButton label="Cancel upload" onClick={() => it.ctrl.abort()}><X size={14} /></IconButton>}
                   {it.status === 'error' && !/Duplicate/.test(it.error ?? '') && <Button size="sm" onClick={() => retry(it)}><RotateCcw size={13} />Retry</Button>}
                   {it.status === 'error' && <IconButton label="Dismiss" onClick={() => setQueue((q) => q.filter((x) => x.key !== it.key))}><X size={14} /></IconButton>}
@@ -104,7 +111,7 @@ export default function Import() {
         )}
 
         <Panel title="Media library" bodyClass="p-0">
-          {assets.isLoading ? <div className="p-4"><Spinner label="Loading" /></div> : assets.isError ? <div className="p-3"><ErrorNote error={assets.error} /></div> : !list.length ? (
+          {assets.isLoading ? <div className="p-4"><Spinner label="Loading" /></div> : assets.isError ? <div className="p-3"><ErrorNote error={assets.error} onRetry={() => void assets.refetch()} /></div> : !list.length ? (
             <div className="p-4"><Empty title="No media yet">Start with your main footage and the separately recorded clean audio, then add B-roll, music and logos.</Empty></div>
           ) : (
             <div className="relative overflow-x-auto">{/* relative: keeps sr-only (absolute) labels from widening the page */}
@@ -123,8 +130,7 @@ export default function Import() {
                         <td className="px-3 py-1.5">
                           <div className="flex items-center gap-2.5">
                             <button className="w-16 aspect-video rounded-[3px] bg-canvas grid place-items-center overflow-hidden shrink-0 border border-line" onClick={() => setPreview(a)} aria-label={`Preview ${a.name}`}>
-                              {a.kind === 'video' && a.status === 'ready' ? <img src={fileUrl(a.id, 'thumb')} alt="" className="w-full h-full object-cover" loading="lazy" />
-                                : a.kind === 'image' && a.status === 'ready' ? <img src={fileUrl(a.id)} alt="" className="w-full h-full object-contain" loading="lazy" /> : <Icon size={16} className="text-faint" />}
+                              {(a.kind === 'video' || a.kind === 'image') && a.status === 'ready' ? <Thumb assetId={a.id} alt="" className={cx('w-full h-full', a.kind === 'video' ? 'object-cover' : 'object-contain')} /> : <Icon size={16} className="text-faint" />}
                             </button>
                             <Input defaultValue={a.name} aria-label="File name" className="h-7 max-w-56 bg-transparent border-transparent hover:border-line-strong"
                               onBlur={(e) => e.target.value.trim() && e.target.value !== a.name && void patch(a, { name: e.target.value.trim() })} />
@@ -144,7 +150,7 @@ export default function Import() {
                         <td className="px-2">
                           {a.status === 'ready' ? <Badge tone="ok">Ready</Badge> : a.status === 'processing' ? <Badge tone="accent"><Spinner />Processing</Badge>
                             : <span className="flex items-center gap-1"><Badge tone="bad" title={a.error ?? ''}>Failed</Badge>
-                              <Button size="sm" variant="ghost" onClick={() => void api.post(`/api/assets/${a.id}/retry`).then(refresh)}>Retry</Button></span>}
+                              <Button size="sm" variant="ghost" onClick={() => void api.post(`/api/assets/${a.id}/retry`).then(refresh).catch((e) => toast('error', (e as Error).message))}>Retry</Button></span>}
                         </td>
                         <td className="px-2 text-right"><IconButton label={`Remove ${a.name}`} onClick={() => setRemoving(a)}><Trash2 size={14} /></IconButton></td>
                       </tr>
