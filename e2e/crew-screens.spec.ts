@@ -173,7 +173,7 @@ test('crew approval screens: style frames, rhythm, scene note, edit at 1440x900 
     await page.screenshot({ path: path.join(SHOTS, `crew-review-panel-${size}.png`) });
 
     // The client's comment goes to a stage as a change request, in the person's words.
-    await page.getByRole('button', { name: 'Use in the film' }).click();
+    await page.getByRole('button', { name: 'Make this change' }).click();
     const comment = page.getByRole('dialog', { name: "Use the client's comments" });
     await expect(comment.getByLabel('What should change?')).toHaveValue('Shorter intro, and the logo a little bigger at the end.');
     await comment.getByLabel('Which stage makes the change?').selectOption('script');

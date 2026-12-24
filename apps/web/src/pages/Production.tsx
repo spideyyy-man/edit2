@@ -1331,7 +1331,7 @@ function ClientReviewPanel({ pid, stages, busy, onUse }: { pid: string; stages: 
               {l.decision_note && <p className="text-dim">“{l.decision_note}”</p>}
               {l.decision === 'changes' && !!stages.length && (
                 <Button size="sm" className="self-start" onClick={() => setUse({ note: l.decision_note ?? '', key: (['edit', 'roughcut', 'storyboard'].map((k) => stages.find((s) => s.stage_key === k)).find(Boolean) ?? stages[0]!).stage_key })}>
-                  <RefreshCw size={13} />Use in the film…
+                  <RefreshCw size={13} />Make this change…
                 </Button>
               )}
             </li>
