@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Config } from '../../config';
 import { captionBand, sceneHits } from '../../../studio/checks.mjs';
+import { confined } from '../../../studio/helper.mjs';
 import { hyperframesCli } from '../../claude/studio';
 import { classify, ffmpeg, probe, run, SAFE_INPUT } from '../../media/ffmpeg';
 import { localImageProvider, resolveImageChoice, selectImageProvider, type ImageProvider } from '../../providers/media';
@@ -69,8 +70,10 @@ function sceneSpan(tl: FilmTimeline, scenes: any[], n: number): { start: number;
 
 /** The error findings of `hyperframes check` on a project folder, as sentences (a report that cannot be read is one). Never throws on the report. */
 export async function hyperframesErrors(cfg: Config, dir: string, signal: AbortSignal): Promise<string[]> {
-  const env = { HYPERFRAMES_NO_TELEMETRY: '1', HYPERFRAMES_NO_UPDATE_CHECK: '1', HYPERFRAMES_NO_AUTO_INSTALL: '1' };
-  const r = await run(process.execPath, [hyperframesCli(), 'check', dir, '--json'], { cwd: dir, env, signal, timeoutMs: cfg.studioTimeoutMs, maxStdoutBytes: 5_000_000 });
+  const job = fs.realpathSync(dir);
+  const c = confined(hyperframesCli(), job);
+  const env = { HYPERFRAMES_NO_TELEMETRY: '1', HYPERFRAMES_NO_UPDATE_CHECK: '1', HYPERFRAMES_NO_AUTO_INSTALL: '1', ...c.env };
+  const r = await run(process.execPath, [hyperframesCli(), 'check', job, '--json'], { cwd: job, env, signal, timeoutMs: cfg.studioTimeoutMs, maxStdoutBytes: 5_000_000 }).finally(c.done);
   let report: any;
   try { report = JSON.parse(r.stdout); } catch { return [`hyperframes check printed no readable report: ${(r.stderr || r.stdout).slice(-300)}`]; }
   const found: string[] = [];

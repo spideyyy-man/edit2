@@ -5,11 +5,15 @@
 // (a studio shot's job) the helper keeps its original verbs.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SETUP = /* @setup */ { cli: '', ffprobe: 'ffprobe', allowAdd: false };
-const JOB = fs.realpathSync(path.dirname(fileURLToPath(import.meta.url)));
+const SELF = fs.realpathSync(fileURLToPath(import.meta.url));
+const JOB = path.dirname(SELF);
+/** False when the server imports this file for `confined`: then no verb runs. */
+const MAIN = !!process.argv[1] && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === SELF;
 const USAGE = SETUP.verbs ? `usage: node helper.mjs <verb> …, where verb is one of: ${SETUP.verbs.join(', ')} (see CLAUDE.md)`
   : 'usage: node helper.mjs check | snapshot <comp.html> <seconds…> | render <comp.html> <out.mp4> | probe <file> | add <block>';
 
@@ -33,11 +37,85 @@ function composition(p) {
   return file;
 }
 
+/**
+ * Loaded into HyperFrames before it starts. A page is worker-written, so its Chrome and HyperFrames itself may reach only
+ * the ports HyperFrames opened: Chrome gets a dead proxy with those ports as its only bypass, and Node's own connections
+ * (it downloads the remote scripts and media a page names) are refused elsewhere.
+ */
+const OFFLINE = `
+import cp from 'node:child_process';
+import fs from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import { syncBuiltinESMExports } from 'node:module';
+const { existsSync } = fs;
+fs.existsSync = (p) => { try { return existsSync(p); } catch { return false; } }; // Node 22 throws for a path it may not read; HyperFrames looks in many
+const own = new Set(), profiles = new Set();
+const devtools = () => [...profiles].map((d) => { try { return Number(fs.readFileSync(path.join(d, 'DevToolsActivePort'), 'utf8').split('\\n')[0]); } catch { return 0; } });
+const { listen } = net.Server.prototype;
+net.Server.prototype.listen = function (...a) {
+  if (typeof a[0] === 'number' && a[1] === undefined) a[1] = '127.0.0.1'; // its render server would answer the whole network
+  this.once('listening', () => { const p = this.address()?.port; if (p) { own.add(p); this.once('close', () => own.delete(p)); } });
+  return listen.apply(this, a);
+};
+const { connect } = net.Socket.prototype;
+net.Socket.prototype.connect = function (...a) {
+  const first = Array.isArray(a[0]) ? a[0][0] : a[0];
+  const o = first && typeof first === 'object' ? first : /^\\d+$/.test(first) ? { port: first, host: typeof a[1] === 'string' ? a[1] : undefined } : { path: first };
+  const port = Number(o.port);
+  if (o.path || (['localhost', '127.0.0.1', '::1'].includes(o.host ?? 'localhost') && (own.has(port) || devtools().includes(port)))) return connect.apply(this, a);
+  process.nextTick(() => this.destroy(new Error('this job is offline: ' + o.host + ':' + o.port + ' is blocked')));
+  return this;
+};
+const { spawn } = cp;
+cp.spawn = function (cmd, args, ...rest) {
+  if (!Array.isArray(args) || !args.some((x) => /^--(remote-debugging-|user-data-dir=)/.test(x))) return spawn.call(this, cmd, args, ...rest);
+  for (const x of args) if (x.startsWith('--user-data-dir=')) profiles.add(x.slice(16));
+  const open = [...own].flatMap((p) => ['127.0.0.1:' + p, 'localhost:' + p]);
+  return spawn.call(this, cmd, ['--proxy-server=http://127.0.0.1:9', '--proxy-bypass-list=' + ['<-loopback>', ...open].join(';'),
+    '--force-webrtc-ip-handling-policy=disable_non_proxied_udp', '--webrtc-ip-handling-policy=disable_non_proxied_udp', ...args], ...rest);
+};
+syncBuiltinESMExports();
+`;
+
+/**
+ * The environment that confines HyperFrames to a folder of worker-written pages: { env, done }. It copies any file a page
+ * names, from anywhere on the disk, to where the page can read it, so Node's permission model limits it (and the Node
+ * children it starts) to the folder, its own package, browsers, fonts and a temp folder that is also its home and that done() removes.
+ */
+export function confined(cli, dir) {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'edit2-hf-')));
+  const cache = process.env.HYPERFRAMES_CACHE_DIR ?? path.join(os.homedir(), '.cache', 'hyperframes');
+  // Links, because the rest of the real cache holds the history of the person's other projects.
+  const links = ['chrome', 'fonts'].filter((d) => fs.existsSync(path.join(cache, d))).map((d) => [path.join(cache, d), path.join(tmp, d)]);
+  for (const [from, to] of links) fs.symlinkSync(from, to, 'junction');
+  const exe = (n) => (process.env.PATH ?? '').split(path.delimiter).filter(Boolean).map((d) => path.join(d, process.platform === 'win32' ? `${n}.exe` : n)).find((f) => fs.existsSync(f));
+  const tools = Object.fromEntries(['ffmpeg', 'ffprobe'].map((n) => [`HYPERFRAMES_${n.toUpperCase()}_PATH`, process.env[`HYPERFRAMES_${n.toUpperCase()}_PATH`] ?? exe(n)]).filter(([, f]) => f));
+  const { SystemRoot = 'C:\\Windows', ProgramFiles = 'C:\\Program Files', 'ProgramFiles(x86)': x86 = 'C:\\Program Files (x86)' } = process.env;
+  const read = [dir, tmp, path.resolve(path.dirname(cli), '..', '..'),
+    ...[process.env.HYPERFRAMES_BROWSER_PATH, process.env.PRODUCER_HEADLESS_SHELL_PATH].filter(Boolean), ...Object.values(tools),
+    ...(process.platform === 'win32' ? [path.join(SystemRoot, 'Fonts'), path.join(ProgramFiles, 'Google'), path.join(x86, 'Google')]
+      : ['/usr/bin', '/usr/local/bin', '/usr/lib', '/usr/share/fonts', '/usr/local/share/fonts', '/System/Library/Fonts', '/Library/Fonts', '/Applications/Google Chrome.app'])];
+  const allow = [...read.map((p) => `--allow-fs-read=${p}`), ...[dir, tmp].map((p) => `--allow-fs-write=${p}`)].map((o) => `"${o.replace(/\\/g, '\\\\')}"`);
+  const options = [process.env.NODE_OPTIONS ?? '', '--permission --disable-warning=SecurityWarning --allow-child-process --allow-worker --allow-addons',
+    ...allow, `--import=data:text/javascript,${encodeURIComponent(OFFLINE).replace(/'/g, '%27')}`];
+  return {
+    env: { ...tools, NODE_OPTIONS: options.join(' ').trim(), TEMP: tmp, TMP: tmp, TMPDIR: tmp, HOME: tmp, USERPROFILE: tmp, LOCALAPPDATA: tmp, HYPERFRAMES_CACHE_DIR: tmp },
+    done() {
+      for (const [, to] of links) fs.rmSync(to, { force: true }); // the links only, never what they lead to
+      try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }); } catch { /* a closing Chrome still holds a file: the finished work stands */ }
+    },
+  };
+}
+
 function hyperframes(args, then) {
   if (!SETUP.cli) fail('HyperFrames is not set up for this job');
   // No telemetry, and no npm-registry update check (its "npm install …" notice would only distract the worker).
   const env = { ...process.env, HYPERFRAMES_NO_TELEMETRY: '1', HYPERFRAMES_NO_UPDATE_CHECK: '1' };
-  const r = spawnSync(process.execPath, [SETUP.cli, ...args], { cwd: JOB, stdio: 'inherit', env });
+  // Only `add` goes online: it fetches a registry block and opens no page.
+  const c = args[0] === 'add' ? { env: {}, done() {} } : confined(SETUP.cli, JOB);
+  const r = spawnSync(process.execPath, [SETUP.cli, ...args], { cwd: JOB, stdio: 'inherit', env: { ...env, ...c.env } });
+  c.done();
   if (r.status === 0) then?.();
   process.exit(r.status ?? 1);
 }
@@ -105,8 +183,9 @@ function render(compArg, outArg) {
 
 const [verb, ...args] = process.argv.slice(2);
 // Fail closed: a job runs only the verbs its setup lists (an unlisted verb could load a worker-written checks.mjs).
-if (verb && !(SETUP.verbs ?? []).includes(verb)) refuse(`verb "${verb}" is not allowed for this role`);
-if (verb === 'check') hyperframes(['check', JOB, '--json']);
+if (MAIN && verb && !(SETUP.verbs ?? []).includes(verb)) refuse(`verb "${verb}" is not allowed for this role`);
+if (!MAIN) { /* imported: nothing to run */ }
+else if (verb === 'check') hyperframes(['check', JOB, '--json']);
 else if (verb === 'snapshot') { // snapshot <comp.html> <seconds…> [--out <file.png>]: with --out, exactly one time, written to that file
   const at = args.indexOf('--out');
   const dest = at < 0 ? null : inside(args[at + 1]);
@@ -174,10 +253,10 @@ else if (verb === 'still') {
   if (!src.endsWith('.sculta') || !fs.existsSync(src)) fail('model3d needs a .sculta script in this job, e.g. model3d assets/scene-2/cup.sculta assets/scene-2/cup.glb assets/scene-2/cup.png');
   if (!out.endsWith('.glb')) fail('model3d writes a .glb, e.g. assets/scene-2/cup.glb');
   if (png && !png.endsWith('.png')) fail('the preview is a .png, e.g. assets/scene-2/cup.png');
-  // A model is built from primitives: load() would read a mesh from anywhere on the machine.
-  if (/\bload\s*\(/.test(fs.readFileSync(src, 'utf8'))) refuse('model3d builds from primitives; load() is not allowed');
+  // A model is built from primitives: load(), or its alias import(), would read a mesh from anywhere on the machine. --no-fs is Sculta's own block.
+  if (/\b(load|import)\s*\(/.test(fs.readFileSync(src, 'utf8'))) refuse('model3d builds from primitives; load() and import() are not allowed');
   for (const f of [out, png]) if (f) fs.mkdirSync(path.dirname(f), { recursive: true });
-  done(sculta(['eval', '--strict', '--scene', '--out', out, ...(png ? ['--render', png, '--view', 'iso'] : []), src]));
+  done(sculta(['eval', '--no-fs', '--strict', '--scene', '--out', out, ...(png ? ['--render', png, '--view', 'iso'] : []), src]));
 } else if (verb === 'probe') {
   const file = inside(args[0]);
   const r = spawnSync(SETUP.ffprobe, ['-v', 'error', '-print_format', 'json', '-show_entries', 'format=duration:stream=codec_type,width,height', file], { encoding: 'utf8' });

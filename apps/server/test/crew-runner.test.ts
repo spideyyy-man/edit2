@@ -251,8 +251,10 @@ describe('the helper in a role job', () => {
       expect(fs.readFileSync(path.join(dir, 'assets', 'scene-2', 'cup.glb')).subarray(0, 4).toString()).toBe('glTF');
       expect(fs.statSync(path.join(dir, 'assets', 'scene-2', 'cup.png')).size).toBeGreaterThan(1000);
       expect(helper(dir, 'model3d', 'spec').stdout).toMatch(/Sculta-Pipe/);
-      fs.writeFileSync(path.join(dir, 'assets', 'scene-2', 'steal.sculta'), 'x = load("C:/elsewhere/secret.glb")\n');
-      expect(helper(dir, 'model3d', 'assets/scene-2/steal.sculta', 'assets/scene-2/x.glb').status).toBe(2); // reads only what the script builds
+      for (const read of ['load', 'import']) { // import() is Sculta's undocumented name for load()
+        fs.writeFileSync(path.join(dir, 'assets', 'scene-2', 'steal.sculta'), `x = ${read}("C:/elsewhere/secret.glb")\n`);
+        expect(helper(dir, 'model3d', 'assets/scene-2/steal.sculta', 'assets/scene-2/x.glb').status).toBe(2); // reads only what the script builds
+      }
       expect(helper(dir, 'model3d', 'assets/scene-2/cup.sculta', '../cup.glb').status).toBe(2);
       expect(helper(dir, 'model3d', 'assets/scene-2/cup.sculta', 'assets/scene-2/cup.obj').stderr).toContain('.glb');
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
