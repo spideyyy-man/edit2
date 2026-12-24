@@ -23,8 +23,9 @@ export function VoicePicker({ value, onChange, disabled, hint }: { value: string
   const v = voices.data;
   if (!v?.available) return null;
   return (
-    <div className="flex items-end gap-2">
-      <Field label="Voice" hint={hint} className="flex-1 min-w-0">
+    <div className="flex flex-col gap-1">
+      <div className="flex items-end gap-2">
+      <Field label="Voice" className="flex-1 min-w-0">
         <Select value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)} className="w-full">
           <option value="">Default ({v.selected})</option>
           {v.voices.filter((x) => x !== v.selected || x === value).map((x) => <option key={x} value={x}>{x}</option>)}
@@ -32,6 +33,8 @@ export function VoicePicker({ value, onChange, disabled, hint }: { value: string
         </Select>
       </Field>
       <Button busy={listen.isPending} disabled={!!value && !v.voices.includes(value)} onClick={() => listen.mutate()}><Volume2 size={14} />Listen</Button>
+    </div>
+    {hint && <p className="text-[11px] text-faint">{hint}</p>}
     </div>
   );
 }

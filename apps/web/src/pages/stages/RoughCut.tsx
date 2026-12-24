@@ -10,6 +10,17 @@ import { Player, useAssetMap } from '../../components/Player';
 import { StageHeader } from '../Workspace';
 import { VersionHistory } from './Brief';
 
+/** Seconds the accepted cuts take between two times, counting where they overlap once. */
+function secondsCut(cuts: Suggestion[], from: number, to: number): number {
+  let at = from, lost = 0;
+  for (const { payload: c } of cuts.filter((x) => x.status === 'accepted').sort((a, b) => a.payload.start - b.payload.start)) {
+    const end = Math.min(c.end, to);
+    lost += Math.max(0, end - Math.max(c.start, at));
+    at = Math.max(at, end);
+  }
+  return lost;
+}
+
 interface SpokenWord { text: string; start: number; end: number }
 
 /** The footage as text: pick words and cut them, like deleting from a document. What the accepted cuts remove is struck through. */
@@ -22,14 +33,10 @@ function TranscriptCuts({ projectId, videoId, cuts, onChanged }: { projectId: st
   if (said.isError) return <Panel title="Edit by transcript"><p className="text-bad">{(said.error as Error).message}</p></Panel>;
   if (!words.length) return <Panel title="Edit by transcript">{said.isLoading ? <Spinner /> : <p className="text-dim">Cutting by words needs a transcript. Transcribe this footage (or its synced clean audio) in Media analysis.</p>}</Panel>;
   const [from, to] = sel ? [Math.min(...sel), Math.max(...sel)] : [-1, -1];
-  const on = cuts.filter((c) => c.status === 'accepted').sort((a, b) => a.payload.start - b.payload.start);
+  const on = cuts.filter((c) => c.status === 'accepted');
   const cutBy = (w: SpokenWord) => on.filter((c) => c.payload.start < w.end && c.payload.end > w.start);
   // Gone when the cuts take most of it: a pause trimmed inside a line that is only timed as a whole leaves the line in.
-  const isGone = (w: SpokenWord) => {
-    let to = w.start, lost = 0;
-    for (const c of cutBy(w)) { const end = Math.min(c.payload.end, w.end); lost += Math.max(0, end - Math.max(c.payload.start, to)); to = Math.max(to, end); }
-    return lost >= 0.8 * (w.end - w.start);
-  };
+  const isGone = (w: SpokenWord) => secondsCut(on, w.start, w.end) >= 0.8 * (w.end - w.start);
   const picked = sel ? words.slice(from, to + 1) : [];
   const taking = [...new Set(picked.filter(isGone).flatMap(cutBy))], byHand = taking.filter((c) => c.payload.kind === 'words');
   const undo = byHand.length ? byHand : taking; // the person's own cut goes first; the pauses inside it stay trimmed
@@ -72,7 +79,7 @@ export default function RoughCut() {
   const list = (sugg.data ?? []).filter((s) => s.payload.videoAssetId === videoId);
   const video = map.get(videoId);
   const dur = video?.metadata.duration ?? 0;
-  const removed = list.filter((s) => s.status === 'accepted').reduce((t, s) => t + s.payload.end - s.payload.start, 0);
+  const removed = secondsCut(list, 0, dur);
 
   const propose = async () => {
     setBusy('propose');

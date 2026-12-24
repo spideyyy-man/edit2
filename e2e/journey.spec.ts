@@ -66,6 +66,7 @@ test('editor journey: upload → sync → rough cut → captions → graphics �
   await expect(line).toHaveAccessibleName(/, cut$/);
   await expect(page.getByText(/^You cut "/)).toBeVisible();
   await page.screenshot({ path: path.join(SHOTS, 'edit-by-transcript.png'), fullPage: true });
+  await expect(page.getByText(/→ 0:0[1-9]\.\d \(\d+% removed\)/)).toBeVisible(); // overlapping cuts count once
   await line.click();
   await page.getByRole('button', { name: 'Put back' }).click();
   await expect(line).not.toHaveAccessibleName(/, cut$/);
