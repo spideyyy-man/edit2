@@ -1,6 +1,9 @@
 # Changelog
 
 ## 0.10.0 (unreleased): a studio that delivers
+- **Footage gets its graphics.** For filmed videos, the Motion graphics stage plans an opening title, name strap, key points, figures and a call to action from the brief and what is said, each at its moment. Names, figures and addresses that are in neither the brief nor the recording are left out, and the stage says so. They land on the timeline in the film's look, clear of the captions, and can be edited.
+- **Every spoken word is seen.** In crew films, from a recording or an idea, each scene must show every word as it is said. A scene with a word nothing expresses, an event off its word, or a frozen picture under a word is sent back.
+- **A film look for 3D scenes.** Scene workers have offline bloom, depth of field, tone mapping and room reflections for three.js, and are asked for depth, motivated light and a camera that travels.
 - **The film crew works from your voice.** One spoken recording of up to 3 minutes becomes a crew film cut on its words, with a score of its own; longer talks, several files or a recording with your own music still become an editable timeline. In an idea film, *Use my own recording* on the voiceover stage replaces the generated voice: each storyboard line is found in the recording and cut out of it.
 - **Choose the voice.** Pick and hear the narrator when starting a film or on its voiceover stage.
 - **Pages the crew writes are shut in.** While HyperFrames opens or renders them they reach no network and no file outside their job folder; 3D scripts can no longer import a file from elsewhere.

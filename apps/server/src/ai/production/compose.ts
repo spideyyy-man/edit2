@@ -12,6 +12,7 @@ import { buildRoughCut, captionClips, timelineWords, type TranscriptSeg } from '
 import { AUTOMATIC_FILM, loadTimeline, saveTimeline } from '../../routes/projects';
 import { ideaShotTimings, type NarrationLine } from './ideaTiming';
 import { brandOverride } from './brand';
+import type { GraphicItem } from './graphics';
 import { frameFootage } from '../../render/framing';
 
 /** A copy of `file` in the temp folder, which storage may move. */
@@ -115,6 +116,8 @@ export interface ComposeInput {
   brand?: { colors?: string[]; fonts?: string[] } | null;
   /** Footage types: sourced B-roll cutaways, timeline seconds (broll stage). */
   cutaways?: { assetId: string; atSec: number; durationSec: number }[];
+  /** Footage types: titles, name straps, key points and the call to action, seconds on the cut (graphics stage). */
+  graphics?: GraphicItem[];
   /** Sound-effect cues, timeline seconds (sound stage). */
   sfxCues?: { assetId: string; atSec: number; durationSec: number; gainDb: number; label?: string }[];
 }
@@ -140,6 +143,22 @@ export function titleGraphicPlacement(
 ): { template: 'title' | 'lowerThird'; style?: { y: number } } {
   if (sceneIndex === 0) return { template: 'title' };
   return bottomCaptions ? { template: 'lowerThird', style: { y: 0.16 } } : { template: 'lowerThird' };
+}
+
+/** One graphic over footage: headlines above the speaker's face, straps and points above the captions. `short` is the frame's shorter side. */
+export function footageGraphic(g: GraphicItem, look: Look, short: number, start: number, duration: number): Clip {
+  const px = (n: number) => Math.round((n * short) / 1080);
+  const plate = { background: '#111111', backgroundOpacity: 0.78 };
+  const [template, style, animation] = ({
+    hook: ['title', { size: px(92), y: 0.24, outline: px(4) }, look.titleAnimation],
+    name: ['lowerThird', { size: px(46), x: 0.08, y: 0.7, align: 'left', ...plate }, 'slideUp'],
+    point: ['callout', { size: px(60), y: 0.7, color: look.title.color, ...plate }, 'slideUp'],
+    number: ['title', { size: px(130), y: 0.26, color: look.title.accent, outline: px(5) }, 'pop'],
+    cta: ['callout', { size: px(66), y: 0.24, color: look.title.accent, ...plate }, 'slideUp'],
+  } as const)[g.kind];
+  // "Name, role" reads as a strap on two lines.
+  const text = g.kind === 'name' ? g.text.replace(/,\s+/, '\n') : g.text;
+  return makeClip({ type: 'text', start, duration, text, template, style: { ...look.title, ...style }, animation, origin: 'ai' });
 }
 
 type Anim = 'fade' | 'pop' | 'wordByWord';
@@ -283,6 +302,14 @@ export async function composeProductionTimeline(
       }
     }
     tl = frameFootage(tl, clips, input.faces ?? {});
+    let free = 0;
+    for (const g of input.graphics ?? []) {
+      const start = Math.max(free, sec(g.atSec)), duration = Math.min(sec(g.durationSec), timelineDuration(tl) - start);
+      if (duration < 1) continue;
+      tl = addClip(tl, trackId('graphics'), footageGraphic(g, look, Math.min(width, height), start, duration));
+      free = start + duration;
+      clipCount++;
+    }
   } else if (input.scenario === 'idea_only' && (input.narrationLines?.length || (!input.voiceover && input.scenes.some((s) => s.textRole)))) {
     // ---- Idea-only: the blueprint's shot list, cut on the measured narration ----
     const timings = ideaShotTimings(input.scenes, input.narrationLines ?? []);

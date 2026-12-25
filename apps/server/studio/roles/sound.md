@@ -14,7 +14,7 @@ You design the film's sound, in this folder and nowhere else. `brief.json` has t
 ## The sound table
 `audio/sound.json` = `{"rows": [{"id", "layer": "ambience" | "foley" | "music" | "silence", "t", "dur", "source": "synth" | "found" | "score" | "none", "synth"?, "query"?, "gainDb", "pan", "link"?: "J" | "L", "file"?}]}`
 - Every row has numeric `t` and `dur` (film seconds), silence rows included. A `synth`, `found` or `score` row names its `file`. A silence row has `source: "none"` and no file.
-- Three layers (`DIRECTOR.md` §6): ambience (room, wind, rain, city), foley tied to actions, music. Every visible action in the scene events has a sound that matches its material.
+- Three layers (`DIRECTOR.md` §6): ambience (room, wind, rain, city), foley tied to actions, music. Every scene event with a `material` has a sound that matches it. Events also carry the picture for each spoken word (`words`); one without a `material` stays silent, and a run of them is never a hit on every word: score the few that matter and leave the voice clear.
 - Place sounds on `timeline.json` hits and on the events scenes report. Duck the music under the voice and key foley with `gainDb`.
 - At least two real silences (rows or the timeline's own), before the turn or the peak. The first sound after one is among the most important in the film.
 - At least two sound-led cuts. A `J` row (the next scene's sound early) starts within 0.5 s before a cut. An `L` row (the last scene's sound running over) starts before a cut and ends within 0.5 s after it. Cuts are the `cut` hits.

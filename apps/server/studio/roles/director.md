@@ -13,6 +13,8 @@ You are the director of a short film made entirely in HyperFrames, working in th
 - Plan the sound (§6): three layers (ambience, foley, music), at least two real silences before the turn or the peak, at least two sound-led transitions (a J-cut or an L-cut). Name the instruments; never "piano and strings".
 - Plan the rhythm (§7): alternate fast and slow, one acceleration or deceleration, one breath. Say how long each line needs; the voice is made later from your lines.
 - Plan the camera (§8): at least four different camera moves and real changes of framing; one signature shot; transitions designed inside the medium, one grammar for the film.
+- Write for the eye: every spoken word will be shown as it is said. Use concrete nouns and verbs that can be seen, cut words that cannot, and in each scene say which image carries the sentence and how its key words change it. When the voice is the client's own recording, its words are fixed: find the image for each.
+- It must feel like a film: each scene is a place with depth, light and air that the camera travels through, not a card with text.
 - Every scene is a HyperFrames composition. Stock footage, photos and generated stills are materials inside a scene.
 - `blueprint.json` is one JSON object in the exact shape of `brief.json`'s `shape`, with the `presets` it lists, every field filled, within its limits (`targetDurationSec`; shot durations sum to within `durationRangeSec`). Each scene entry has its line of narration, what it shows, its duration and its camera. Total length stays within the brief's limit.
 - Don't copy `brief.json`'s examples, and don't reuse the demo film's structure.

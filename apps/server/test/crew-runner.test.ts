@@ -244,6 +244,11 @@ describe('the helper in a role job', () => {
     try {
       // Laid out as the three package is, so GLTFLoader's ../utils/ import resolves.
       for (const f of ['three.module.min.js', 'three.core.min.js', 'addons/loaders/GLTFLoader.js', 'addons/utils/BufferGeometryUtils.js']) expect(fs.existsSync(path.join(dir, 'assets', 'three', f)), f).toBe(true);
+      // Every file an addon imports is there too, so a scene never fails on a missing module.
+      const addons = (fs.readdirSync(path.join(dir, 'assets/three/addons'), { recursive: true }) as string[]).filter((f) => f.endsWith('.js'));
+      expect(addons.some((f) => f.endsWith('BokehPass.js'))).toBe(true);
+      for (const f of addons) for (const [, rel] of fs.readFileSync(path.join(dir, 'assets/three/addons', f), 'utf8').matchAll(/from ['"](\.[^'"]+)['"]/g))
+        expect(fs.existsSync(path.join(dir, 'assets/three/addons', path.dirname(f), rel!)), `${f} imports ${rel}`).toBe(true);
       fs.mkdirSync(path.join(dir, 'assets', 'scene-2'), { recursive: true });
       fs.writeFileSync(path.join(dir, 'assets', 'scene-2', 'cup.sculta'), 'cup = cyl(0.5, 1.0, z0=0) | shell(0.08, open_top=true) | mat("clay", color=(0.7, 0.4, 0.3))\n');
       const r = helper(dir, 'model3d', 'assets/scene-2/cup.sculta', 'assets/scene-2/cup.glb', 'assets/scene-2/cup.png');

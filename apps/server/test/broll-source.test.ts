@@ -143,7 +143,7 @@ describe('sourcing', () => {
 describe('change requests', () => {
   /** A stage of a footage film with one 20 s clip and one B-roll upload, the person's note on it, and Claude's answer. */
   async function asked(key: string, note: string, answer: object | null) {
-    const r = await call('POST', '/api/projects', { name: 'Asked', settings: {} });
+    const r = await call('POST', '/api/projects', { name: 'Asked', settings: { brief: 'Harbour tours by Lena Voss. Tickets 12 euros.' } });
     const pid = r.body.id as string;
     const asset = async (name: string, role: string, duration: number) => {
       const id = crypto.randomUUID();
@@ -181,6 +181,18 @@ describe('change requests', () => {
     const { o, cut } = await asked('broll', 'Show the boats at 12 seconds', { cutaways: [{ clip: 0, atSec: 12, durationSec: 60 }] });
     expect(o.outputs.items).toEqual([expect.objectContaining({ assetId: cut, atSec: 12, durationSec: 5 })]);
     expect((await asked('broll', 'No cutaways please', { cutaways: [] })).o.outputs.items).toEqual([]);
+  });
+
+  it('graphics over footage come from the brief, follow the request, and say what was left out or missing', async () => {
+    const graphics = [{ kind: 'hook', text: 'The harbour at dusk', atSec: 0.3, durationSec: 3 }, { kind: 'number', text: '15 euros', atSec: 8, durationSec: 2 }, { kind: 'cta', text: 'Tickets 12 euros', atSec: 17, durationSec: 3 }];
+    const { o, prompts } = await asked('graphics', 'Open on the dusk', { graphics });
+    expect(prompts[0]).toContain('Tickets 12 euros');
+    expect(prompts[0]).toContain('Open on the dusk');
+    expect(o.outputs.titles).toEqual(['The harbour at dusk', 'Tickets 12 euros']);
+    expect(o.reasoning).toMatch(/Left out: "15 euros" \(15 is not in your brief/);
+    const without = await asked('graphics', 'Bigger', null);
+    expect(without.o.outputs.items).toEqual([]);
+    expect(without.o.reasoning).toMatch(/needs Claude Code/);
   });
 });
 

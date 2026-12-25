@@ -70,7 +70,7 @@ export function tidyCutaways<T extends { atSec: number; durationSec: number }>(l
   return out;
 }
 
-type Line = { start: number; end: number; text: string };
+export type Line = { start: number; end: number; text: string };
 
 /** The spoken lines in timeline time: each cut range, in order and possibly on different clips, maps its clip's source-time transcript onto the cut. */
 export function linesOnCut(transcripts: Map<string, Line[]>, cut: { assetId: string; start: number; end: number }[]): Line[] {

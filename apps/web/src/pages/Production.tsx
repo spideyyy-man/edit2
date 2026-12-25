@@ -937,6 +937,8 @@ function CritiqueBlock({ c }: { c: { critics: string[]; issues?: { critic: strin
   );
 }
 
+const GRAPHIC_KINDS: Record<string, string> = { hook: 'Opening title', name: 'Name', point: 'Key point', number: 'Figure', cta: 'Call to action' };
+
 function StageOutputsBody({ stage, busy, onRegenerate, items: itemEditing }:
   { stage: ProductionStage; busy: boolean; onRegenerate: (sceneIndex: number) => void; items?: ItemEditing }) {
   const o = stage.outputs ?? {};
@@ -1058,6 +1060,19 @@ function StageOutputsBody({ stage, busy, onRegenerate, items: itemEditing }:
           </ul>
         ) : <p className="text-ok text-[13px]">No issues found.</p>}
       </div>
+    );
+  }
+  if (stage.stage_key === 'graphics' && Array.isArray(o.items) && o.items.length) {
+    return (
+      <ol className="mt-3 flex flex-col gap-1.5">
+        {o.items.map((g: { kind: string; text: string; atSec: number; durationSec: number }, i: number) => (
+          <li key={i} className="flex flex-wrap items-baseline gap-x-2 gap-y-1 border border-line rounded-[var(--radius-sm)] p-2.5 text-[13px]">
+            <Badge tone="info">{GRAPHIC_KINDS[g.kind] ?? g.kind}</Badge>
+            <span className="min-w-0 break-words">{g.text}</span>
+            <span className="text-faint text-[11px] sm:ml-auto">{g.atSec.toFixed(1)} to {(g.atSec + g.durationSec).toFixed(1)} s</span>
+          </li>
+        ))}
+      </ol>
     );
   }
   if (stage.stage_key === 'compose' && o.revision) {

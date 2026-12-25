@@ -23,11 +23,15 @@ const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../
 const SCRIPTS_DIR = path.join(STUDIO_DIR, '../scripts');
 const TAKES = 2;
 /** Three.js for 3D scenes, offline, laid out as its package is so GLTFLoader's `../utils/` import resolves; compositions map `three` and `three/addons/` onto it. */
-const THREE_FILES = ['build/three.module.min.js', 'build/three.core.min.js', 'examples/jsm/loaders/GLTFLoader.js', 'examples/jsm/utils/BufferGeometryUtils.js'];
+const THREE_FILES = ['build/three.module.min.js', 'build/three.core.min.js', 'examples/jsm/loaders/GLTFLoader.js', 'examples/jsm/utils/BufferGeometryUtils.js',
+  // The film look: reflections from a room, bloom and depth of field, with what those files import.
+  'examples/jsm/environments/RoomEnvironment.js',
+  ...['EffectComposer', 'Pass', 'MaskPass', 'ShaderPass', 'RenderPass', 'UnrealBloomPass', 'BokehPass', 'OutputPass'].map((f) => `examples/jsm/postprocessing/${f}.js`),
+  ...['CopyShader', 'LuminosityHighPassShader', 'BokehShader', 'OutputShader'].map((f) => `examples/jsm/shaders/${f}.js`)];
 const threeTarget = (f: string) => f.replace(/^build\//, '').replace(/^examples\/jsm\//, 'addons/');
 
 export interface RoleJob { role: RoleId; scene?: number; kit?: ShotKit; brief: Record<string, unknown>; inputs: string[]; critique?: string; width: number; height: number }
-export interface SceneEvent { t: number; what: string; material?: string }
+export interface SceneEvent { t: number; what: string; material?: string; words?: string[] }
 export interface TextBox { text: string; box: [number, number, number, number] }
 export interface Seam { after: number; kind: string; at: number }
 export interface RoleRequest { owner: RoleId; scene?: number; target: string; note: string }

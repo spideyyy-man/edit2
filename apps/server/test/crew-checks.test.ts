@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { beatTimes, captionBand, cueCheck, sceneHits, soundTable, textHolds, transitionGrammar, type SoundRow } from '../studio/checks.mjs';
+import { beatTimes, captionBand, cueCheck, sceneHits, soundTable, textHolds, transitionGrammar, type SoundRow, wordHooks } from '../studio/checks.mjs';
 import { parseTimeline, type FilmTimeline, type WordsFile } from '../src/ai/crew/timeline';
 
 const BEAT = 60 / 96; // 0.625 s
@@ -253,5 +253,25 @@ describe('bad data fails instead of passing', () => {
     const p = soundTable(s as never, { ...base(), hits: [{ id: 'c1', t: 3, kind: 'cut', scene: 0 }] }).problems.join('\n');
     expect(p).toMatch(/Row r1/);
     expect(p).toMatch(/Row r2/);
+  });
+});
+
+describe('every spoken word is seen', () => {
+  const film = { fps: 30, durationSec: 4, bpm: 60, sections: [], hits: [], silences: [], words: [], lines: [{ scene: 0, start: 1, end: 3, text: 'The sea rises 40 metres' }] } as any;
+  const said = { lines: [{ line: 0, scene: 0, durationSec: 2, text: '', words: ['The', 'sea', 'rises', '40', 'metres'].map((text, i) => ({ id: `w${i}`, text, start: i * 0.4, end: i * 0.4 + 0.3 })) }] } as any;
+  const ev = (t: number, what: string, ...words: string[]) => ({ t, what, words });
+  const good = [ev(1.4, 'the sea opens', 'w0', 'w1'), ev(1.8, 'the water lifts', 'w2'), ev(2.2, 'the gauge spins to 40', 'w3'), ev(2.6, 'a ruler grows', 'w4')];
+  const check = (e: any[], from = 0, to = 4) => wordHooks(e, film, said, from, to).problems.join(' ');
+  it('passes when each word has its event on time', () => expect(check(good)).toBe(''));
+  it('names a word nothing shows, and a cheat', () => {
+    expect(check(good.slice(0, 3))).toContain('"metres" (w4, 2.60 s)');
+    expect(check([...good.slice(0, 2), ev(2.2, 'all at once', 'w3', 'w4')])).toContain('"40" and "metres"');
+    expect(check([...good.slice(0, 3), ev(3.4, 'late', 'w4')])).toContain('is spoken at 2.60 s');
+    expect(check([...good, ev(3, 'x', 'w9')])).toContain('w9');
+    expect(check([ev(1, 'fade', 'w0'), ev(1.4, 'fade', 'w1'), ev(1.8, 'fade', 'w2'), ev(2.2, 'fade', 'w3'), ev(2.6, 'fade', 'w4')])).toContain('same move');
+  });
+  it('asks only for the words said while the scene is on', () => {
+    expect(check(good.slice(0, 2), 0, 2)).toBe('');
+    expect(wordHooks([], film, said, 3, 4).ok).toBe(true);
   });
 });

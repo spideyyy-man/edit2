@@ -140,6 +140,51 @@ export function sceneHits(events, tl, scene) {
   return res(problems);
 }
 
+/** Frames an event may be off the word it expresses. */
+const WORD_FRAMES = 2;
+/** How often one description may repeat before the words are only being ticked off. */
+const SAME_MOVE_MAX = 3;
+/** A word that has to be shown itself; shorter ones ("the", "of", "a") may ride along with it. A figure always counts. */
+const strong = (text) => /\p{N}/u.test(text) || (String(text).match(/[\p{L}\p{M}]/gu) ?? []).length > 3;
+
+/** The voiced words a scene that runs from `start` to `end` has to show, in film time. By time, not by line: a line may run on over a cut. */
+export function sceneWords(tl, words, start, end) {
+  const slack = WORD_FRAMES / tl.fps;
+  return words.lines.flatMap((wl) => wl.words.map((w) => ({ id: w.id, text: w.text, t: tl.lines[wl.line].start + w.start })))
+    .filter((w) => w.t >= start - slack - EPS && w.t < end - slack - EPS)
+    .sort((a, b) => a.t - b.t);
+}
+
+/** Every voiced word of the scene is expressed by an event that lands on it: `words` names the ids, and at most one of them is a strong word. */
+export function wordHooks(events, tl, words, start, end) {
+  const problems = [];
+  const frame = frameOf(tl, problems);
+  if (frame === null || !needArray(events, 'The scene events', problems)) return res(problems);
+  let spoken;
+  try { spoken = sceneWords(tl, words, start, end); } catch { return res(['The voiced words or the timeline lines are missing or malformed.']); }
+  const byId = new Map(spoken.map((w) => [w.id, w]));
+  const shown = new Set();
+  const moves = new Map();
+  events.forEach((e, i) => {
+    if (!isObj(e) || !Array.isArray(e.words) || !e.words.length) return;
+    const own = e.words.map((id) => byId.get(id)).filter(Boolean);
+    const names = own.map((w) => `"${w.text}"`).join(' ');
+    if (own.length !== e.words.length) problems.push(`Event ${i} (${q(e.what)}) names words that are not spoken in this scene: ${e.words.filter((id) => !byId.has(id)).join(', ')}.`);
+    if (!own.length) return;
+    if (typeof e.what !== 'string' || !e.what.trim()) problems.push(`Event ${i} for ${names} does not say what the viewer sees.`);
+    else { const k = e.what.trim().toLowerCase(); moves.set(k, (moves.get(k) ?? 0) + 1); }
+    const lead = own.filter((w) => strong(w.text));
+    if (lead.length > 1) problems.push(`Event ${i} covers ${lead.map((w) => `"${w.text}"`).join(' and ')}; give each its own event.`);
+    const land = lead.length ? lead : own;
+    if (!num(e.t) || !land.some((w) => Math.abs(e.t - w.t) <= WORD_FRAMES * frame + EPS)) problems.push(`Event ${i} for ${names} is at ${num(e.t) ? s2(e.t) : '(no time)'} s but "${land[0].text}" is spoken at ${s2(land[0].t)} s.`);
+    own.forEach((w) => shown.add(w.id));
+  });
+  const missed = spoken.filter((w) => !shown.has(w.id));
+  if (missed.length) problems.push(`These spoken words have no event of their own on screen: ${missed.map((w) => `"${w.text}" (${w.id}, ${s2(w.t)} s)`).join(', ')}. Show each one as it is said.`);
+  for (const [what, n] of moves) if (n > SAME_MOVE_MAX) problems.push(`${n} words get the same move ("${what}"); show what each word means.`);
+  return res(problems);
+}
+
 export function soundTable(sound, tl) {
   const problems = [];
   const okRows = needArray(sound?.rows, 'The sound rows', problems);

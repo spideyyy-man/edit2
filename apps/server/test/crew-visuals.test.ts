@@ -107,8 +107,8 @@ describe('crewVisuals', () => {
     for (const n of [0, 1]) for (const f of [`compositions/scene-${n}.html`, `previews/scene-${n}.mp4`, `previews/scene-${n}-last.png`]) expect(fs.existsSync(path.join(film(), f)), f).toBe(true);
     expect(inserted.map((p) => p[3])).toEqual(['scene-preview', 'scene-preview']); // not 'broll': that role is the person's own B-roll
     expect(cache.size).toBe(2);
-    // The sound role reads each scene's events from here (scene 0's manifest lists one).
-    expect(JSON.parse(fs.readFileSync(path.join(film(), 'assets/scene-0/events.json'), 'utf8'))).toEqual([expect.objectContaining({ t: 1.8 })]);
+    // The sound role reads each scene's events from here (scene 0's manifest has one for each word).
+    expect(JSON.parse(fs.readFileSync(path.join(film(), 'assets/scene-0/events.json'), 'utf8'))).toContainEqual(expect.objectContaining({ t: 1.8, words: ['l0w5'] }));
     expect(fs.existsSync(path.join(film(), 'assets/scene-1/events.json'))).toBe(true);
     expect(r.producedAssets).toHaveLength(2);
     expect(r.producedAssets![0]).toMatchObject({ provider: 'crew-scene', source: 'real' });
@@ -246,6 +246,8 @@ describe('crewVisuals', () => {
       [0, (_d, m) => { m.text = [{ text: 'Twice', box: [20, 40, 280, 40] }, { text: 'a', box: [20, 40, 280, 40] }]; }, /not listed in the manifest's text: "day"/],
       [0, (_d, m) => { m.text[0].box = [20, 120, 280, 50]; }, /below the caption band/],
       [0, (d) => frozen(d), /frozen from .* s to 4\.0 s/],
+      [0, (d) => frozen(d), /frozen while these words are said: "Twice"/],
+      [0, (_d, m) => { m.events = m.events.slice(1); }, /no event of their own on screen: "Twice"/],
       [0, (_d, m) => { m.files = ['compositions/scene-0.html']; }, /does not list previews\/scene-0\.mp4/],
       [1, (_d, m) => { m.events = [{ t: 4, what: 'fade in' }]; }, /Scene 1 has no event within one frame of reveal hit h3 at 6\.00 s/],
     ];

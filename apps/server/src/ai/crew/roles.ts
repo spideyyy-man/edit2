@@ -49,7 +49,7 @@ export const ROLES: Record<RoleId, RoleSpec> = {
   director: { id: 'director', model: OPUS, skills: ['explainer-producer', 'faceless-explainer', 'unslop', 'lemo-opuscar'], craft: ['story-and-hook', 'director-explainer', 'director-promo'], verbs: [], maxTurns: 40 },
   rhythm: { id: 'rhythm', model: OPUS, skills: ['music-bed', 'hyperframes-audio', 'lemo-opuscar'], craft: ['pacing-and-edit', 'sound'], verbs: ['render-score', 'cuecheck'], maxTurns: 60 },
   designer: { id: 'designer', model: OPUS, skills: ['design-dna', 'hallmark', 'hyperframes-creative', 'unslop', 'hyperframes', 'lemo-opuscar'], craft: ['design-system', 'colour-and-texture'], verbs: ['check', 'snapshot'], maxTurns: 60 },
-  scene: { id: 'scene', model: OPUS, skills: [], craft: ['motion', 'colour-and-texture'], verbs: ['check', 'snapshot', 'render-preview', 'probe', 'still', 'model3d'], maxTurns: 60 },
+  scene: { id: 'scene', model: OPUS, skills: [], craft: ['motion', 'colour-and-texture'], verbs: ['check', 'snapshot', 'render-preview', 'probe', 'still', 'wordhooks', 'model3d'], maxTurns: 60 },
   editor: { id: 'editor', model: OPUS, skills: ['hyperframes', 'hyperframes-core', 'hyperframes-animation', 'caption-styling', 'titles', 'film-editor', 'retention-editor', 'pacing'], craft: ['pacing-and-edit', 'type-and-captions'], verbs: ['check', 'snapshot', 'render', 'probe', 'textholds', 'transitions'], maxTurns: 80 },
   sound: { id: 'sound', model: OPUS, skills: ['sound-designer', 'audio-ducking', 'hyperframes-audio', 'lemo-opuscar'], craft: ['sound'], verbs: ['render-sfx', 'soundcheck'], maxTurns: 60 },
   'final-check': { id: 'final-check', model: OPUS, skills: ['lemo-opuscar'], craft: ['qc-bar'], verbs: ['sheet', 'strip', 'measure'], maxTurns: 40 },

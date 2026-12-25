@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Config } from '../../config';
-import { captionBand, sceneHits } from '../../../studio/checks.mjs';
+import { captionBand, sceneHits, sceneWords, wordHooks } from '../../../studio/checks.mjs';
 import { confined } from '../../../studio/helper.mjs';
 import { hyperframesCli } from '../../claude/studio';
 import { classify, ffmpeg, probe, run, SAFE_INPUT } from '../../media/ffmpeg';
@@ -30,6 +30,7 @@ const PICK_MODEL = 'claude-sonnet-5-6';
 const ASSET_ROLE = 'scene-preview';
 export const STILL_MAX_SEC = 1.5;
 const LENGTH_TOLERANCE = 0.5; // s, as the scene role's own rules say
+const WORD_SHOWS_WITHIN = 0.2; // s after a word starts by which the picture must have moved
 const LAST_FRAME_AT = 0.1; // s before the preview's end
 
 export interface VisualsDeps extends RunnerDeps {
@@ -85,9 +86,9 @@ export async function hyperframesErrors(cfg: Config, dir: string, signal: AbortS
 }
 
 /** The longest frozen stretch of a clip; with `endCard`, a closing card held up to END_CARD_SEC at the very end does not count (as engagement QC allows). */
-export async function worstStill(cfg: Config, file: string, signal: AbortSignal, duration: number, endCard: boolean): Promise<{ start: number; end: number }> {
+export async function worstStill(cfg: Config, file: string, signal: AbortSignal, duration: number, endCard: boolean): Promise<{ start: number; end: number; spans: { start: number; end: number }[] }> {
   const spans = (await longestStaticSpan(cfg, file, signal)).spans.filter((x) => !(endCard && x.end >= duration - 0.2 && x.end - x.start <= END_CARD_SEC));
-  return spans.reduce((a, x) => (x.end - x.start > a.end - a.start ? x : a), { start: 0, end: 0 });
+  return { ...spans.reduce((a, x) => (x.end - x.start > a.end - a.start ? x : a), { start: 0, end: 0 }), spans };
 }
 
 const words = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu, '').split(/\s+/).filter(Boolean);
@@ -95,7 +96,7 @@ const words = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu,
 const visibleWords = (html: string) => words(html.replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, ' ').replace(/<!--[\s\S]*?-->/g, ' ').replace(/<[^>]*>/g, ' ').replace(/&(?:#x?[0-9a-f]+|[a-z]+);/gi, ' '));
 
 /** The scene designer's check (spec §6). Problems are plain sentences, since they become the retake's critique; bad worker data is a problem, never a throw. */
-function sceneCheck(ec: ExecCtx, o: { n: number; length: number; last: boolean; width: number; height: number; tl: FilmTimeline; lint: NonNullable<VisualsDeps['lint']> }): RoleCheck {
+function sceneCheck(ec: ExecCtx, o: { n: number; start: number; length: number; last: boolean; width: number; height: number; tl: FilmTimeline; words: WordsFile; lint: NonNullable<VisualsDeps['lint']> }): RoleCheck {
   const cfg = ec.ctx.cfg;
   const [comp, preview] = sceneFiles(o.n) as [string, string];
   return async (dir, manifest: RoleManifest) => {
@@ -115,12 +116,16 @@ function sceneCheck(ec: ExecCtx, o: { n: number; length: number; last: boolean; 
         const worst = await worstStill(cfg, previewFile, ec.signal, meta.duration, o.last);
         measures.longestStillSec = worst.end - worst.start;
         if (worst.end - worst.start > STILL_MAX_SEC) problems.push(`The preview is frozen from ${worst.start.toFixed(1)} s to ${worst.end.toFixed(1)} s (${(worst.end - worst.start).toFixed(1)} s); nothing may hold still for more than ${STILL_MAX_SEC} s. Keep something moving.`);
+        // The manifest can claim an event the picture does not show: no word may be said over a frozen frame.
+        const dead = sceneWords(o.tl, o.words, o.start, o.start + o.length).filter((w) => worst.spans.some((x) => w.t - o.start > x.start && w.t - o.start + WORD_SHOWS_WITHIN < x.end));
+        if (dead.length) problems.push(`The picture is frozen while these words are said: ${dead.map((w) => `"${w.text}" (${w.t.toFixed(2)} s)`).join(', ')}. Show each word as it is spoken.`);
       } catch (e) {
         if (ec.signal.aborted) throw e;
         problems.push(`${preview} could not be read as a video (${(e as Error).message.slice(0, 200)}).`);
       }
     }
     problems.push(...sceneHits(manifest.events as any, o.tl, o.n).problems);
+    problems.push(...wordHooks(manifest.events as any, o.tl, o.words, o.start, o.start + o.length).problems);
     problems.push(...captionBand((manifest.text ?? []) as any, o.width, o.height).problems);
     const compFile = path.join(dir, comp);
     if (fs.existsSync(compFile)) {
@@ -256,10 +261,10 @@ export async function crewVisuals(ec: ExecCtx, deps: VisualsDeps = {}): Promise<
     const brief = {
       entry: s, previous: scenes[n - 1] ?? null, next: scenes[n + 1] ?? null, sceneCount: scenes.length, last: n === scenes.length - 1,
       start, durationSec: length, fps: tl.fps, section: tl.sections.filter((x) => x.scene === n), hits: tl.hits.filter((h) => h.scene === n),
-      words: voiced.lines.filter((l) => l.scene === n), found: hasFiles(path.join(film, found)) ? fs.readdirSync(path.join(film, found)) : [],
+      words: voiced.lines.filter((l) => l.scene === n), wordTimes: sceneWords(tl, voiced, start, start + length), found: hasFiles(path.join(film, found)) ? fs.readdirSync(path.join(film, found)) : [],
     };
     const res = await runRole(ec, { role: 'scene', scene: n, kit: kitOf(s), brief, inputs, ...(notes[n] ? { critique: notes[n] } : {}), width, height },
-      sceneCheck(ec, { n, length, last: n === scenes.length - 1, width, height, tl, lint: runLint }), runner);
+      sceneCheck(ec, { n, start, length, last: n === scenes.length - 1, width, height, tl, words: voiced, lint: runLint }), runner);
     // No take ran (no local Claude, a refused preflight, a cancelled run): that is the environment, not the scene, so the stage fails and can be retried.
     if (!res.ok && res.takes === 0) throw new Error(`Scene ${n + 1} could not be designed: ${res.reason ?? 'the designer did not run'}`);
     const fallback = !res.ok;

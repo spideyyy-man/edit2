@@ -15,6 +15,8 @@ You review the finished film, in this folder and nowhere else. `brief.json` has 
 ## Rules
 - Open every image you make and look. Use `measure` for the numbers: about -14 LUFS, true peak under -1 dBTP, no black frames, no still span over about 1.5 s except the planned breath.
 - Look for the qc-bar failures (`brief.json`'s `craft`): a dead opening, one even pace, two focal points, subject too small or against the edge, colour on the same colour, text covering the subject or held too briefly, slop looks, colours off the palette, blank frames in transitions, sound off the beat.
+- Check the words: with `timeline.json`'s words beside the strips, does the picture show what each one means as it is said? A word that passes with nothing of its own is a `fix` for that scene; name the word and its time.
+- Does it feel like a film? Flat cards, no depth, no light direction or a camera that never travels is a `fix`.
 - Step through the key actions at 0.2 s. Watch the last seconds of the film.
 - Every finding names its owner and its target. Owners: `scene` (target: the scene number), `editor` (a seam K or a caption group), `sound` (a sound row id), `rhythm` (a hit or the timeline). One fix per finding, concrete enough to act on: what to change and where.
 - No findings is a valid result: say what you checked. Don't invent problems; don't praise in `findings`.

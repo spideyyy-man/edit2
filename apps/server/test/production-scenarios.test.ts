@@ -193,7 +193,8 @@ describe('AI Production — four scenarios as real media pipelines', () => {
     const pid = await newProject('Footage only');
     const video = await upload(pid, fixtures.video, 'interview.mp4');
     const res = await composeProductionTimeline(A.ctx, pid, null, {
-      scenario: 'video_only', scenes: [], visuals: [], footage: [video], wantCaptions: false, addCaptionsFromNarration: false,
+      scenario: 'video_only', scenes: [], visuals: [], footage: [video], graphics: [{ kind: 'hook', text: 'Watch this', atSec: 0, durationSec: 1.4 }, { kind: 'cta', text: 'Late', atSec: 900, durationSec: 2 }],
+      wantCaptions: false, addCaptionsFromNarration: false,
     });
     expect(res.hasAudio).toBe(true);
 
@@ -201,6 +202,8 @@ describe('AI Production — four scenarios as real media pipelines', () => {
     const videoClips = tl.data.tracks.find((t) => t.kind === 'video')!.clips;
     expect(videoClips.length).toBeGreaterThan(0);
     expect(videoClips.every((c) => c.volume === 1)).toBe(true); // original audio kept (not replaced)
+
+    expect(tl.data.tracks.find((t) => t.kind === 'graphics')!.clips.map((c) => c.text)).toEqual(['Watch this']); // one past the end is not placed
 
     const exp = await renderAndProbe(pid);
     expect(exp.status).toBe('succeeded');

@@ -207,6 +207,10 @@ else if (verb === 'snapshot') { // snapshot <comp.html> <seconds…> [--out <fil
 } else if (verb === 'render') render(args[0], args[1]);
 else if (verb === 'render-preview') render('index.html', args[0]);
 else if (verb === 'cuecheck') await check((c) => c.cueCheck(readJson('timeline.json'), readJson('timing/words.json')));
+else if (verb === 'wordhooks') { // before the render: every spoken word of the scene has an event in out/manifest.json
+  const b = readJson('brief.json');
+  await check((c) => c.wordHooks(readJson('out/manifest.json').events, readJson('timeline.json'), readJson('timing/words.json'), b.start, b.start + b.durationSec));
+}
 else if (verb === 'textholds') await check((c) => c.textHolds(readJson('cues.json')));
 else if (verb === 'transitions') await check((c) => c.transitionGrammar(readJson(args[0] ?? 'out/manifest.json').seams));
 else if (verb === 'soundcheck') await check((c) => c.soundTable(readJson('audio/sound.json'), readJson('timeline.json')));

@@ -17,11 +17,12 @@ import { downloadStock, stockProviders } from '../../providers/stock';
 import { proposeIdeaBlueprint, type Capabilities } from '../blueprint';
 import { renderSceneToVideo, resolveVisualEngine, sceneRenderStatus, SCENE_HW_MS, SCENE_SW_MS, SCENE_AUTHOR_MS, SCENE_RENDER_MAX } from '../../providers/sceneRender';
 import { authorSceneCode, buildSceneHtml } from '../sceneCode';
-import { proposeConcept, reviseScenes } from '../creative';
+import { briefBlock, proposeConcept, reviseScenes } from '../creative';
 import { classifyIntake, isMusicSummary, type AssetSummary, type IntakeResult } from '../intake';
 import { ideaVisuals } from './ideaVisuals';
 import { recipeFor } from './recipes';
 import { linesOnCut, placeOwnBroll, planCutaways, sourceCutaways, tidyCutaways } from './broll';
+import { graphicsPrompt, tidyGraphics, type GraphicItem } from './graphics';
 import { planSfxCues, type CueShot } from './sfxCues';
 import { decidedItems, liveItems, mergeItems, openSlots, readItems, type StageItem } from '@cutroom/shared';
 import { synthSfx } from '../../media/sfxSynth';
@@ -1086,7 +1087,31 @@ const broll: StageExecutor = async (ec) => {
   }
 };
 
+/** Titles, name straps, key points and the call to action over footage, from the brief and what is said. */
+async function footageGraphics(ec: ExecCtx): Promise<StageOutcome> {
+  const none = (why: string): StageOutcome => ({ outputs: { titles: [], items: [] }, reasoning: why });
+  const { settings } = await projectFrame(ec.ctx, ec.production.project_id);
+  const brand = await brandFor(ec.ctx, ec.production);
+  const ranges = cutRanges(ec.upstream.roughcut) ?? arollClips(await assets(ec.ctx, ec.production.project_id)).map((v) => ({ assetId: v.id, start: 0, end: Number(v.metadata?.duration ?? 0) }));
+  const cutSec = ranges.reduce((t, r) => t + (r.end - r.start), 0);
+  const lines = linesOnCut(await transcriptsFor(ec.ctx, ec.production.project_id), ranges);
+  const details = [settings.objective, settings.brief, settings.mustInclude, brand?.name, brand?.notes].filter((s) => s?.trim()).join('\n');
+  if (!details && !lines.length) return none('No on-screen graphics: nothing is said in the footage and the brief is empty. Add the details to the brief and run this stage again.');
+  if (!ec.providers.claude) return none('No on-screen graphics: planning them needs Claude Code, which is not available.');
+  const { data, result } = await ec.providers.claude.runJson(
+    graphicsPrompt({ brief: briefBlock(settings, brand), lines, cutSec, feedback: await stageFeedback(ec), previous: ec.stage.outputs?.items }),
+    { model: 'claude-opus-5-6', timeoutMs: 240_000, signal: ec.signal });
+  const plan = tidyGraphics(data, cutSec, `${details}\n${lines.map((l) => l.text).join('\n')}`);
+  if (!plan) return none(`No on-screen graphics: ${result.error || 'Claude Code returned no usable plan'}. Run this stage again to retry.`);
+  const left = plan.dropped.length ? ` Left out: ${plan.dropped.join('; ')}.` : '';
+  return {
+    outputs: { titles: plan.items.map((i) => i.text), items: plan.items },
+    reasoning: `${plan.items.length ? `${plan.items.length} graphic(s) planned by Claude from your brief and what is said.` : 'Claude planned no on-screen graphics.'}${left}`,
+  };
+}
+
 const graphics: StageExecutor = async (ec) => {
+  if (ec.production.scenario === 'video_only' || ec.production.scenario === 'video_plus_audio') return footageGraphics(ec);
   const sb = ec.upstream.storyboard?.scenes ?? ec.upstream.concept?.scenes ?? [];
   const titles = (Array.isArray(sb) ? sb : []).filter((s: any) => s.onScreenText).map((s: any) => String(s.onScreenText));
   return { outputs: { titles }, reasoning: titles.length ? `${titles.length} on-screen title/lower-third(s) planned from the storyboard.` : 'No on-screen graphics planned.' };
@@ -1247,6 +1272,7 @@ const compose: StageExecutor = async (ec) => {
       .map((i) => ({ assetId: i.assetId, atSec: i.atSec!, durationSec: Math.min(i.durationSec ?? 2.5, clipSec.get(i.assetId) ?? Infinity) })),
     sfxCues: liveItems('sound', ec.upstream.sound).filter((c) => Number.isFinite(c.atSec) && c.assetId)
       .map((c) => ({ assetId: c.assetId, atSec: c.atSec!, durationSec: c.durationSec ?? 1, gainDb: Number(c.gainDb ?? -6), label: c.label })),
+    graphics: (ec.upstream.graphics?.items ?? []) as GraphicItem[],
     primaryAudio, audioIsSpeech, sync, voiceover, music, brand: await brandFor(ec.ctx, ec.production),
     transcripts, wantCaptions: captionsFrom !== 'none', addCaptionsFromNarration: captionsFrom === 'narration',
     ...(scenario === 'idea_only' ? {
