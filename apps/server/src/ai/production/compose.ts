@@ -151,7 +151,7 @@ export function footageGraphic(g: GraphicItem, look: Look, short: number, start:
   const plate = { background: '#111111', backgroundOpacity: 0.78 };
   const [template, style, animation] = ({
     hook: ['title', { size: px(92), y: 0.24, outline: px(4) }, look.titleAnimation],
-    name: ['lowerThird', { size: px(46), x: 0.08, y: 0.7, align: 'left', ...plate }, 'slideUp'],
+    name: ['lowerThird', { size: px(52), x: 0.08, y: 0.7, align: 'left', ...plate, backgroundOpacity: 1 }, 'slideUp'], // solid: see-through plates of two lines overlap in a darker band
     point: ['callout', { size: px(60), y: 0.7, color: look.title.color, ...plate }, 'slideUp'],
     number: ['title', { size: px(130), y: 0.26, color: look.title.accent, outline: px(5) }, 'pop'],
     cta: ['callout', { size: px(66), y: 0.24, color: look.title.accent, ...plate }, 'slideUp'],

@@ -20,9 +20,9 @@ vi.mock('../src/ai/crew/runner', async (orig) => { // snapshot each take's brief
   const m = await orig<typeof import('../src/ai/crew/runner')>();
   return { ...m, runRole: (ec: ExecCtx, job: any, check: any, deps: any) => {
     if (job.scene === limitOn) throw new UsageLimitError(new Date());
-    return m.runRole(ec, job, async (dir: string, mf: any) => {
+    return m.runRole(ec, job, async (dir: string, mf: any, take: number) => {
       briefs.push({ brief: JSON.parse(fs.readFileSync(path.join(dir, 'brief.json'), 'utf8')), files: fs.readdirSync(dir, { recursive: true }).map((f) => String(f).replace(/\\/g, '/')) });
-      return check(dir, mf);
+      return check(dir, mf, take);
     }, deps);
   } };
 });
@@ -259,6 +259,16 @@ describe('crewVisuals', () => {
       expect((r.outputs as any).items.find((i: any) => i.sceneIndex === scene)).toMatchObject({ fallback: false, attempts: 2 });
     }
   }, 180_000);
+
+  it('keeps a scene that still misses a word on its second take, and names the word; any other fault still leaves the card', async () => {
+    const miss = (_d: string, m: any) => { m.events = m.events.slice(1); };
+    const logs: string[] = [];
+    const r = await crewVisuals(execCtx({ logs }), { where: 'fake', lint: noLint, onlyScenes: [0], fixtures: takes(0, miss, miss) });
+    expect((r.outputs as any).items[0]).toMatchObject({ fallback: false, attempts: 2 });
+    expect(logs.join('\n')).toMatch(/warn: Scene 1 is kept, but not every word is shown: .*"Twice"/);
+    const both = (d: string, m: any) => { miss(d, m); m.files = ['compositions/scene-0.html']; };
+    expect(((await crewVisuals(execCtx(), { where: 'fake', lint: noLint, onlyScenes: [0], fixtures: takes(0, both, both) })).outputs as any).items[0]).toMatchObject({ fallback: true });
+  }, 120_000);
 
   it('retakes a composition whose HyperFrames check reports an error', async () => {
     const lint = vi.fn(async () => (lint.mock.calls.length === 1 ? ['hyperframes check: missing_gsap_script: Composition uses GSAP but no GSAP script is loaded.'] : []));

@@ -37,7 +37,7 @@ export interface Seam { after: number; kind: string; at: number }
 export interface RoleRequest { owner: RoleId; scene?: number; target: string; note: string }
 export interface RoleManifest { files: string[]; summary: string; requests?: RoleRequest[]; events?: SceneEvent[]; text?: TextBox[]; seams?: Seam[] }
 export interface CheckResult { ok: boolean; problems: string[]; measures?: Record<string, unknown> }
-export type RoleCheck = (jobDir: string, m: RoleManifest) => Promise<CheckResult>;
+export type RoleCheck = (jobDir: string, m: RoleManifest, take: number) => Promise<CheckResult>;
 export interface RoleResult { ok: boolean; manifest: RoleManifest | null; files: FileRef[]; takes: number; costUsd: number | null; check: CheckResult | null; reason?: string }
 export interface RunnerDeps { where?: 'local' | 'fake'; fixtures?: string; preflight?: typeof studioPreflight }
 
@@ -168,7 +168,7 @@ export async function runRole(ec: ExecCtx, job: RoleJob, check: RoleCheck, deps:
         if (!owned.length) problems.push(`None of the listed files belong to the ${job.role}; it may write only ${OWNERSHIP[job.role].join(', ')}.`);
         else {
           try {
-            checked = await check(jobDir, manifest);
+            checked = await check(jobDir, manifest, take);
           } catch (e) { // a check that cannot read the work costs this take, not the stage
             rethrowIfLimit(e);
             if (ec.signal.aborted) throw e;

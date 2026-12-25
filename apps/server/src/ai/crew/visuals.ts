@@ -99,8 +99,8 @@ const visibleWords = (html: string) => words(html.replace(/<(script|style)\b[\s\
 function sceneCheck(ec: ExecCtx, o: { n: number; start: number; length: number; last: boolean; width: number; height: number; tl: FilmTimeline; words: WordsFile; lint: NonNullable<VisualsDeps['lint']> }): RoleCheck {
   const cfg = ec.ctx.cfg;
   const [comp, preview] = sceneFiles(o.n) as [string, string];
-  return async (dir, manifest: RoleManifest) => {
-    const problems: string[] = [];
+  return async (dir, manifest: RoleManifest, take) => {
+    const problems: string[] = [], unseen: string[] = [];
     const listed = new Set(manifest.files.map((f) => path.posix.normalize(f.replace(/\\/g, '/'))));
     for (const rel of [comp, preview]) {
       if (!listed.has(rel)) problems.push(`The manifest does not list ${rel}.`);
@@ -118,14 +118,14 @@ function sceneCheck(ec: ExecCtx, o: { n: number; start: number; length: number; 
         if (worst.end - worst.start > STILL_MAX_SEC) problems.push(`The preview is frozen from ${worst.start.toFixed(1)} s to ${worst.end.toFixed(1)} s (${(worst.end - worst.start).toFixed(1)} s); nothing may hold still for more than ${STILL_MAX_SEC} s. Keep something moving.`);
         // The manifest can claim an event the picture does not show: no word may be said over a frozen frame.
         const dead = sceneWords(o.tl, o.words, o.start, o.start + o.length).filter((w) => worst.spans.some((x) => w.t - o.start > x.start && w.t - o.start + WORD_SHOWS_WITHIN < x.end));
-        if (dead.length) problems.push(`The picture is frozen while these words are said: ${dead.map((w) => `"${w.text}" (${w.t.toFixed(2)} s)`).join(', ')}. Show each word as it is spoken.`);
+        if (dead.length) unseen.push(`The picture is frozen while these words are said: ${dead.map((w) => `"${w.text}" (${w.t.toFixed(2)} s)`).join(', ')}. Show each word as it is spoken.`);
       } catch (e) {
         if (ec.signal.aborted) throw e;
         problems.push(`${preview} could not be read as a video (${(e as Error).message.slice(0, 200)}).`);
       }
     }
     problems.push(...sceneHits(manifest.events as any, o.tl, o.n).problems);
-    problems.push(...wordHooks(manifest.events as any, o.tl, o.words, o.start, o.start + o.length).problems);
+    unseen.push(...wordHooks(manifest.events as any, o.tl, o.words, o.start, o.start + o.length).problems);
     problems.push(...captionBand((manifest.text ?? []) as any, o.width, o.height).problems);
     const compFile = path.join(dir, comp);
     if (fs.existsSync(compFile)) {
@@ -134,6 +134,9 @@ function sceneCheck(ec: ExecCtx, o: { n: number; start: number; length: number; 
       if (missing.length) problems.push(`These on-screen words are not listed in the manifest's text: ${missing.map((w) => `"${w}"`).join(', ')}. List every word that appears on screen.`);
       problems.push(...await o.lint(dir, ec.signal));
     }
+    // Unseen words earn a retake, but a scene whose only fault they are beats the plain card a second failure would leave.
+    if (unseen.length && !problems.length && take > 1) await ec.log(`Scene ${o.n + 1} is kept, but not every word is shown: ${unseen.join(' ').slice(0, 600)}`, 'warn');
+    else problems.push(...unseen);
     return { ok: !problems.length, problems, measures };
   };
 }
