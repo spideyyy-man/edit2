@@ -46,7 +46,7 @@ function readDirection(dir: string, target: number, caps: Capabilities, spoken?:
       // Stock phrases the person really says are theirs, spoken or shown; any other text on screen is still checked for them.
       const quoted = !!spoken && !concept.scenes.some((s) => isPlaceholderCopy(s.onScreenText) && !plain(spoken).includes(plain(s.onScreenText!)));
       problems.push(...blueprintProblems(concept, target, caps).filter((p) => !(shortFilm && p.startsWith('Only ')) && !(spoken && p.includes('cannot be spoken')) && !(quoted && p.startsWith('Placeholder copy'))));
-      if (spoken) problems.push(...wordForWord(concept, spoken));
+      if (spoken) problems.push(...wordForWord(concept.scenes, spoken));
       // The crew cuts on the voiced words (timing/words.json), so a film with no narration cannot be timed; a silent scene is fine.
       if (!concept.scenes.some((s) => String(s.narration ?? '').trim())) problems.push('No scene has narration: a crew film is cut on its voiced lines, so give at least one scene a narration line.');
     }
@@ -64,8 +64,8 @@ function readDirection(dir: string, target: number, caps: Capabilities, spoken?:
 }
 
 /** The scenes' narration must be the recording's words: each line is cut out of it by what it says. */
-function wordForWord(concept: CreativeConcept, spoken: string): string[] {
-  const want = plain(spoken), got = plain(concept.scenes.map((s) => s.narration ?? '').join(' '));
+export function wordForWord(scenes: { narration?: string }[], spoken: string): string[] {
+  const want = plain(spoken), got = plain(scenes.map((s) => s.narration ?? '').join(' '));
   if (want === got) return [];
   let i = 0;
   while (i < want.length && want[i] === got[i]) i++;
@@ -75,9 +75,12 @@ function wordForWord(concept: CreativeConcept, spoken: string): string[] {
   return [`The scenes' narration is not the recording word for word; it first differs at "${at < 0 ? 'the end of the recording' : [...spoken].slice(Math.max(0, at - 20), at + 40).join('')}". Use every word of recording.text once, in order.`];
 }
 
-const RECORDING_RULE = 'The film is cut to this finished recording, and its words are the narration. Give the scenes the text in order as their narration, word for word, with nothing added, left out or reworded, split between sentences or at a pause. A scene lasts as long as its part takes to say; together they run durationSec.';
+const RECORDING_RULE = 'The film is cut to this finished recording, and its words are the narration. Give the scenes the text in order as their narration, word for word, with nothing added, left out or reworded, split between sentences or at a pause. A scene lasts as long as its part takes to say; together they run durationSec. `lines` says when each part is spoken: take the scene lengths from it.';
 
 const targetOf = (s: ProjectSettings) => (s.targetDurationSec > 0 ? s.targetDurationSec : 30);
+
+/** What every later role is told of the person's wishes and the director's plan. A film from before this was kept has no `details`. */
+export const filmIntent = (concept: any): { details?: string; treatment?: string } => ({ details: concept?.details, treatment: concept?.treatment });
 
 /** Runs the director and returns the concept stage's outputs. A failed director (after its one retake) fails the stage; a usage limit propagates. */
 export async function crewConcept(ec: ExecCtx, deps: RunnerDeps = {}): Promise<StageOutcome> {
@@ -86,10 +89,11 @@ export async function crewConcept(ec: ExecCtx, deps: RunnerDeps = {}): Promise<S
   const caps = { ...await ideaCapabilities(ec), ...(recording ? { tts: 'the person\'s own recording' } : {}) };
   const brand = await brandFor(ec.ctx, ec.production);
   const target = recording?.durationSec ?? targetOf(settings);
+  const details = briefBlock(settings, brand);
   const brief = {
     settings: { aspect: settings.aspect, resolution: settings.resolution, fps: settings.fps, language: settings.language },
     targetDurationSec: target, durationRangeSec: [Math.round(target * 0.7), Math.round(target * 1.3)],
-    brief: briefBlock(settings, brand), capabilities: caps, brand, feedback: await stageFeedback(ec),
+    brief: details, capabilities: caps, brand, feedback: await stageFeedback(ec),
     presets: presetMenu(), shape: SHAPE,
     ...(recording ? { recording: { ...recording, rule: RECORDING_RULE } } : {}),
   };
@@ -104,7 +108,7 @@ export async function crewConcept(ec: ExecCtx, deps: RunnerDeps = {}): Promise<S
   if (!concept) throw new Error(`The director's ${BLUEPRINT} is not in the film folder.`);
   const files: FileRef[] = res.files;
   return {
-    outputs: { ...concept, capabilities: caps, problems: [], model: ROLES.director.model, costUsd: res.costUsd, treatment, benchmark, files },
+    outputs: { ...concept, capabilities: caps, problems: [], model: ROLES.director.model, costUsd: res.costUsd, treatment, benchmark, details, files },
     reasoning: `Director: ${res.manifest?.summary ?? 'blueprint written'} (${res.takes} take${res.takes === 1 ? '' : 's'}).`,
   };
 }

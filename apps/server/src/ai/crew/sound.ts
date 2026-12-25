@@ -14,6 +14,7 @@ import { filmDir, ownedFiles, storeFiles } from './film';
 import { mixStems, SFX_DIR, sfxFile, type Mix, type SoundTable } from './mixer';
 import { runRole, type RoleCheck, type RunnerDeps } from './runner';
 import { parseTimeline, type FilmTimeline } from './timeline';
+import { filmIntent } from './director';
 
 /**
  * The sound stage (film-crew spec §6): the sound role writes `audio/sound.json`; its check makes the effects itself
@@ -222,7 +223,7 @@ export async function crewSound(ec: ExecCtx, deps: SoundDeps = {}): Promise<Stag
     try { const e = JSON.parse(fs.readFileSync(path.join(film, `assets/scene-${scene}/events.json`), 'utf8')); return { scene, events: Array.isArray(e) ? e : [] }; } catch { return { scene, events: [] }; }
   });
   const inputs = ['timeline.json', 'timing/words.json', 'audio/score.wav', ...sceneFiles.map((n) => `assets/scene-${n}/events.json`), 'cues.json'].filter((f) => fs.existsSync(path.join(film, f)));
-  const brief = { durationSec: tl.durationSec, fps: tl.fps, events, feedback: await stageFeedback(ec),
+  const brief = { ...filmIntent(ec.upstream.concept), durationSec: tl.durationSec, fps: tl.fps, events, feedback: await stageFeedback(ec),
     ...(decided.length ? { decided: {
       note: 'The person already decided on these effects. The approved ones are kept for you: design around them and do not repeat them. Do not bring back the removed ones.',
       effects: decided.map((d) => ({ decision: d.decision, effect: d.label, layer: d.layer, t: d.atSec, dur: d.durationSec })),

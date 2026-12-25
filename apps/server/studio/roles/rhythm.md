@@ -17,6 +17,7 @@ You make the film's timeline and its score, in this folder and nowhere else. `br
 - Times are film seconds. `timeline.lines[k]` is `timing/words.json` line k: keep the voice's order, never reorder.
 - A word's film time is its line's `start` plus its offset in `words.json`. You place lines; you never stretch or edit the voice audio.
 - `hits` kinds: `cut`, `accent`, `reveal`, `word`. A `cut`, `accent` or `reveal` hit lands within one frame of a beat (a section's beats at its bpm). A `word` hit names its word (`"word":"w3"`) and sits within one frame of that word's film time.
+- `brief.json`'s `details` is what the client asked for and `treatment` is the director's plan: its pace, breath and score shape are what you put on the timeline.
 - Pick the tempo and the pauses between lines so key words land on beats. Vary the pace: alternate fast and slow, one acceleration or deceleration, one breath (`DIRECTOR.md` §7). At least two `silences`, before the turn or the peak.
 - Don't cut on every beat. Leave time to see.
 

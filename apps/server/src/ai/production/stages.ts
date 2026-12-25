@@ -21,7 +21,7 @@ import { briefBlock, proposeConcept, reviseScenes } from '../creative';
 import { classifyIntake, isMusicSummary, type AssetSummary, type IntakeResult } from '../intake';
 import { ideaVisuals } from './ideaVisuals';
 import { recipeFor } from './recipes';
-import { linesOnCut, placeOwnBroll, planCutaways, sourceCutaways, tidyCutaways } from './broll';
+import { linesOnCut, placeOwnBroll, planCutaways, sourceCutaways, tidyCutaways, type Line } from './broll';
 import { graphicsPrompt, tidyGraphics, type GraphicItem } from './graphics';
 import { planSfxCues, type CueShot } from './sfxCues';
 import { decidedItems, liveItems, mergeItems, openSlots, readItems, type StageItem } from '@cutroom/shared';
@@ -30,7 +30,7 @@ import { adoptedGrade } from '../../render/grade';
 import { renderPreview } from './preview';
 import { engagementIssues, engagementMisses, measureEngagement, type EngagementReport } from './engagement';
 import { ideaQc } from './ideaQc';
-import { crewConcept } from '../crew/director';
+import { crewConcept, wordForWord } from '../crew/director';
 import { crewRhythm } from '../crew/rhythm';
 import { crewDesign } from '../crew/design';
 import { crewVisuals } from '../crew/visuals';
@@ -302,22 +302,26 @@ const sync: StageExecutor = async (ec) => {
 const CREW_RECORDING_MAX_SEC = 180;
 const spokenAudio = (list: AssetRow[]) => list.filter((a) => a.kind === 'audio' && a.status === 'ready' && a.role !== 'sfx' && !isMusicAsset(a));
 
-/** Whether the crew can make the film of this project's audio: one spoken recording, no track of the person's own to score it, and a transcriber. */
-export async function crewCanFilm(ctx: Ctx, providers: Providers, projectId: string): Promise<boolean> {
+/** Why the crew cannot make the film of this project's audio; null when it can: one spoken recording, no track of the person's own to score it, and a transcriber. */
+export async function crewCannotFilm(ctx: Ctx, providers: Providers, projectId: string): Promise<string | null> {
   const made = await madeByStages(ctx, projectId);
   const audio = (await assets(ctx, projectId)).filter((a) => a.kind === 'audio' && !made.has(a.id));
   const sec = Number(audio[0]?.metadata?.duration) || 0;
-  return audio.length === 1 && spokenAudio(audio).length === 1 && sec > 0 && sec <= CREW_RECORDING_MAX_SEC && !!providers.transcription && !!ctx.cfg.whisperPython;
+  if (audio.length !== 1) return `it films one recording, and there are ${audio.length} audio files${spokenAudio(audio).length > 1 ? ' (only the first one spoken is used)' : ''}`;
+  if (spokenAudio(audio).length !== 1 || !(sec > 0)) return 'the file is not a finished spoken recording';
+  if (sec > CREW_RECORDING_MAX_SEC) return `the recording is ${Math.ceil(sec / 60)} minutes long, and it films up to ${CREW_RECORDING_MAX_SEC / 60}`;
+  return providers.transcription && ctx.cfg.whisperPython ? null : 'it needs Whisper transcription, which is not set up';
 }
 
 /** The finished recording a crew film is made from, and what it says. Null for a film from an idea. */
-export async function filmRecording(ec: ExecCtx): Promise<{ durationSec: number; text: string } | null> {
+export async function filmRecording(ec: ExecCtx): Promise<{ durationSec: number; text: string; lines: Line[] } | null> {
   if (ec.production.scenario !== 'audio_only') return null;
   const made = await madeByStages(ec.ctx, ec.production.project_id);
   const a = spokenAudio(await assets(ec.ctx, ec.production.project_id)).find((x) => !made.has(x.id));
-  const text = ((a && (await transcriptsFor(ec.ctx, ec.production.project_id)).get(a.id)) ?? []).map((s) => s.text.trim()).join(' ').trim();
+  const lines = ((a && (await transcriptsFor(ec.ctx, ec.production.project_id)).get(a.id)) ?? []).map((s) => ({ start: s.start, end: s.end, text: s.text.trim() }));
+  const text = lines.map((s) => s.text).join(' ').trim();
   if (!a || !text) throw new Error('The recording this film is made from is gone, or nothing is said in it.');
-  return { durationSec: Number(a.metadata?.duration) || 0, text };
+  return { durationSec: Number(a.metadata?.duration) || 0, text, lines };
 }
 
 /** What an idea-only production can make on this machine right now (the blueprint is planned against it). */
@@ -400,6 +404,9 @@ async function revisedScenes(ec: ExecCtx, scenes: any[], focus: 'script' | 'stor
   const res = await reviseScenes(ec.providers.claude, { settings, brand: await brandFor(ec.ctx, ec.production), concept: c, scenes, feedback, focus, scenario: ec.production.scenario }, ec.signal);
   // Never hand back the same version as if the feedback had been applied.
   if (!res.ok) throw new Error(`Could not apply your feedback: ${res.reason}`);
+  const recording = isCrew(ec.production) ? await filmRecording(ec) : null;
+  const lost = recording ? wordForWord(res.scenes, recording.text) : [];
+  if (lost.length) throw new Error(`Could not apply your feedback without losing words of your recording. ${lost[0]} Run this again, or word the change differently.`);
   return { scenes: res.scenes, revised: feedback.length };
 }
 
@@ -1013,8 +1020,7 @@ const broll: StageExecutor = async (ec) => {
   const list = await assets(ec.ctx, pid);
   const main = arollClips(list);
   // Cutaways land on spoken lines, mapped from source time onto the rough cut (every main clip whole when there is none).
-  const ranges = cutRanges(ec.upstream.roughcut) ?? main.map((v) => ({ assetId: v.id, start: 0, end: Number(v.metadata?.duration ?? 0) }));
-  const lines = linesOnCut(await transcriptsFor(ec.ctx, pid), ranges);
+  const { cutSec, lines } = await spokenCut(ec);
   // The person's own B-roll comes first, placed on the lines it matches; stock is only searched when they uploaded none.
   const mainIds = new Set(main.map((v) => v.id));
   const made = await madeByStages(ec.ctx, ec.production.project_id);
@@ -1025,7 +1031,6 @@ const broll: StageExecutor = async (ec) => {
     `SELECT a.*, v.data AS vision FROM assets a LEFT JOIN analysis_results v ON v.asset_id=a.id AND v.kind='vision' AND v.source='real'
       WHERE a.project_id=$1 AND a.deleted_at IS NULL AND a.status='ready' AND a.kind IN ('video','image') AND a.role='broll' ORDER BY a.created_at`, [pid]))
     .filter((a) => !mainIds.has(a.id) && !made.has(a.id));
-  const cutSec = ranges.reduce((t, r) => t + (r.end - r.start), 0);
   const shown = readItems('broll', ec.stage.outputs).filter((i) => i.decision !== 'removed') as (StageItem & { line?: string; query?: string })[];
   const context = [
     `The step: B-roll cutaways over a ${cutSec.toFixed(1)} s cut. Each covers the picture for 0.5 to 6 s; the voice goes on under it. They never overlap.`,
@@ -1087,19 +1092,55 @@ const broll: StageExecutor = async (ec) => {
   }
 };
 
+/** The clean recordings the cut uses, each with its offset (audio time = video time + offset). */
+async function cleanAudio(ec: ExecCtx, list: AssetRow[], footage: AssetRow[]): Promise<{ id: string; videoAssetId: string; audioAsset: AssetRow; offsetSec: number }[]> {
+  const recs = await ec.ctx.db.query<{ id: string; video_asset_id: string; audio_asset_id: string; offset_ms: number }>(
+    `SELECT id, video_asset_id, audio_asset_id, offset_ms FROM sync_records WHERE project_id=$1 AND video_asset_id = ANY($2::uuid[])
+        AND ($3 OR approved OR method='manual' OR (detail->>'usable')::boolean)`,
+    // A lone clip has always taken the offset that was approved, found or not; of several, only the matched ones do.
+    [ec.production.project_id, footage.map((f) => f.id), footage.length === 1]);
+  return recs.flatMap((r) => {
+    const audioAsset = list.find((a) => a.id === r.audio_asset_id);
+    return audioAsset ? [{ id: r.id, videoAssetId: r.video_asset_id, audioAsset, offsetSec: r.offset_ms / 1000 }] : [];
+  });
+}
+
+/** The cut as compose will lay it, and what is said on it: a synced clip keeps only the part its clean audio covers and speaks that audio's words. */
+async function spokenCut(ec: ExecCtx): Promise<{ ranges: CutRange[]; cutSec: number; lines: Line[] }> {
+  const list = await assets(ec.ctx, ec.production.project_id);
+  const main = arollClips(list);
+  const transcripts = await transcriptsFor(ec.ctx, ec.production.project_id);
+  const sync = ec.production.scenario === 'video_plus_audio' ? await cleanAudio(ec, list, main) : [];
+  let ranges = cutRanges(ec.upstream.roughcut) ?? main.map((v) => ({ assetId: v.id, start: 0, end: Number(v.metadata?.duration ?? 0) }));
+  for (const s of sync) {
+    const long = Number(s.audioAsset.metadata?.duration) || Infinity;
+    ranges = ranges.map((r) => (r.assetId === s.videoAssetId ? { ...r, start: Math.max(r.start, -s.offsetSec), end: Math.min(r.end, long - s.offsetSec) } : r)).filter((r) => r.end > r.start);
+    const said = transcripts.get(s.audioAsset.id);
+    if (said?.length) transcripts.set(s.videoAssetId, said.map((x) => ({ ...x, start: x.start - s.offsetSec, end: x.end - s.offsetSec })));
+  }
+  const cutSec = ranges.reduce((t, r) => t + (r.end - r.start), 0);
+  const lines = linesOnCut(transcripts, ranges);
+  const voice = !lines.length && !sync.length ? list.find((a) => a.id === ec.upstream.voiceover?.assetId) : undefined;
+  if (!voice) return { ranges, cutSec, lines };
+  // Footage nobody speaks in: the narration runs over it from the start. A made voice has no transcript, so its lines are spread over its length.
+  const say = voicedText(ec.upstream.voiceover);
+  const heard = transcripts.get(voice.id) ?? spread(((ec.upstream.concept?.scenes ?? []) as any[]).map((s) => say(String(s.narration ?? '')).trim()).filter(Boolean), 0, Number(voice.metadata?.duration) || 0);
+  return { ranges, cutSec, lines: heard.filter((l) => l.start < cutSec).map((l) => ({ start: l.start, end: Math.min(l.end, cutSec), text: l.text })) };
+}
+
 /** Titles, name straps, key points and the call to action over footage, from the brief and what is said. */
 async function footageGraphics(ec: ExecCtx): Promise<StageOutcome> {
   const none = (why: string): StageOutcome => ({ outputs: { titles: [], items: [] }, reasoning: why });
   const { settings } = await projectFrame(ec.ctx, ec.production.project_id);
   const brand = await brandFor(ec.ctx, ec.production);
-  const ranges = cutRanges(ec.upstream.roughcut) ?? arollClips(await assets(ec.ctx, ec.production.project_id)).map((v) => ({ assetId: v.id, start: 0, end: Number(v.metadata?.duration ?? 0) }));
-  const cutSec = ranges.reduce((t, r) => t + (r.end - r.start), 0);
-  const lines = linesOnCut(await transcriptsFor(ec.ctx, ec.production.project_id), ranges);
-  const details = [settings.objective, settings.brief, settings.mustInclude, brand?.name, brand?.notes].filter((s) => s?.trim()).join('\n');
+  const { cutSec, lines } = await spokenCut(ec);
+  const feedback = await stageFeedback(ec);
+  // What a graphic may state: the person's own words, what they asked for since, and what is said. Not what they want avoided.
+  const details = [settings.objective, settings.audience, settings.brief, settings.mustInclude, settings.reference, brand?.name, brand?.notes, brand?.references, ...feedback].filter((s) => s?.trim()).join('\n');
   if (!details && !lines.length) return none('No on-screen graphics: nothing is said in the footage and the brief is empty. Add the details to the brief and run this stage again.');
   if (!ec.providers.claude) return none('No on-screen graphics: planning them needs Claude Code, which is not available.');
   const { data, result } = await ec.providers.claude.runJson(
-    graphicsPrompt({ brief: briefBlock(settings, brand), lines, cutSec, feedback: await stageFeedback(ec), previous: ec.stage.outputs?.items }),
+    graphicsPrompt({ brief: briefBlock(settings, brand), lines, cutSec, feedback, previous: ec.stage.outputs?.items }),
     { model: 'claude-opus-5-6', timeoutMs: 240_000, signal: ec.signal });
   const plan = tidyGraphics(data, cutSec, `${details}\n${lines.map((l) => l.text).join('\n')}`);
   if (!plan) return none(`No on-screen graphics: ${result.error || 'Claude Code returned no usable plan'}. Run this stage again to retry.`);
@@ -1123,6 +1164,9 @@ const captions: StageExecutor = async (ec) => {
   const hasTranscript = (await ec.ctx.db.query<{ n: number }>(
     `SELECT count(*)::int AS n FROM transcripts t JOIN assets a ON a.id=t.asset_id WHERE a.project_id=$1`, [ec.production.project_id]))[0]?.n ?? 0;
   const narration = (ec.upstream.script?.lines ?? ec.upstream.concept?.scenes ?? []) as any[];
+  // A person's recording says its own words: the concept's invented narration must never be captioned over it.
+  const recorded = ec.production.scenario === 'audio_only' && ec.production.config?.intake?.audioContent !== 'music';
+  if (recorded && !hasTranscript) return { outputs: { from: 'none' }, reasoning: 'No captions: the recording has no transcript. Set up transcription or import an SRT/VTT file, then run this stage again.' };
   const from = hasTranscript ? 'transcript' : narration.length ? 'narration' : 'none';
   return { outputs: { from }, reasoning: from === 'none' ? 'No speech or narration to caption.' : `Captions will be built from the ${from}.` };
 };
@@ -1231,7 +1275,7 @@ const compose: StageExecutor = async (ec) => {
   // Scenario-specific audio sources.
   let primaryAudio: AssetRow | null = null;
   let audioIsSpeech = false;
-  const sync: { videoAssetId: string; audioAsset: AssetRow; offsetSec: number }[] = [];
+  const sync: Awaited<ReturnType<typeof cleanAudio>> = [];
   let voiceover: AssetRow | null = null;
 
   if (scenario === 'audio_only') {
@@ -1242,17 +1286,9 @@ const compose: StageExecutor = async (ec) => {
     audioIsSpeech = content ? ['narration', 'podcast', 'mixed'].includes(content) : true;
   }
   if (scenario === 'video_plus_audio') {
-    const recs = await ec.ctx.db.query<{ id: string; video_asset_id: string; audio_asset_id: string; offset_ms: number }>(
-      `SELECT id, video_asset_id, audio_asset_id, offset_ms FROM sync_records WHERE project_id=$1 AND video_asset_id = ANY($2::uuid[])
-          AND ($3 OR approved OR method='manual' OR (detail->>'usable')::boolean)`,
-      // A lone clip has always taken the offset that was approved, found or not; of several, only the matched ones do.
-      [ec.production.project_id, footage.map((f) => f.id), footage.length === 1]);
+    sync.push(...await cleanAudio(ec, list, footage));
     // The production's sync stage was approved to reach compose, so mark the records approved for QC too.
-    await ec.ctx.db.query('UPDATE sync_records SET approved=true WHERE id = ANY($1::uuid[])', [recs.map((r) => r.id)]);
-    for (const r of recs) {
-      const audioAsset = list.find((a) => a.id === r.audio_asset_id);
-      if (audioAsset) sync.push({ videoAssetId: r.video_asset_id, audioAsset, offsetSec: r.offset_ms / 1000 });
-    }
+    await ec.ctx.db.query('UPDATE sync_records SET approved=true WHERE id = ANY($1::uuid[])', [sync.map((r) => r.id)]);
   }
   if (scenario === 'video_only' || scenario === 'idea_only') {
     // The voiceover stage's choice first: an earlier take of the narration is still in the project.

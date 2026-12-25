@@ -16,6 +16,7 @@ You put the film together, in this folder and nowhere else. `brief.json` has the
 | `node helper.mjs transitions` | checks `out/manifest.json`'s `seams` against the transition grammar, as JSON |
 
 ## Rules
+- `brief.json`'s `details` is what the client asked for and `treatment` is the director's plan: the seams follow its transition grammar and pace.
 - `index.html` mounts the scenes in order and sets the seams. Place a seam on each `cut` hit of `timeline.json`. Nothing is built twice: don't redraw a scene.
 - Transitions are one consistent grammar designed in the medium: 3 to 5 different kinds, at most a third of the seams hard cuts, never a crossfade between scenes, no black frames. A seam is `{ "after": <scene>, "kind": "…", "at": <film seconds> }`.
 - Captions from the words in `timeline.json`: group them, open each at or before its first word and close at or after its last. Keep them in the bottom band, inside the safe area, in the design's caption style. Don't cover the subject.

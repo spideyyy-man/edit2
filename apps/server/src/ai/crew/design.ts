@@ -8,6 +8,7 @@ import type { ExecCtx, StageOutcome } from '../production/engine';
 import { stageFeedback } from '../production/stages';
 import { filmDir, ownedFiles, storeFiles, type FileRef } from './film';
 import { runRole, type RoleCheck, type RunnerDeps } from './runner';
+import { filmIntent } from './director';
 
 /**
  * The design stage (film-crew spec §6): `buildDesign` writes the film's `design.md`, `fonts.css` and `assets/fonts/`
@@ -15,7 +16,7 @@ import { runRole, type RoleCheck, type RunnerDeps } from './runner';
  * frames, which the check requires to be PNGs of exactly the film's size.
  */
 
-const FRAMES = [1, 2, 3].map((n) => `frames/style-${n}.png`);
+export const FRAMES = [1, 2, 3].map((n) => `frames/style-${n}.png`);
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 /** Not 'broll': the b-roll stage treats every 'broll' asset as the person's own upload and skips its stock search. */
 const ASSET_ROLE = 'style-frame';
@@ -80,7 +81,7 @@ export async function crewDesign(ec: ExecCtx, deps: RunnerDeps = {}): Promise<St
   const film = filmDir(ec.ctx.cfg, ec.production.id);
   const brand = await brandFor(ec.ctx, ec.production);
   const design = await buildFilmDesign(ec, film, brand);
-  const brief = { mode: ec.upstream.concept?.mode ?? 'explainer', brand, feedback: await stageFeedback(ec) };
+  const brief = { ...filmIntent(ec.upstream.concept), mode: ec.upstream.concept?.mode ?? 'explainer', brand, feedback: await stageFeedback(ec) };
   const res = await runRole(ec, { role: 'designer', brief, inputs: ['design.md', 'fonts.css', 'assets/fonts', 'brief/blueprint.json', 'timeline.json'], width, height }, designCheck(width, height), deps);
   if (!res.ok) throw new Error(res.reason ?? 'The designer failed.');
   // The check passed on the job folder's copy; the frames are ingested from the film folder they were copied into.

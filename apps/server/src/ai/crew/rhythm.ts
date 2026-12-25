@@ -11,6 +11,7 @@ import { stageFeedback } from '../production/stages';
 import { filmDir, ownedFiles, storeFiles } from './film';
 import { runRole, type RoleCheck, type RunnerDeps } from './runner';
 import { parseTimeline, type FilmTimeline, type WordsFile } from './timeline';
+import { filmIntent } from './director';
 
 /**
  * The rhythm stage (film-crew spec §6): the rhythm role writes `timeline.json`, `audio/score.json` and a sampled
@@ -154,7 +155,7 @@ export async function crewRhythm(ec: ExecCtx, deps: RunnerDeps = {}): Promise<St
   const cfg = ec.ctx.cfg;
   const { settings, width, height } = await projectFrame(ec.ctx, ec.production.project_id);
   const concept = ec.upstream.concept ?? {};
-  const brief = { fps: settings.fps, musicDirection: concept.musicDirection ?? '', score: concept.score ?? null, feedback: await stageFeedback(ec) };
+  const brief = { ...filmIntent(ec.upstream.concept), fps: settings.fps, musicDirection: concept.musicDirection ?? '', score: concept.score ?? null, feedback: await stageFeedback(ec) };
   const film = filmDir(cfg, ec.production.id);
   const scenes = (JSON.parse(fs.readFileSync(path.join(film, 'brief/blueprint.json'), 'utf8')) as { scenes?: { durationSec?: unknown }[] }).scenes ?? [];
   const fit: Fit = { fps: settings.fps, scenes: scenes.length, plannedSec: scenes.reduce((a, s) => a + (Number(s?.durationSec) || 0), 0) };

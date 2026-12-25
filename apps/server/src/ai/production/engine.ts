@@ -469,7 +469,7 @@ export function consumingStages(role: string): string[] {
       return ['broll', 'compose', 'qc', 'export'];
     // Primary footage / speech feeds everything that reads the footage.
     default:
-      return ['analyze', 'transcribe', 'sync', 'roughcut', 'broll', 'captions', 'compose', 'qc', 'export'];
+      return ['analyze', 'transcribe', 'sync', 'roughcut', 'broll', 'graphics', 'captions', 'sound', 'compose', 'qc', 'export'];
   }
 }
 

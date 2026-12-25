@@ -263,7 +263,7 @@ export async function reviseScenes(ctl: ClaudeController | null, input: ReviseIn
     `Narrative: ${input.concept.narrative ?? ''}`,
     `Tone and style: ${input.concept.toneAndStyle ?? ''}`,
     '',
-    `Current scenes (JSON):\n${JSON.stringify(input.scenes).slice(0, 12_000)}`,
+    `Current scenes (JSON):\n${JSON.stringify(input.scenes).slice(0, 60_000)}`,
     feedbackBlock(input.feedback),
     '',
     craftFor('storyboard', input.scenario ?? 'idea_only', input.concept.mode),

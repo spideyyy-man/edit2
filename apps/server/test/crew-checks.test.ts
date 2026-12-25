@@ -270,6 +270,12 @@ describe('every spoken word is seen', () => {
     expect(check([...good, ev(3, 'x', 'w9')])).toContain('w9');
     expect(check([ev(1, 'fade', 'w0'), ev(1.4, 'fade', 'w1'), ev(1.8, 'fade', 'w2'), ev(2.2, 'fade', 'w3'), ev(2.6, 'fade', 'w4')])).toContain('same move');
   });
+  it('does not let one event stand for small words far from it', () => {
+    const far = { lines: [{ line: 0, scene: 0, durationSec: 2, text: '', words: [['Mountains', 0], ['sea', 0.5], ['ice', 1.5]].map(([text, start], i) => ({ id: `w${i}`, text, start, end: (start as number) + 0.3 })) }] } as any;
+    const p = wordHooks([ev(1, 'peaks rise', 'w0', 'w1', 'w2')], film, far, 0, 4).problems.join(' ');
+    expect(p).toContain('"ice" (w2, 2.50 s)');
+    expect(p).not.toContain('"sea"');
+  });
   it('asks only for the words said while the scene is on', () => {
     expect(check(good.slice(0, 2), 0, 2)).toBe('');
     expect(wordHooks([], film, said, 3, 4).ok).toBe(true);

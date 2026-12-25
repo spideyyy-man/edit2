@@ -15,6 +15,8 @@ import { crewSound, type SoundDeps } from './sound';
 import { liveItems } from '@cutroom/shared';
 import { plain } from './voice';
 import { crewVisuals, type VisualsDeps } from './visuals';
+import { filmIntent } from './director';
+import { sceneWords } from '../../../studio/checks.mjs';
 
 /**
  * The final check (film-crew spec §6): the preview of the saved timeline is reviewed once by the final-check role, its findings go
@@ -65,6 +67,12 @@ const reviewCheck: RoleCheck = async (dir, manifest) => {
 const describe = (f: Finding) => `${f.owner}${f.target ? ` (${f.target})` : ''}: ${f.note}`;
 const key = (f: Finding) => `${f.owner}|${f.scene ?? ''}|${f.target}|${f.note}`;
 
+/** Every voiced word with its film time, for the reviewer to hold against the picture. */
+function spokenWords(film: string, end: number): { text: string; t: number }[] {
+  const read = (f: string) => JSON.parse(fs.readFileSync(path.join(film, f), 'utf8'));
+  try { return sceneWords(read('timeline.json'), read('timing/words.json'), 0, end).map(({ text, t }) => ({ text, t: Math.round(t * 100) / 100 })); } catch { return []; }
+}
+
 /** Runs the final check and its fix round. A usage limit propagates; any other fix-round failure is a warning and the round goes on. */
 export async function crewQc(ec: ExecCtx, deps: QcDeps): Promise<StageOutcome> {
   const { waitForJobs, baseIssues = [], renderPreview: render = renderPreview, visuals = crewVisuals, edit = crewEdit, sound = crewSound, ...runner } = deps;
@@ -96,7 +104,7 @@ export async function crewQc(ec: ExecCtx, deps: QcDeps): Promise<StageOutcome> {
     const effects = Array.isArray(upstream.sound?.cues) ? liveItems('sound', upstream.sound).length : (() => { try { return (JSON.parse(fs.readFileSync(path.join(film, 'audio/sound.json'), 'utf8')).rows as { source?: unknown }[]).filter((r) => r?.source === 'synth' || r?.source === 'found').length; } catch { return null; } })();
     if (effects !== null && preview.duration > 0) eng.sfxPerMin = effects / (preview.duration / 60);
     const inputs = ['out/film.mp4', PREVIEW, 'timeline.json', 'cues.json', 'audio/sound.json', 'brief/blueprint.json'].filter((f) => fs.existsSync(path.join(film, f)));
-    const brief = { durationSec: preview.duration, targetSec: target, renderChecks: preview.checks, engagement: eng };
+    const brief = { ...filmIntent(ec.upstream.concept), durationSec: preview.duration, targetSec: target, words: spokenWords(film, preview.duration), renderChecks: preview.checks, engagement: eng };
     const res = await runRole(ec, { role: 'final-check', brief, inputs, width, height }, reviewCheck, runner);
     // No take ran (no local Claude, a refused preflight, a cancelled run): the environment, not the film, so the stage fails and can be retried.
     if (!res.ok && res.takes === 0) throw new Error(`The final check could not run: ${res.reason ?? 'the reviewer did not run'}`);

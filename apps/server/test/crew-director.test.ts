@@ -119,7 +119,7 @@ describe('crewConcept', () => {
     const said = JSON.parse(fs.readFileSync(path.join(DEFAULT, 'director/brief/blueprint.json'), 'utf8')).scenes.map((s: any) => s.narration ?? '').join(' ');
     const r = await crewConcept(film(said.toUpperCase()), { where: 'fake' }); // case and punctuation are the transcriber's
     expect(r.outputs.capabilities).toMatchObject({ tts: "the person's own recording" });
-    expect(briefs[0]).toMatchObject({ targetDurationSec: 8, recording: { durationSec: 8, rule: expect.stringContaining('word for word') } });
+    expect(briefs[0]).toMatchObject({ targetDurationSec: 8, recording: { durationSec: 8, lines: [{ start: 0, end: 8 }], rule: expect.stringContaining('word for word') } });
     await expect(crewConcept(film(`${said} And one more thing.`), { where: 'fake' })).rejects.toThrow(/not the recording word for word; it first differs at ".*And one more/);
     // A stock phrase the person really says is theirs.
     const phrase = takes((bp) => { bp.scenes[0].narration += ' Why it matters.'; }, () => {});

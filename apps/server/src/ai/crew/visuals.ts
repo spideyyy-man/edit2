@@ -18,6 +18,8 @@ import { shotHash } from '../production/ideaVisuals';
 import { filmDir, ownedFiles, storeFiles } from './film';
 import { runRole, type RoleCheck, type RoleManifest, type RunnerDeps } from './runner';
 import { parseTimeline, type FilmTimeline, type WordsFile } from './timeline';
+import { filmIntent } from './director';
+import { FRAMES } from './design';
 
 /**
  * The visuals stage (film-crew spec §6): per scene, in order, a picture researcher (deterministic: stock footage or a
@@ -117,7 +119,7 @@ function sceneCheck(ec: ExecCtx, o: { n: number; start: number; length: number; 
         measures.longestStillSec = worst.end - worst.start;
         if (worst.end - worst.start > STILL_MAX_SEC) problems.push(`The preview is frozen from ${worst.start.toFixed(1)} s to ${worst.end.toFixed(1)} s (${(worst.end - worst.start).toFixed(1)} s); nothing may hold still for more than ${STILL_MAX_SEC} s. Keep something moving.`);
         // The manifest can claim an event the picture does not show: no word may be said over a frozen frame.
-        const dead = sceneWords(o.tl, o.words, o.start, o.start + o.length).filter((w) => worst.spans.some((x) => w.t - o.start > x.start && w.t - o.start + WORD_SHOWS_WITHIN < x.end));
+        const dead = sceneWords(o.tl, o.words, o.start, o.start + o.length).filter((w) => w.strong && worst.spans.some((x) => w.t - o.start > x.start && w.t - o.start + WORD_SHOWS_WITHIN < x.end));
         if (dead.length) unseen.push(`The picture is frozen while these words are said: ${dead.map((w) => `"${w.text}" (${w.t.toFixed(2)} s)`).join(', ')}. Show each word as it is spoken.`);
       } catch (e) {
         if (ec.signal.aborted) throw e;
@@ -189,7 +191,7 @@ export async function crewVisuals(ec: ExecCtx, deps: VisualsDeps = {}): Promise<
       n, entry: scenes[n], previous: scenes[n - 1] ?? null, next: scenes[n + 1] ?? null, start, length, size: [width, height],
       section: tl.sections.filter((s) => s.scene === n), hits: tl.hits.filter((h) => h.scene === n), words: voiced.lines.filter((l) => l.scene === n),
       design: sha(path.join(film, 'design.md')), previousComposition: n ? sha(path.join(film, sceneFiles(n - 1)[0]!)) : null,
-      notes: notes[n] ?? null, kit: kitOf(scenes[n]),
+      intent: filmIntent(ec.upstream.concept), frames: FRAMES.filter((f) => fs.existsSync(path.join(film, f))).map((f) => sha(path.join(film, f))), notes: notes[n] ?? null, kit: kitOf(scenes[n]),
     });
   };
   /** A cached scene whose film files are still there. A fallback card is never kept: a resume tries the scene again. */
@@ -260,9 +262,9 @@ export async function crewVisuals(ec: ExecCtx, deps: VisualsDeps = {}): Promise<
     await research(n, s);
     const found = `assets/scene-${n}/found`;
     const prev = n ? [sceneFiles(n - 1)[0]!, `previews/scene-${n - 1}-last.png`] : [];
-    const inputs = ['design.md', 'fonts.css', 'assets/fonts', 'timeline.json', 'timing/words.json', 'brief/blueprint.json', ...[found, ...prev].filter((f) => fs.existsSync(path.join(film, f)) && (f !== found || hasFiles(path.join(film, f))))];
+    const inputs = ['design.md', 'fonts.css', 'assets/fonts', 'timeline.json', 'timing/words.json', 'brief/blueprint.json', ...FRAMES.filter((f) => fs.existsSync(path.join(film, f))), ...[found, ...prev].filter((f) => fs.existsSync(path.join(film, f)) && (f !== found || hasFiles(path.join(film, f))))];
     const brief = {
-      entry: s, previous: scenes[n - 1] ?? null, next: scenes[n + 1] ?? null, sceneCount: scenes.length, last: n === scenes.length - 1,
+      ...filmIntent(ec.upstream.concept), entry: s, previous: scenes[n - 1] ?? null, next: scenes[n + 1] ?? null, sceneCount: scenes.length, last: n === scenes.length - 1,
       start, durationSec: length, fps: tl.fps, section: tl.sections.filter((x) => x.scene === n), hits: tl.hits.filter((h) => h.scene === n),
       words: voiced.lines.filter((l) => l.scene === n), wordTimes: sceneWords(tl, voiced, start, start + length), found: hasFiles(path.join(film, found)) ? fs.readdirSync(path.join(film, found)) : [],
     };

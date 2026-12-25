@@ -9,10 +9,10 @@ import { cloudRoute } from '../render/cloud';
 import { mediaCapabilities } from '../providers/media';
 import {
   cancelProduction, consumingStages, createProductionRecord, decideStage, enqueueStage, firstApplicableStage, getProduction,
-  getStages, invalidateStages, isDepartment, maybeAdvance, plannedSkip, resetFrom, restoreStageVersion, resumeProduction, reviewStage, setStageMode, stageVersions, type ProductionRow, type StageRow,
+  getStages, invalidateStages, isDepartment, logEvent, maybeAdvance, plannedSkip, resetFrom, restoreStageVersion, resumeProduction, reviewStage, setStageMode, stageVersions, type ProductionRow, type StageRow,
 } from '../ai/production/engine';
 import { CREW_RECORDING_STAGES } from '../ai/production/recipes';
-import { crewCanFilm, intakeForProject, planProductionStages, regenerateSceneVisual, sceneBeingRemade } from '../ai/production/stages';
+import { crewCannotFilm, intakeForProject, planProductionStages, regenerateSceneVisual, sceneBeingRemade } from '../ai/production/stages';
 import { changeItem, type ItemChange } from '../ai/production/itemActions';
 import { SFX_KINDS } from '../media/sfxSynth';
 import { aspectForFootage } from '../ai/intake';
@@ -444,13 +444,16 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
       }
     }
     // The crew also films a finished recording; what it cannot (a long talk, several files, the person's own music) goes the editable-timeline way.
-    const recording = intake.scenario === 'audio_only' && intake.audioContent !== 'music' && await crewCanFilm(ctx, providers, projectId);
+    const talk = intake.scenario === 'audio_only' && intake.audioContent !== 'music';
+    const cannot = talk ? await crewCannotFilm(ctx, providers, projectId) : null;
+    const recording = talk && !cannot;
     const stages = planProductionStages(intake, recording ? CREW_RECORDING_STAGES : undefined);
     const [proj] = await ctx.db.query<{ name: string }>('SELECT name FROM projects WHERE id=$1', [projectId]);
     const production = await createProductionRecord(ctx, {
       projectId, title: proj?.name ?? 'Production', scenario: intake.scenario,
       config: { intake, options: {}, ...(intake.scenario === 'idea_only' || recording ? { engine: 'crew' } : {}) }, inputs: { idea }, userId, stages, approvalPreset, clientId,
     });
+    if (cannot) await logEvent(ctx, production.id, null, 'warn', `The film crew does not make this one: ${cannot}. It becomes an editable timeline with captions and fewer animated scenes instead.`);
     await maybeAdvance(ctx, providers, production);
     return (await getProduction(ctx, production.id)) ?? production;
   }

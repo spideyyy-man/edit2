@@ -11,6 +11,7 @@ import { filmDir, ownedFiles, storeFiles } from './film';
 import { runRole, type RoleCheck, type RoleManifest, type RoleRequest } from './runner';
 import { parseTimeline, type FilmTimeline } from './timeline';
 import { crewVisuals, hyperframesErrors, STILL_MAX_SEC, worstStill, type VisualsDeps } from './visuals';
+import { filmIntent } from './director';
 
 /**
  * The edit stage (film-crew spec §5.5): the editor role mounts the scenes in `index.html`, writes the captions and titles,
@@ -126,7 +127,7 @@ export async function crewEdit(ec: ExecCtx, deps: EditDeps = {}): Promise<StageO
   async function edit(critique?: string): Promise<RoleManifest> {
     const inputs = ['design.md', 'fonts.css', 'assets/fonts', 'timeline.json', 'timing/words.json', 'brief/blueprint.json', ...Array.from({ length: sceneCount }, (_, n) => [`compositions/scene-${n}.html`, `assets/scene-${n}`]).flat()]
       .filter((f) => fs.existsSync(path.join(film, f)));
-    const brief = { sceneCount, durationSec: tl.durationSec, fps: tl.fps, cuts: tl.hits.filter((h) => h.kind === 'cut').map((h) => ({ scene: h.scene, t: h.t })) };
+    const brief = { ...filmIntent(ec.upstream.concept), sceneCount, durationSec: tl.durationSec, fps: tl.fps, cuts: tl.hits.filter((h) => h.kind === 'cut').map((h) => ({ scene: h.scene, t: h.t })) };
     const res = await runRole(ec, { role: 'editor', brief, inputs, ...(critique ? { critique } : {}), width, height }, check, deps);
     costUsd += res.costUsd ?? 0;
     // No take ran (no local Claude, a refused preflight, a cancelled run): the environment, not the edit, so the stage fails and can be retried.

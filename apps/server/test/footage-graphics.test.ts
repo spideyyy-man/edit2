@@ -19,6 +19,25 @@ describe('graphics over footage', () => {
     expect(inventedParts('Fired twice', FACTS)).toEqual([]); // wording is free; figures and names are not
   });
 
+  it('reads names and figures in any script and any formatting', () => {
+    expect(inventedParts('रवि, संस्थापक', 'रवि संस्थापक', true)).toEqual([]);
+    expect(inventedParts('₹५०० की छूट', FACTS)).toEqual(['500']);
+    expect(inventedParts('₹५०० की छूट', 'Flat 500 off')).toEqual([]);
+    expect(inventedParts('1,500 cups', '1500 cups')).toEqual([]);
+    expect(inventedParts('Call 98765 43210', 'Phone: 9876543210')).toEqual([]);
+    expect(inventedParts('Call 98765 43211', 'Phone: 9876543210')).not.toEqual([]);
+    expect(inventedParts('example.com', 'Book at https://www.example.com/book')).toEqual([]);
+    expect(inventedParts('care.com', 'See bestcare.com')).toEqual(['care.com']); // part of a longer address is another address
+    expect(inventedParts('info@clinic.co', 'info@clinic.com')).toEqual(['info@clinic.co']);
+  });
+
+  it('keeps the closing line when the graphic before it runs long, and the good items beside a bad one', () => {
+    const r = tidyGraphics({ graphics: [g('point', 'We fire every cup', 25, 6), g('cta', 'Order at terracups.in today', 29.5), g('title', 'Terra', 2)] }, 30, FACTS)!;
+    expect(r.items.map((i) => i.kind)).toEqual(['point', 'cta']);
+    expect(r.items[1]!.atSec + r.items[1]!.durationSec).toBeLessThanOrEqual(30 + 1e-9);
+    expect(r.dropped.join(' ')).toContain('"Terra" (not a usable graphic)');
+  });
+
   it('keeps a readable, ordered list inside the cut and says what it left out', () => {
     const r = tidyGraphics({ graphics: [g('cta', 'Order at terracups.in', 19.8), g('hook', 'Fired twice. Built to last.', 0.2, 0.3), g('number', '50% off', 8), g('name', 'Asha Rao, founder', 3), g('point', 'Late', 40)] }, 20, FACTS)!;
     expect(r.items.map((i) => i.kind)).toEqual(['hook', 'name', 'cta']);

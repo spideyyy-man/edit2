@@ -14,6 +14,7 @@ You show the film's look in three style frames, in this folder and nowhere else.
 
 ## Rules
 - Offline only. No CDN fonts, web fonts, remote images or analytics. Use `fonts.css` and `assets/fonts/` as they are; GSAP is `assets/gsap.min.js`.
+- `brief.json`'s `details` is what the client asked for and `treatment` is the director's plan: the frames sell that film to that audience.
 - Use only the palette, the fonts and the motion personality `design.md` names: no other colours, no other typefaces. Text contrast follows `design.md`: at least 4.5:1 for body text, 3:1 for large text, against the colour it sits on. No colour on the same colour; no purple-blue gradients, glow blobs or stand-in shapes.
 - Each style frame is a still composition at exactly the film's width and height (`brief.json`: `data-width`, `data-height`), each a different take on the brief inside the given design: layout, hierarchy, the subject large, the caption band in use. Its PNG is the same size.
 - Keep the bottom 18% of every frame free of important text: captions go there.

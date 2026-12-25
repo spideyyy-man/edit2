@@ -13,6 +13,6 @@ export function textHolds(cues: { cues: Cue[] }): CheckResult;
 export function transitionGrammar(seams: Seam[]): CheckResult;
 export function captionBand(boxes: TextBox[], width: number, height: number): CheckResult;
 export function sceneHits(events: SceneEvent[], tl: FilmTimeline, scene: number): CheckResult;
-export function sceneWords(tl: FilmTimeline, words: WordsFile, start: number, end: number): { id: string; text: string; t: number }[];
+export function sceneWords(tl: FilmTimeline, words: WordsFile, start: number, end: number): { id: string; text: string; t: number; strong: boolean }[];
 export function wordHooks(events: SceneEvent[], tl: FilmTimeline, words: WordsFile, start: number, end: number): CheckResult;
 export function soundTable(sound: { rows: SoundRow[] }, tl: FilmTimeline): CheckResult;
