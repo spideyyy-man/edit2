@@ -443,7 +443,7 @@ export function registerProductionRoutes(app: FastifyInstance, ctx: Ctx, provide
         }
       }
     }
-    // The crew also films a finished recording; what it cannot (a long talk, several files, the person's own music) goes the editable-timeline way.
+    // The crew also films finished recordings; what it cannot (a long talk, the person's own music) goes the editable-timeline way.
     const talk = intake.scenario === 'audio_only' && intake.audioContent !== 'music';
     const cannot = talk ? await crewCannotFilm(ctx, providers, projectId) : null;
     const recording = talk && !cannot;

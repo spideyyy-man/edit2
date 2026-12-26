@@ -9,7 +9,7 @@ import { loadConfig } from '../src/config';
 import { run } from '../src/media/ffmpeg';
 import { piperTtsProvider, type TtsProvider } from '../src/providers/media';
 import { createProductionRecord, getStages, type ExecCtx } from '../src/ai/production/engine';
-import { voiceoverExecutor } from '../src/ai/production/stages';
+import { filmRecording, voiceoverExecutor } from '../src/ai/production/stages';
 import { alignLine, isCrew, linesInRecording } from '../src/ai/crew/voice';
 import { ingestGenerated } from '../src/ai/production/compose';
 import { filmDir, ownedFiles } from '../src/ai/crew/film';
@@ -227,6 +227,48 @@ describe('crew voice', () => {
     // A line nobody read stops the stage, naming it.
     ec.upstream = { storyboard: { scenes: [{ index: 0, narration: 'A line about something else entirely.' }] } };
     await expect(voiceoverExecutor()(ec)).rejects.toThrow('does not say line 1 ("A line about something else entirely.")');
+  }, 120_000);
+
+  it('joins several recordings in upload order, with each word at its time across the join', async () => {
+    const { ec, prod } = await setup({ engine: 'crew' }, ['The Moon pulls.', 'The sea', 'rises twice.']);
+    ec.production = { ...prod, scenario: 'audio_only' };
+    ec.providers = { ...ec.providers, transcription: { name: 'fake' } as never };
+    const add = async (name: string, hz: number, sec: number, ...ws: [string, number, number][]) => {
+      const file = path.join(ec.ctx.cfg.tmpDir, `${name}.wav`);
+      execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', `sine=frequency=${hz}:duration=${sec}`, file]);
+      const { assetId } = await ingestGenerated(ec.ctx, prod.project_id, file, name, 'voiceover');
+      const words = heard(...ws);
+      const segments = words.length ? [{ start: words[0]!.start, end: words.at(-1)!.end, text: words.map((w) => w.text).join(' '), words }] : [];
+      await ec.ctx.db.query('INSERT INTO transcripts(asset_id, provider, source, text, segments) VALUES ($1,$2,$3,$4,$5)', [assetId, 'fake', 'real', '', JSON.stringify(segments)]);
+    };
+    await add('first', 220, 3, ['the', 0.5, 0.8], ['moon', 0.8, 1.2], ['pulls', 1.2, 1.6], ['the', 2.4, 2.9]);
+    await add('nothing', 440, 2);
+    await add('second', 880, 4, ['sea', 0.2, 0.8], ['rises', 2, 2.5], ['twice', 2.5, 3]);
+    expect(await filmRecording(ec)).toMatchObject({ durationSec: 7, text: 'the moon pulls the sea rises twice', lines: [{ start: 0.5, end: 2.9 }, { start: 3.2, end: 6 }] });
+
+    const o = await voiceoverExecutor()(ec);
+    expect(o.reasoning).toContain('2 recordings in upload order ("first", "second")');
+    expect(o.reasoning).toContain('Nothing is said in "nothing"');
+    expect(o.producedAssets).toEqual([{ assetId: o.outputs.assetId, provider: 'joined-recordings', source: 'real' }]);
+    const film = filmDir(ec.ctx.cfg, prod.id);
+    const { lines } = JSON.parse(fs.readFileSync(path.join(film, 'timing/words.json'), 'utf8')) as WordsFile;
+    const at = lines.flatMap((l, k) => l.words.map((w) => [w.text, Number((o.outputs.lines[k].offset + w.start).toFixed(2))]));
+    expect(at).toEqual([['The', 0.5], ['Moon', 0.8], ['pulls.', 1.2], ['The', 2.4], ['sea', 3.2], ['rises', 5], ['twice.', 5.5]]);
+    // The sound under the words is the recording that says them: 220 Hz, then both, then 880 Hz.
+    const crossings = lines.map((l) => {
+      const pcm = execFileSync('ffmpeg', ['-v', 'error', '-i', path.join(film, `audio/voice/line-${l.line}.wav`), '-f', 's16le', '-'], { maxBuffer: 1e8 });
+      let n = 0;
+      for (let i = 2; i < pcm.length; i += 2) if ((pcm.readInt16LE(i) < 0) !== (pcm.readInt16LE(i - 2) < 0)) n++;
+      return n / l.durationSec / 2;
+    });
+    expect(Math.abs(crossings[0]! - 220)).toBeLessThan(15);
+    expect(crossings[1]!).toBeGreaterThan(300);
+    expect(crossings[1]!).toBeLessThan(800);
+    expect(Math.abs(crossings[2]! - 880)).toBeLessThan(30);
+
+    // Words the storyboard does not have (a recording added later) stop the stage; none is dropped quietly.
+    ec.upstream = { storyboard: { scenes: [{ index: 0, narration: 'The Moon pulls.' }] } };
+    await expect(voiceoverExecutor()(ec)).rejects.toThrow(/not what your recordings say/);
   }, 120_000);
 
   it('a production that is not a crew keeps today\'s output: no film folder, no word timings', async () => {

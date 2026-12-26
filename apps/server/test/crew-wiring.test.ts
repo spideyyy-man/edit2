@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { testApp, session } from './helpers';
@@ -61,7 +62,7 @@ describe('recipes', () => {
     expect(RECIPES.idea_only.engines).toEqual(['studio', 'card']);
   });
 
-  it('gives one spoken recording to the crew, and leaves a long one, or one with its own music, to the editable timeline', async () => {
+  it('gives spoken recordings to the crew, and leaves long ones, or ones with their own music, to the editable timeline', async () => {
     const { cfg } = A.ctx, { transcription } = A.providers;
     Object.assign(cfg, { whisperPython: 'python' });
     A.providers.transcription = { name: 'fake' } as never;
@@ -70,14 +71,22 @@ describe('recipes', () => {
         const p = (await call('POST', '/api/projects', { name: 'Recording' })).body.id as string;
         for (const [role, seconds] of audio)
           await A.ctx.db.query(`INSERT INTO assets(project_id, kind, role, status, name, original_name, storage_key, mime, size, sha256, metadata) VALUES ($1,'audio',$2,'ready','a','a.wav','k','audio/wav',1,$3,$4)`,
-            [p, role, `${p}${role}`, JSON.stringify({ duration: seconds, audioClass: { kind: role === 'music' ? 'music' : 'speech' } })]);
+            [p, role, crypto.randomUUID(), JSON.stringify({ duration: seconds, audioClass: { kind: role === 'music' ? 'music' : role === 'other' ? 'uncertain' : 'speech' } })]);
         const r = await call('POST', `/api/projects/${p}/productions`, {});
         expect(r.status, JSON.stringify(r.body)).toBe(200);
         expect(r.body.scenario).toBe('audio_only');
-        return { engine: r.body.config.engine, stages: (await getStages(A.ctx, r.body.id)).map((s) => s.stage_key) };
+        const [event] = await A.ctx.db.query<{ message: string }>(`SELECT message FROM production_events WHERE production_id=$1 AND message LIKE 'The film crew does not%'`, [r.body.id]);
+        return { engine: r.body.config.engine, stages: (await getStages(A.ctx, r.body.id)).map((s) => s.stage_key), why: event?.message };
       };
       expect(await start(['voiceover', 60])).toEqual({ engine: 'crew', stages: ['transcribe', ...IDEA_ONLY.filter((k) => k !== 'script')] });
-      expect((await start(['voiceover', 600])).engine).toBeUndefined();
+      expect((await start(['voiceover', 60], ['voiceover', 90])).engine).toBe('crew');
+      const long = await start(['voiceover', 600]);
+      expect(long.engine).toBeUndefined();
+      expect(long.why).toContain('the recording is 10 minutes long');
+      const together = await start(['voiceover', 170], ['voiceover', 170]);
+      expect(together.engine).toBeUndefined();
+      expect(together.why).toContain('the recordings are together 6 minutes long');
+      expect((await start(['voiceover', 60], ['other', 60])).why).toContain('speech or music');
       expect((await start(['voiceover', 60], ['music', 60])).engine).toBeUndefined();
     } finally {
       Object.assign(cfg, { whisperPython: '' });

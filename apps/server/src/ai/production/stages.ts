@@ -302,26 +302,51 @@ const sync: StageExecutor = async (ec) => {
 const CREW_RECORDING_MAX_SEC = 180;
 const spokenAudio = (list: AssetRow[]) => list.filter((a) => a.kind === 'audio' && a.status === 'ready' && a.role !== 'sfx' && !isMusicAsset(a));
 
-/** Why the crew cannot make the film of this project's audio; null when it can: one spoken recording, no track of the person's own to score it, and a transcriber. */
+/** Why the crew cannot make the film of this project's audio; null when it can: spoken recordings, no track of the person's own to score them, and a transcriber. */
 export async function crewCannotFilm(ctx: Ctx, providers: Providers, projectId: string): Promise<string | null> {
   const made = await madeByStages(ctx, projectId);
   const audio = (await assets(ctx, projectId)).filter((a) => a.kind === 'audio' && !made.has(a.id));
-  const sec = Number(audio[0]?.metadata?.duration) || 0;
-  if (audio.length !== 1) return `it films one recording, and there are ${audio.length} audio files${spokenAudio(audio).length > 1 ? ' (only the first one spoken is used)' : ''}`;
-  if (spokenAudio(audio).length !== 1 || !(sec > 0)) return 'the file is not a finished spoken recording';
-  if (sec > CREW_RECORDING_MAX_SEC) return `the recording is ${Math.ceil(sec / 60)} minutes long, and it films up to ${CREW_RECORDING_MAX_SEC / 60}`;
+  const spoken = spokenAudio(audio), seconds = spoken.map((a) => Number(a.metadata?.duration) || 0);
+  const total = seconds.reduce((n, x) => n + x, 0), several = spoken.length > 1;
+  if (audio.some((a) => a.role === 'sfx' || isMusicAsset(a))) return 'it makes its own music and effects, and there are some of yours';
+  if (!spoken.length || spoken.length < audio.length || seconds.some((x) => !(x > 0))) return 'an audio file is not a finished spoken recording';
+  // Music taken for speech would put words in the narration that nobody says.
+  const unsure = several && spoken.find((a) => a.metadata?.audioClass?.kind === 'uncertain' && a.role !== 'voiceover' && a.role !== 'aroll');
+  if (unsure) return `it cannot tell whether "${unsure.name}" is speech or music (set its role under Media)`;
+  if (total > CREW_RECORDING_MAX_SEC) return `the recording${several ? 's are together' : ' is'} ${Math.ceil(total / 60)} minutes long, and it films up to ${CREW_RECORDING_MAX_SEC / 60}${several ? ' (only the first one spoken is used)' : ''}`;
   return providers.transcription && ctx.cfg.whisperPython ? null : 'it needs Whisper transcription, which is not set up';
 }
 
-/** The finished recording a crew film is made from, and what it says. Null for a film from an idea. */
+/** The person's spoken recordings a crew film is made from, in upload order. */
+async function filmRecordings(ec: ExecCtx): Promise<AssetRow[]> {
+  const made = await madeByStages(ec.ctx, ec.production.project_id);
+  return spokenAudio(await assets(ec.ctx, ec.production.project_id)).filter((a) => !made.has(a.id));
+}
+
+/** Recordings end to end as one narration: where each starts in it, and its transcript in the narration's time. One in which nothing is said is left out. */
+async function endToEnd(ec: ExecCtx, recordings: AssetRow[]): Promise<{ asset: AssetRow; offset: number; durationSec: number; segments: TranscriptSeg[] }[]> {
+  const said = await transcriptsFor(ec.ctx, ec.production.project_id);
+  const unheard = recordings.length > 1 && recordings.find((a) => !said.has(a.id));
+  if (unheard) throw new Error(`"${unheard.name}" has no transcript, so its words would be missing from the film. Run Transcription again.`);
+  let next = 0;
+  return recordings.filter((a) => said.get(a.id)?.length).map((asset) => {
+    const own = said.get(asset.id)!, offset = next, sec = Number(asset.metadata?.duration) || 0;
+    // A header can give a file less than its length: nothing said may fall past the part it gets.
+    const durationSec = recordings.length > 1 ? Math.max(sec, ...own.map((s) => s.end)) : sec;
+    next += durationSec;
+    const moved = <T extends { start: number; end: number }>(x: T): T => ({ ...x, start: x.start + offset, end: x.end + offset });
+    return { asset, offset, durationSec, segments: own.map((s) => ({ ...moved(s), ...(s.words ? { words: s.words.map(moved) } : {}) })) };
+  });
+}
+
+/** What the recordings a crew film is made from say, as one narration. Null for a film from an idea. */
 export async function filmRecording(ec: ExecCtx): Promise<{ durationSec: number; text: string; lines: Line[] } | null> {
   if (ec.production.scenario !== 'audio_only') return null;
-  const made = await madeByStages(ec.ctx, ec.production.project_id);
-  const a = spokenAudio(await assets(ec.ctx, ec.production.project_id)).find((x) => !made.has(x.id));
-  const lines = ((a && (await transcriptsFor(ec.ctx, ec.production.project_id)).get(a.id)) ?? []).map((s) => ({ start: s.start, end: s.end, text: s.text.trim() }));
+  const parts = await endToEnd(ec, await filmRecordings(ec));
+  const lines = parts.flatMap((p) => p.segments).map((s) => ({ start: s.start, end: s.end, text: s.text.trim() }));
   const text = lines.map((s) => s.text).join(' ').trim();
-  if (!a || !text) throw new Error('The recording this film is made from is gone, or nothing is said in it.');
-  return { durationSec: Number(a.metadata?.duration) || 0, text, lines };
+  if (!text) throw new Error('The recording this film is made from is gone, or nothing is said in it.');
+  return { durationSec: parts.reduce((n, p) => n + p.durationSec, 0), text, lines };
 }
 
 /** What an idea-only production can make on this machine right now (the blueprint is planned against it). */
@@ -761,8 +786,8 @@ export function voiceoverExecutor(deps: { select?: typeof selectTtsProvider; pip
     const tts = (deps.select ?? selectTtsProvider)(cfg);
     // A crew film is cut on its voiced lines' words (timing/words.json), so it voices the storyboard itself or stops here, saying why.
     if (isCrew(ec.production)) {
-      const recording = ec.production.scenario === 'audio_only' ? spokenAudio(list).find((a) => !made.has(a.id)) : uploaded;
-      if (recording) return voiceRecording(ec, recording);
+      const recordings = ec.production.scenario === 'audio_only' ? await filmRecordings(ec) : uploaded ? [uploaded] : [];
+      if (recordings.length) return voiceRecording(ec, recordings);
       if (!tts) throw new Error('A crew film needs a voice, and no text-to-speech is set up (Piper, Kokoro or OPENAI_API_KEY).');
       if (!cfg.whisperPython) throw new Error('A crew film needs word timings from local Whisper (set WHISPER_PYTHON), and none is installed.');
     }
@@ -828,33 +853,59 @@ async function linesToVoice(ec: ExecCtx, say = (t: string) => t): Promise<{ scen
   return todo;
 }
 
-/** A crew film in the person's own voice: each narration line is cut out of their recording where it is said, with its words' times. */
-async function voiceRecording(ec: ExecCtx, recording: AssetRow): Promise<StageOutcome> {
+/** Writes the recordings one after the other into `out`, each exactly as long as its part, so the words' times hold across the joins. */
+async function joinRecordings(ec: ExecCtx, parts: { asset: AssetRow; durationSec: number }[], out: string): Promise<void> {
+  const files = await Promise.all(parts.map((p) => ec.ctx.storage.ensureLocal(p.asset.storage_key!)));
+  const graph = parts.map((p, i) => `[${i}:a:0]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=s16:channel_layouts=mono,apad=whole_dur=${p.durationSec},atrim=end=${p.durationSec}[a${i}]`);
+  await ffmpeg(ec.ctx.cfg, [...files.flatMap((f) => [...SAFE_INPUT, '-i', f]), '-filter_complex', `${graph.join(';')};${parts.map((_, i) => `[a${i}]`).join('')}concat=n=${parts.length}:v=0:a=1[a]`,
+    '-map', '[a]', '-c:a', 'pcm_s16le', out], { signal: ec.signal, timeoutMs: 600_000 });
+}
+
+/** A crew film in the person's own voice: each narration line is cut out of their recordings, joined in upload order, where it is said, with its words' times. */
+async function voiceRecording(ec: ExecCtx, recordings: AssetRow[]): Promise<StageOutcome> {
+  const several = recordings.length > 1;
+  const named = several ? `Your ${recordings.length} recordings` : `"${recordings[0]!.name}"`;
   const todo = await linesToVoice(ec);
-  if (!ec.providers.transcription) throw new Error(`Finding the lines in "${recording.name}" needs transcription, and none is available: ${ec.providers.status.transcription.reason}`);
-  const trouble = await transcribeMissing(ec, [recording]);
-  const segments = (await transcriptsFor(ec.ctx, ec.production.project_id)).get(recording.id) ?? [];
-  if (!segments.length) throw new Error(trouble ? `Transcription failed (${trouble}). Run this again.` : `Nothing is said in "${recording.name}".`);
+  if (!ec.providers.transcription) throw new Error(`Finding the lines in ${several ? 'your recordings' : named} needs transcription, and none is available: ${ec.providers.status.transcription.reason}`);
+  const trouble = await transcribeMissing(ec, recordings);
+  if (trouble && several) throw new Error(`Transcription failed (${trouble}). Run this again.`);
+  const parts = await endToEnd(ec, recordings);
+  if (!parts.length) throw new Error(trouble ? `Transcription failed (${trouble}). Run this again.` : `Nothing is said in ${several ? 'your recordings' : named}.`);
+  const segments = parts.flatMap((p) => p.segments);
+  // A recording added after the script was approved would otherwise be left out without a word.
+  const lost = several ? wordForWord(todo.map((l) => ({ narration: l.text })), segments.map((s) => s.text).join(' ')) : [];
+  if (lost.length) throw new Error(`The storyboard is not what your recordings say; one may have been added or removed since. ${lost[0]} Run Creative direction again.`);
   const heard = segments.flatMap((s) => (s.words?.length ? s.words : spread(s.text.split(/\s+/).filter(Boolean), s.start, s.end)));
-  const { lines: cuts, missing } = linesInRecording(todo.map((l) => l.text), heard, Number(recording.metadata?.duration) || Infinity);
+  const last = parts.at(-1)!;
+  const { lines: cuts, missing } = linesInRecording(todo.map((l) => l.text), heard, last.offset + last.durationSec || Infinity);
   if (missing.length) {
     const list = missing.slice(0, 3).map((k) => `line ${k + 1} ("${todo[k]!.text.slice(0, 80)}")`).join(', ');
-    throw new Error(`"${recording.name}" does not say ${list}${missing.length > 3 ? ` and ${missing.length - 3} more` : ''}. Record the storyboard's lines as written, or request changes on the storyboard so its lines are the ones you said.`);
+    throw new Error(`${named} ${several ? 'do' : 'does'} not say ${list}${missing.length > 3 ? ` and ${missing.length - 3} more` : ''}. Record the storyboard's lines as written, or request changes on the storyboard so its lines are the ones you said.`);
   }
   const film = filmDir(ec.ctx.cfg, ec.production.id);
   const dir = await resetVoiceDir(film);
   const words: WordsFile = { lines: [] };
-  for (const [k, c] of cuts.entries()) {
-    await ec.progress(k / cuts.length);
-    await ffmpeg(ec.ctx.cfg, [...SAFE_INPUT, '-ss', c.start.toFixed(3), '-t', (c.end - c.start).toFixed(3), '-i', ec.ctx.storage.pathFor(recording.storage_key!),
-      '-vn', '-ac', '1', '-ar', '48000', '-c:a', 'pcm_s16le', path.join(dir, `line-${k}.wav`)], { signal: ec.signal, timeoutMs: 60_000 });
-    words.lines.push({ line: k, scene: todo[k]!.scene, durationSec: c.end - c.start, text: todo[k]!.text, words: c.words });
+  const joined = parts.length > 1 ? path.join(ec.ctx.cfg.tmpDir, `narration-${crypto.randomBytes(4).toString('hex')}.wav`) : null;
+  try {
+    if (joined) { await fsp.mkdir(ec.ctx.cfg.tmpDir, { recursive: true }); await joinRecordings(ec, parts, joined); }
+    const source = joined ?? await ec.ctx.storage.ensureLocal(parts[0]!.asset.storage_key!);
+    for (const [k, c] of cuts.entries()) {
+      await ec.progress(k / cuts.length);
+      await ffmpeg(ec.ctx.cfg, [...SAFE_INPUT, '-ss', c.start.toFixed(3), '-t', (c.end - c.start).toFixed(3), '-i', source,
+        '-vn', '-ac', '1', '-ar', '48000', '-c:a', 'pcm_s16le', path.join(dir, `line-${k}.wav`)], { signal: ec.signal, timeoutMs: 60_000 });
+      words.lines.push({ line: k, scene: todo[k]!.scene, durationSec: c.end - c.start, text: todo[k]!.text, words: c.words });
+    }
+    const files = await finishVoice(film, words);
+    const assetId = joined ? (await ingestGenerated(ec.ctx, ec.production.project_id, joined, 'Your recordings, joined', 'voiceover')).assetId : parts[0]!.asset.id;
+    const silent = recordings.filter((a) => !parts.some((p) => p.asset.id === a.id));
+    return {
+      outputs: { assetId, source: 'uploaded', lines: cuts.map((c, k) => ({ scene: todo[k]!.scene, offset: c.start, duration: c.end - c.start, text: todo[k]!.text })), wordsFile: 'timing/words.json', files },
+      reasoning: `Using your ${several ? `${parts.length} recordings in upload order (${parts.map((p) => `"${p.asset.name}"`).join(', ')})` : `recording ${named}`}: found all ${cuts.length} line(s) in ${several ? 'them' : 'it'}, so each shot cuts on your own words.${silent.length ? ` Nothing is said in ${silent.map((a) => `"${a.name}"`).join(', ')}, so it is left out.` : ''}${(await stageFeedback(ec)).length ? AS_IT_IS : ''}`,
+      ...(joined ? { producedAssets: [{ assetId, provider: 'joined-recordings', source: 'real' as const }] } : {}),
+    };
+  } finally {
+    if (joined) await fsp.rm(joined, { force: true }).catch(() => {});
   }
-  const files = await finishVoice(film, words);
-  return {
-    outputs: { assetId: recording.id, source: 'uploaded', lines: cuts.map((c, k) => ({ scene: todo[k]!.scene, offset: c.start, duration: c.end - c.start, text: todo[k]!.text })), wordsFile: 'timing/words.json', files },
-    reasoning: `Using your recording "${recording.name}": found all ${cuts.length} line(s) in it, so each shot cuts on your own words.${(await stageFeedback(ec)).length ? AS_IT_IS : ''}`,
-  };
 }
 
 /**
