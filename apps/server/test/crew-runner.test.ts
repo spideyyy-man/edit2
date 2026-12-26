@@ -7,7 +7,7 @@ import type { Config } from '../src/config';
 import { UsageLimitError, type ClaudeController } from '../src/claude/controller';
 import type { ExecCtx } from '../src/ai/production/engine';
 import { ROLES } from '../src/ai/crew/roles';
-import { filmDir } from '../src/ai/crew/film';
+import { filmDir, filmTakeMs } from '../src/ai/crew/film';
 import { assembleRoleJob, runRole, type CheckResult, type RoleCheck, type RoleJob, type RoleManifest } from '../src/ai/crew/runner';
 import { hyperframesErrors } from '../src/ai/crew/visuals';
 
@@ -156,9 +156,11 @@ describe('runRole with a local worker', () => {
 
   it('runs the agent with the role\'s model in its job folder, and uses its manifest', async () => {
     const seen = asks();
+    const limits: number[] = [];
     const ctl = {
-      runAgent: async (prompt: string, o: { cwd: string; model?: string | null; tools: string }) => {
+      runAgent: async (prompt: string, o: { cwd: string; model?: string | null; tools: string; timeoutMs: number }) => {
         seen.push({ prompt, cwd: o.cwd, model: o.model });
+        limits.push(o.timeoutMs);
         fs.writeFileSync(path.join(o.cwd, 'index.html'), '<html>live</html>');
         fs.mkdirSync(path.join(o.cwd, 'out'), { recursive: true });
         fs.writeFileSync(path.join(o.cwd, 'out', 'manifest.json'), JSON.stringify({ files: ['index.html'], summary: 's' }));
@@ -170,6 +172,9 @@ describe('runRole with a local worker', () => {
     expect(seen[0]!.model).toBe(ROLES.editor.model);
     expect(seen[0]!.prompt).toContain('brief.json');
     expect(path.basename(seen[0]!.cwd)).toContain(' ');
+    // Up to 3 min of film a take keeps the usual limit; a longer film's gets the time to render it.
+    for (const sec of [180, 300]) await runRole(execCtx(ctl).ec, { ...EDITOR, timeoutMs: filmTakeMs(cfg, sec) }, PASS, { preflight: () => ({ ok: true }) });
+    expect(limits).toEqual([cfg.studioTimeoutMs, cfg.studioTimeoutMs, cfg.studioTimeoutMs + 1_200_000]);
   });
 
   it('runs no agent when the preflight refuses or there is no controller', async () => {

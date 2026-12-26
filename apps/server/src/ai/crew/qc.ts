@@ -9,7 +9,7 @@ import { renderPreview, type WaitForJobs } from '../production/preview';
 import { MAX_REMAKES, recipeFor } from '../production/recipes';
 import { loadTimeline } from '../../routes/projects';
 import { crewEdit, type EditDeps } from './edit';
-import { filmDir } from './film';
+import { filmDir, filmTakeMs } from './film';
 import { runRole, type RoleCheck, type RunnerDeps } from './runner';
 import { crewSound, type SoundDeps } from './sound';
 import { liveItems } from '@cutroom/shared';
@@ -105,7 +105,7 @@ export async function crewQc(ec: ExecCtx, deps: QcDeps): Promise<StageOutcome> {
     if (effects !== null && preview.duration > 0) eng.sfxPerMin = effects / (preview.duration / 60);
     const inputs = ['out/film.mp4', PREVIEW, 'timeline.json', 'cues.json', 'audio/sound.json', 'brief/blueprint.json'].filter((f) => fs.existsSync(path.join(film, f)));
     const brief = { ...filmIntent(ec.upstream.concept), durationSec: preview.duration, targetSec: target, words: spokenWords(film, preview.duration), renderChecks: preview.checks, engagement: eng };
-    const res = await runRole(ec, { role: 'final-check', brief, inputs, width, height }, reviewCheck, runner);
+    const res = await runRole(ec, { role: 'final-check', brief, inputs, width, height, timeoutMs: filmTakeMs(cfg, preview.duration) }, reviewCheck, runner);
     // No take ran (no local Claude, a refused preflight, a cancelled run): the environment, not the film, so the stage fails and can be retried.
     if (!res.ok && res.takes === 0) throw new Error(`The final check could not run: ${res.reason ?? 'the reviewer did not run'}`);
     if (!res.ok) throw new Error(res.reason ?? 'The final check failed its checks.');

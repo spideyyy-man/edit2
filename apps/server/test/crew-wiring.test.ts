@@ -80,6 +80,7 @@ describe('recipes', () => {
       };
       expect(await start(['voiceover', 60])).toEqual({ engine: 'crew', stages: ['transcribe', ...IDEA_ONLY.filter((k) => k !== 'script')] });
       expect((await start(['voiceover', 60], ['voiceover', 90])).engine).toBe('crew');
+      expect((await start(['voiceover', 290])).engine).toBe('crew');
       const long = await start(['voiceover', 600]);
       expect(long.engine).toBeUndefined();
       expect(long.why).toContain('the recording is 10 minutes long');

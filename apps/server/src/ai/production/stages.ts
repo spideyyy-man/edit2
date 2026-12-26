@@ -298,8 +298,11 @@ const sync: StageExecutor = async (ec) => {
   return { outputs: { ...pairs[0]!, pairs }, reasoning: `${said.join('\n')} Approve to use the clean audio.` };
 };
 
-/** The longest recording the crew films. shortcut: 3 min keeps it to about 20 scenes; raise it when longer crew films are worth their cost. */
-const CREW_RECORDING_MAX_SEC = 180;
+/**
+ * The longest recording the crew films. shortcut: a storyboard keeps 60 scenes (sanitizeScenes), about 5 s each at 5 min, and one
+ * worker writes every word's time and renders the whole film; go longer when those are split into parts.
+ */
+const CREW_RECORDING_MAX_SEC = 300;
 /** A sound the crew made; one left by a stage that failed is in no production's list, and must not pass for the person's. */
 const fromCrew = (a: AssetRow) => !!a.role?.startsWith('crew-');
 const spokenAudio = (list: AssetRow[]) => list.filter((a) => a.kind === 'audio' && !fromCrew(a) && a.status === 'ready' && a.role !== 'sfx' && !isMusicAsset(a));

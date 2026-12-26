@@ -6,7 +6,7 @@ import { enqueue } from '../../jobs';
 import type { UsageLimitError } from '../../claude/controller';
 import { MAX_REMAKES } from './recipes';
 import { rememberNote } from './brand';
-import { filmDir, restoreStageFiles, type FileRef } from '../crew/film';
+import { filmDir, filmTakeMs, restoreStageFiles, type FileRef } from '../crew/film';
 
 /**
  * AI Production workflow engine.
@@ -167,10 +167,11 @@ function stageTimeoutMs(ctx: Ctx, production: ProductionRow, stageKey: string, s
   if (production.config?.engine === 'crew') {
     // Every crew role may spend two takes. Visuals makes every scene; edit makes its requested scenes between two editor
     // runs; qc runs the final check twice around its re-makes, the editor and the sound.
+    const film = 2 * filmTakeMs(ctx.cfg, scenes.reduce((n, s) => n + (Number(s?.durationSec) || 0), 0)); // a role on the whole film
     if (stageKey === 'visuals') return base + scenes.length * shot;
-    if (stageKey === 'edit') return base + (scenes.length + 2) * shot;
-    if (stageKey === 'qc') return base + (MAX_REMAKES + 4) * shot;
-    return base;
+    if (stageKey === 'edit') return base + scenes.length * shot + 2 * film;
+    if (stageKey === 'qc') return base + MAX_REMAKES * shot + 4 * film;
+    return base + film - shot;
   }
   if (stageKey === 'qc') return base + MAX_REMAKES * shot;
   if (stageKey !== 'visuals') return base;

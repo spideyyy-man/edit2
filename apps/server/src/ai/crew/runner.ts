@@ -30,7 +30,7 @@ const THREE_FILES = ['build/three.module.min.js', 'build/three.core.min.js', 'ex
   ...['CopyShader', 'LuminosityHighPassShader', 'BokehShader', 'OutputShader'].map((f) => `examples/jsm/shaders/${f}.js`)];
 const threeTarget = (f: string) => f.replace(/^build\//, '').replace(/^examples\/jsm\//, 'addons/');
 
-export interface RoleJob { role: RoleId; scene?: number; kit?: ShotKit; brief: Record<string, unknown>; inputs: string[]; critique?: string; width: number; height: number }
+export interface RoleJob { role: RoleId; scene?: number; kit?: ShotKit; brief: Record<string, unknown>; inputs: string[]; critique?: string; width: number; height: number; /** One take's limit; the studio's when left out. */ timeoutMs?: number }
 export interface SceneEvent { t: number; what: string; material?: string; words?: string[] }
 export interface TextBox { text: string; box: [number, number, number, number] }
 export interface Seam { after: number; kind: string; at: number }
@@ -172,7 +172,7 @@ export async function runRole(ec: ExecCtx, job: RoleJob, check: RoleCheck, deps:
       if (where === 'fake') stopped = playFixture(jobDir, job, take, deps.fixtures ?? FIXTURES);
       else {
         const res = await oneAtATime(() => ctl!.runAgent(`${PROMPT}\n\n${fs.readFileSync(path.join(jobDir, 'CLAUDE.md'), 'utf8')}`, {
-          cwd: jobDir, tools: STUDIO_TOOLS, allowedTools: STUDIO_ALLOWED, maxTurns: spec.maxTurns, model: spec.model, timeoutMs: cfg.studioTimeoutMs, signal: ec.signal,
+          cwd: jobDir, tools: STUDIO_TOOLS, allowedTools: STUDIO_ALLOWED, maxTurns: spec.maxTurns, model: spec.model, timeoutMs: job.timeoutMs ?? cfg.studioTimeoutMs, signal: ec.signal,
         })).catch((e) => { rethrowIfLimit(e); throw e; });
         if (res.costUsd != null) costUsd = (costUsd ?? 0) + res.costUsd;
         if (!res.ok) stopped = `The worker stopped early (${res.error ?? 'no detail'}).`;

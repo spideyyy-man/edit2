@@ -231,7 +231,11 @@ export class ClaudeController {
       '--tools', o.tools, '--allowedTools', o.allowedTools, '--max-turns', String(o.maxTurns)];
     return this.exec(args, o.model ?? this.defaultModel, prompt, {
       timeoutMs: o.timeoutMs, signal: o.signal, cwd: o.cwd,
-      env: { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', HYPERFRAMES_NO_TELEMETRY: '1' },
+      env: {
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', HYPERFRAMES_NO_TELEMETRY: '1',
+        // Claude Code stops any one command at 10 min; a long film's render may need its worker's whole time.
+        ...(o.timeoutMs > 600_000 ? { BASH_DEFAULT_TIMEOUT_MS: String(o.timeoutMs), BASH_MAX_TIMEOUT_MS: String(o.timeoutMs) } : {}),
+      },
     });
   }
 

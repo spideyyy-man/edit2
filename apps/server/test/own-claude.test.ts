@@ -76,6 +76,15 @@ describe('a controller for one person', () => {
     }
   });
 
+  it('lets one command run as long as a worker that has more than 10 minutes', async () => {
+    const f = fakeClaude();
+    const ctl = new ClaudeController('claude', null, f.spawner);
+    await ctl.runAgent('hi', agent);
+    await ctl.runAgent('hi', { ...agent, timeoutMs: 1_740_000 });
+    expect(f.calls[0]!.env.BASH_MAX_TIMEOUT_MS).toBeUndefined();
+    expect(f.calls[1]!.env).toMatchObject({ BASH_DEFAULT_TIMEOUT_MS: '1740000', BASH_MAX_TIMEOUT_MS: '1740000' });
+  });
+
   it("leaves the computer's own Claude as it was", async () => {
     const f = fakeClaude();
     await new ClaudeController('claude', null, f.spawner).run('hi');
