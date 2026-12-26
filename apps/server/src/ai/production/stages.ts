@@ -855,10 +855,16 @@ async function linesToVoice(ec: ExecCtx, say = (t: string) => t): Promise<{ scen
 
 /** Writes the recordings one after the other into `out`, each exactly as long as its part, so the words' times hold across the joins. */
 async function joinRecordings(ec: ExecCtx, parts: { asset: AssetRow; durationSec: number }[], out: string): Promise<void> {
-  const files = await Promise.all(parts.map((p) => ec.ctx.storage.ensureLocal(p.asset.storage_key!)));
-  const graph = parts.map((p, i) => `[${i}:a:0]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=s16:channel_layouts=mono,apad=whole_dur=${p.durationSec},atrim=end=${p.durationSec}[a${i}]`);
-  await ffmpeg(ec.ctx.cfg, [...files.flatMap((f) => [...SAFE_INPUT, '-i', f]), '-filter_complex', `${graph.join(';')};${parts.map((_, i) => `[a${i}]`).join('')}concat=n=${parts.length}:v=0:a=1[a]`,
-    '-map', '[a]', '-c:a', 'pcm_s16le', out], { signal: ec.signal, timeoutMs: 600_000 });
+  const opts = { signal: ec.signal, timeoutMs: 600_000 };
+  const files = parts.map((_, i) => `${out}.${i}.wav`);
+  try {
+    // Each to its length first: padding inside the joining graph hung ffmpeg.
+    for (const [i, p] of parts.entries())
+      await ffmpeg(ec.ctx.cfg, [...SAFE_INPUT, '-i', await ec.ctx.storage.ensureLocal(p.asset.storage_key!), '-map', '0:a:0', '-af', `aresample=48000,apad=whole_dur=${p.durationSec},atrim=end=${p.durationSec}`, '-ac', '1', '-c:a', 'pcm_s16le', files[i]!], opts);
+    await ffmpeg(ec.ctx.cfg, [...files.flatMap((f) => [...SAFE_INPUT, '-i', f]), '-filter_complex', `${files.map((_, i) => `[${i}:a]`).join('')}concat=n=${files.length}:v=0:a=1[a]`, '-map', '[a]', '-c:a', 'pcm_s16le', out], opts);
+  } finally {
+    await Promise.all(files.map((f) => fsp.rm(f, { force: true })));
+  }
 }
 
 /** A crew film in the person's own voice: each narration line is cut out of their recordings, joined in upload order, where it is said, with its words' times. */

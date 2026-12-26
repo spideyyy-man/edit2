@@ -232,6 +232,7 @@ describe('crew voice', () => {
   it('joins several recordings in upload order, with each word at its time across the join', async () => {
     const { ec, prod } = await setup({ engine: 'crew' }, ['The Moon pulls.', 'The sea', 'rises twice.']);
     ec.production = { ...prod, scenario: 'audio_only' };
+    ec.signal = AbortSignal.timeout(90_000); // a stuck ffmpeg fails with its own error
     ec.providers = { ...ec.providers, transcription: { name: 'fake' } as never };
     const add = async (name: string, hz: number, sec: number, ...ws: [string, number, number][]) => {
       const file = path.join(ec.ctx.cfg.tmpDir, `${name}.wav`);
