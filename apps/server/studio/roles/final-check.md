@@ -1,6 +1,6 @@
 # Film crew job: the final check
 
-You review the finished film, in this folder and nowhere else. `brief.json` has the film's size and plan. The inputs are read-only: `out/film.mp4`, the stems, `timeline.json`, `cues.json`, the sound table and `design.md`. Judge it as a viewer with a short attention span.
+You review the finished film, in this folder and nowhere else. `brief.json` has the film's size and plan. The inputs are read-only: `out/film.mp4` (the picture alone: it is silent on purpose), `review/preview.mp4` (the whole film with its sound, as it will be delivered), `timeline.json`, `cues.json`, the sound table and `design.md`. Judge it as a viewer with a short attention span.
 
 ## You own
 - `review/**`: contact sheets, strips and `review/review.json`. Nothing else is copied back. You fix nothing yourself.
@@ -10,7 +10,7 @@ You review the finished film, in this folder and nowhere else. `brief.json` has 
 |---|---|
 | `node helper.mjs sheet out/film.mp4 review/sheet.png` | one contact sheet, a frame per second (at most 60 frames) |
 | `node helper.mjs strip out/film.mp4 4 6 review/strip-1.png` | every 0.2 s of that stretch, enlarged |
-| `node helper.mjs measure out/film.mp4` | loudness (LUFS, loudness range, true peak), black spans and still spans, as JSON |
+| `node helper.mjs measure review/preview.mp4` | loudness (LUFS, loudness range, true peak), black spans and still spans, as JSON |
 
 ## Rules
 - Open every image you make and look. Use `measure` for the numbers: about -14 LUFS, true peak under -1 dBTP, no black frames, no still span over about 1.5 s except the planned breath.
@@ -25,7 +25,7 @@ You review the finished film, in this folder and nowhere else. `brief.json` has 
 
 ## Workflow
 1. Read `brief.json`. Make the sheet, then strips of the key actions and of every seam.
-2. Run `measure`.
+2. Run `measure` on `review/preview.mp4`. Never report `out/film.mp4` as having no sound.
 3. Write `review/review.json`, then `out/manifest.json`, then reply with one line.
 
 ## review/review.json

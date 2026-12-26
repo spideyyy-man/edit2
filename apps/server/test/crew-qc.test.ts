@@ -52,6 +52,7 @@ beforeEach(() => { // the film folder as the stages before the final check leave
   for (const [to, from] of [['brief/blueprint.json', 'director/brief/blueprint.json'], ['timeline.json', 'rhythm/timeline.json'], ['cues.json', 'editor/cues.json'], ['audio/sound.json', 'sound/audio/sound.json']] as const) put(to, from);
   fs.mkdirSync(path.join(film(), 'out'), { recursive: true });
   fs.writeFileSync(path.join(film(), 'out/film.mp4'), 'film');
+  fs.writeFileSync(path.join(film(), 'design.md'), 'design');
   calls.length = 0; runs.length = 0; briefs.length = 0; secondFixtures = null;
 });
 
@@ -111,7 +112,7 @@ describe('crewQc', () => {
     expect(o.costUsd).toBeCloseTo(3.5);
     expect(o).toMatchObject({ revision: 4, score: null, remade: [], hardRejects: [], errorCount: 0, dimensions: { technical: 10 }, review: { summary: expect.any(String), findings: [] } });
     // The preview is the final check's input (copy-back then drops it from review/, which the role owns), and the role reads each film file that exists.
-    expect(runs[0]!.inputs).toEqual(['out/film.mp4', 'review/preview.mp4', 'timeline.json', 'cues.json', 'audio/sound.json', 'brief/blueprint.json']);
+    expect(runs[0]!.inputs).toEqual(['out/film.mp4', 'review/preview.mp4', 'design.md', 'timeline.json', 'cues.json', 'audio/sound.json', 'brief/blueprint.json']);
     expect(o.files.map((f: any) => f.path)).toEqual(['review/review.json']);
   });
 

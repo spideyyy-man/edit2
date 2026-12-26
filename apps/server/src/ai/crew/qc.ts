@@ -103,7 +103,7 @@ export async function crewQc(ec: ExecCtx, deps: QcDeps): Promise<StageOutcome> {
     // A crew timeline carries every effect in one stem clip, so the rate comes from the effects the sound stage placed.
     const effects = Array.isArray(upstream.sound?.cues) ? liveItems('sound', upstream.sound).length : (() => { try { return (JSON.parse(fs.readFileSync(path.join(film, 'audio/sound.json'), 'utf8')).rows as { source?: unknown }[]).filter((r) => r?.source === 'synth' || r?.source === 'found').length; } catch { return null; } })();
     if (effects !== null && preview.duration > 0) eng.sfxPerMin = effects / (preview.duration / 60);
-    const inputs = ['out/film.mp4', PREVIEW, 'timeline.json', 'cues.json', 'audio/sound.json', 'brief/blueprint.json'].filter((f) => fs.existsSync(path.join(film, f)));
+    const inputs = ['out/film.mp4', PREVIEW, 'design.md', 'timeline.json', 'cues.json', 'audio/sound.json', 'brief/blueprint.json'].filter((f) => fs.existsSync(path.join(film, f)));
     const brief = { ...filmIntent(ec.upstream.concept), ...(c.pictures ? { pictures: c.pictures } : {}), durationSec: preview.duration, targetSec: target, words: spokenWords(film, preview.duration), renderChecks: preview.checks, engagement: eng };
     const res = await runRole(ec, { role: 'final-check', brief, inputs, width, height }, reviewCheck, runner);
     // No take ran (no local Claude, a refused preflight, a cancelled run): the environment, not the film, so the stage fails and can be retried.
