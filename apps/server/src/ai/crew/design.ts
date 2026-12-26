@@ -9,6 +9,7 @@ import { stageFeedback } from '../production/stages';
 import { filmDir, ownedFiles, storeFiles, type FileRef } from './film';
 import { runRole, type RoleCheck, type RunnerDeps } from './runner';
 import { filmIntent } from './director';
+import { PICTURES_DIR } from './pictures';
 
 /**
  * The design stage (film-crew spec §6): `buildDesign` writes the film's `design.md`, `fonts.css` and `assets/fonts/`
@@ -81,8 +82,9 @@ export async function crewDesign(ec: ExecCtx, deps: RunnerDeps = {}): Promise<St
   const film = filmDir(ec.ctx.cfg, ec.production.id);
   const brand = await brandFor(ec.ctx, ec.production);
   const design = await buildFilmDesign(ec, film, brand);
-  const brief = { ...filmIntent(ec.upstream.concept), mode: ec.upstream.concept?.mode ?? 'explainer', brand, feedback: await stageFeedback(ec) };
-  const res = await runRole(ec, { role: 'designer', brief, inputs: ['design.md', 'fonts.css', 'assets/fonts', 'brief/blueprint.json', 'timeline.json'], width, height }, designCheck(width, height), deps);
+  const pictures = fs.existsSync(path.join(film, PICTURES_DIR)) ? ec.upstream.concept?.pictures : undefined;
+  const brief = { ...filmIntent(ec.upstream.concept), ...(pictures ? { pictures } : {}), mode: ec.upstream.concept?.mode ?? 'explainer', brand, feedback: await stageFeedback(ec) };
+  const res = await runRole(ec, { role: 'designer', brief, inputs: ['design.md', 'fonts.css', 'assets/fonts', 'brief/blueprint.json', 'timeline.json', ...(pictures ? [PICTURES_DIR] : [])], width, height }, designCheck(width, height), deps);
   if (!res.ok) throw new Error(res.reason ?? 'The designer failed.');
   // The check passed on the job folder's copy; the frames are ingested from the film folder they were copied into.
   const styleFrames: { assetId: string; path: string }[] = [];

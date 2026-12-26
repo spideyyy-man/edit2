@@ -10,8 +10,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { buildApp, type App } from './src/app';
+import { ensureSetupCode } from './src/auth';
 import { loadConfig } from './src/config';
-import { getProduction, getStages, decideStage } from './src/ai/production/engine';
+import { enqueueStage, getProduction, getStages, decideStage } from './src/ai/production/engine';
 import { ffmpeg } from './src/media/ffmpeg';
 
 const [label = 'idea', target = '30', brief = ''] = process.argv.slice(2);
@@ -30,7 +31,7 @@ async function inject(method: string, url: string, payload?: unknown, cookie?: s
 }
 
 async function startRun() {
-  const u = await inject('POST', '/api/auth/register', { email: `idea-${Date.now()}@example.com`, password: 'correct horse battery' });
+  const u = await inject('POST', '/api/auth/register', { email: `idea-${Date.now()}@example.com`, password: 'correct horse battery', setupCode: await ensureSetupCode(A.ctx) });
   const cookie = `sid=${/sid=([^;]+)/.exec(u.setCookie)?.[1]}`;
   const userId = (u.body as { id: string }).id;
   const p = await inject('POST', '/api/projects', { name: `Idea ${label}`, settings: { aspect: '16:9', resolution: '720p', fps: 30, targetDurationSec: Number(target), brief } }, cookie);
@@ -54,6 +55,10 @@ async function main() {
   A =await buildApp(loadConfig({ env: 'development', databaseUrl: '', dataDir, storageDir: path.join(dataDir, 'storage'), tmpDir: path.join(dataDir, 'tmp'), visualEngine: 'auto' }), { startWorker: true });
   if (!A.providers.status.claude.available) throw new Error(`Claude unavailable: ${A.providers.status.claude.reason}`);
   const { userId, productionId } = RESUME ? await savedRun() : await startRun();
+  if (RESUME) for (const s of (await getStages(A.ctx, productionId)).filter((x) => x.status === 'FAILED')) {
+    const r = await enqueueStage(A.ctx, (await getProduction(A.ctx, productionId))!, s.stage_key);
+    if (!r.ok) throw new Error(`retry ${s.stage_key}: ${r.reason}`);
+  }
   const t0 = Date.now();
   const log: string[] = [];
   for (let i = 0; i < 80; i++) {

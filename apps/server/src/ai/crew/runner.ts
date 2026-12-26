@@ -204,7 +204,9 @@ export async function runRole(ec: ExecCtx, job: RoleJob, check: RoleCheck, deps:
       await ec.log(`${label}: take ${take} failed: ${problems.join(' ').slice(0, 400)}`, 'warn');
       critique = problems.join('\n');
     } finally {
-      fs.rmSync(jobDir, { recursive: true, force: true });
+      // Windows can keep a just-stopped worker's folder locked; that must not cost the take. The app's sweep removes what is left.
+      await fs.promises.rm(jobDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+        .catch((e: Error) => ec.log(`${label}: its temporary folder could not be removed yet (${e.message.slice(0, 200)}).`, 'warn'));
     }
   }
   return ec.signal.aborted && !last.reason ? { ...last, reason: 'The run was cancelled.' } : last;

@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import type { Config } from '../src/config';
 import { UsageLimitError, type ClaudeController } from '../src/claude/controller';
 import type { ExecCtx } from '../src/ai/production/engine';
@@ -11,15 +12,18 @@ import type { ExecCtx } from '../src/ai/production/engine';
 const CAPS = { motionScenes: true, stills: null, stock: null, tts: 'piper:test' };
 vi.mock('../src/ai/production/stages', async (orig) => ({ ...(await orig<object>()), ideaCapabilities: async () => CAPS })); // the real one probes for a browser
 const briefs: Record<string, any>[] = [];
+const jobPictures: string[][] = [];
 vi.mock('../src/ai/crew/runner', async (orig) => { // snapshot each take's brief.json, which only exists while its job folder does
   const m = await orig<typeof import('../src/ai/crew/runner')>();
   return { ...m, runRole: (ec: ExecCtx, job: any, check: any, deps: any) => m.runRole(ec, job, async (dir: string, mf: any) => {
     briefs.push(JSON.parse(fs.readFileSync(path.join(dir, 'brief.json'), 'utf8')));
+    jobPictures.push(fs.existsSync(path.join(dir, 'pictures')) ? fs.readdirSync(path.join(dir, 'pictures')).sort() : []);
     return check(dir, mf);
   }, deps) };
 });
 import { crewConcept } from '../src/ai/crew/director';
 import { filmDir } from '../src/ai/crew/film';
+import { defaultRegistry } from '../src/ai/production/stages';
 
 let root: string;
 let cfg: Config;
@@ -125,6 +129,65 @@ describe('crewConcept', () => {
     const phrase = takes((bp) => { bp.scenes[0].narration += ' Why it matters.'; }, () => {});
     const words = JSON.parse(fs.readFileSync(path.join(phrase, 'director/take-1/brief/blueprint.json'), 'utf8')).scenes.map((s: any) => s.narration ?? '').join(' ');
     await expect(crewConcept(film(words), { where: 'fake', fixtures: phrase })).resolves.toBeTruthy();
+  });
+
+  describe('the person\'s own pictures', () => {
+    const LOGO = 'logo-aaaaaaaa.png', PHOTO = 'picture-bbbbbbbb.png';
+    /** A project with a logo, a GIF, and what is not the person's: a style frame, a stage's picture, a failed upload, and one whose file is gone. */
+    function withPictures() {
+      const files = path.join(root, 'uploads');
+      fs.mkdirSync(files, { recursive: true });
+      for (const f of ['logo.png', 'photo.gif']) execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=red:s=8x4', '-frames:v', '1', path.join(files, f)]);
+      const image = (id: string, key: string, o: object = {}) => ({ id: `${id.repeat(8)}-0000-4000-8000-000000000000`, kind: 'image', role: 'graphic', status: 'ready', name: id, storage_key: key, metadata: { width: 8, height: 4 }, ...o });
+      const rows = [
+        image('a', 'logo.png', { role: 'logo', name: '../../Acme\nlogo' }), image('b', 'photo.gif', { metadata: { width: 8, height: 4, rotation: -90 } }),
+        image('c', 'logo.png', { role: 'style-frame' }), image('d', 'logo.png'), image('e', 'logo.png', { status: 'failed' }), image('f', 'gone.png', { name: 'Gone' }),
+      ];
+      const ec = execCtx(), logs: string[] = [];
+      const db = ec.ctx.db as unknown as { query: (sql: string) => Promise<unknown[]> }, before = db.query;
+      db.query = async (sql) => sql.includes('FROM production_assets') ? [{ asset_id: rows[3]!.id }] : sql.includes('FROM assets') ? rows : before(sql);
+      ec.ctx.storage = { ensureLocal: async (key: string) => path.join(files, key) } as never;
+      ec.log = async (m) => { logs.push(m); };
+      return { ec, logs };
+    }
+
+    it('shows them to the director under safe names, and keeps the ones the storyboard places', async () => {
+      briefs.length = 0; jobPictures.length = 0;
+      const { ec, logs } = withPictures();
+      const r = await crewConcept(ec, { where: 'fake', fixtures: takes((bp) => { bp.scenes[1].pictures = [LOGO]; }) });
+      const pictures = [{ file: LOGO, name: '../../Acme logo', role: 'logo', width: 8, height: 4 }, { file: PHOTO, name: 'b', role: 'graphic', width: 4, height: 8 }];
+      expect(briefs[0]).toMatchObject({ pictures, inputs: ['pictures'] });
+      expect(jobPictures[0]).toEqual([LOGO, PHOTO]);
+      expect(fs.readFileSync(path.join(filmDir(cfg, 'p1'), 'pictures', PHOTO)).toString('latin1', 1, 4)).toBe('PNG'); // the GIF, as a still
+      expect(r.outputs.pictures).toEqual(pictures);
+      expect((r.outputs as any).scenes[1].pictures).toEqual([LOGO]);
+      expect(r.reasoning).toContain('Your pictures not in the film: "b".');
+      expect(logs.join()).toContain('"Gone" could not be read');
+
+      // The storyboard carries them on; an empty list is what takes one away from the film brief. A name that is no picture is dropped.
+      const concept = r.outputs as any;
+      concept.scenes[0].pictures = ['../secret.png'];
+      const board = await defaultRegistry.storyboard!({ ...ec, upstream: { concept } } as ExecCtx);
+      expect((board.outputs as any).scenes.map((s: any) => s.pictures)).toEqual([[], [LOGO]]);
+    });
+
+    it('sends back a storyboard that names a picture that does not exist', async () => {
+      briefs.length = 0;
+      const fixtures = takes((bp) => { bp.scenes[0].pictures = ['../../etc/passwd']; bp.scenes[1].pictures = LOGO; }, () => {});
+      await crewConcept(withPictures().ec, { where: 'fake', fixtures });
+      expect(briefs[1]!.critique).toContain('Shot 1 uses the picture "../../etc/passwd", which does not exist');
+      expect(briefs[1]!.critique).toContain('Shot 2: "pictures" must be a list');
+    });
+
+    it('changes nothing for a film without pictures', async () => {
+      briefs.length = 0; jobPictures.length = 0;
+      const r = await crewConcept(execCtx(), { where: 'fake' });
+      expect(briefs[0]!.inputs).toEqual([]);
+      expect(jobPictures[0]).toEqual([]);
+      for (const o of [briefs[0]!, r.outputs]) expect(o).not.toHaveProperty('pictures');
+      const board = await defaultRegistry.storyboard!({ ...execCtx(), upstream: { concept: r.outputs } } as ExecCtx);
+      expect((board.outputs as any).scenes[0]).not.toHaveProperty('pictures');
+    });
   });
 
   it('lets a usage limit through, so the production pauses', async () => {

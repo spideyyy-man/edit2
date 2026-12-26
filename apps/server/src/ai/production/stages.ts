@@ -40,6 +40,7 @@ import { crewQc } from '../crew/qc';
 import { brandFor } from './brand';
 import { ideaShotTimings, timingTotal, voicedText } from './ideaTiming';
 import { filmDir } from '../crew/film';
+import { knownPictures } from '../crew/pictures';
 import { alignVoiced, finishVoice, isCrew, linesInRecording, resetVoiceDir, spread, syncBlueprint } from '../crew/voice';
 import type { WordsFile } from '../crew/timeline';
 import { renderScore, sanitizeScore, varyScore } from '../../media/scoreSynth';
@@ -129,7 +130,7 @@ export function planProductionStages(intake: IntakeResult, stages?: string[]): S
 // Executors — the real per-stage work. Reuse existing infra; degrade honestly.
 // ---------------------------------------------------------------------------
 
-async function assets(ctx: Ctx, projectId: string): Promise<AssetRow[]> {
+export async function assets(ctx: Ctx, projectId: string): Promise<AssetRow[]> {
   return ctx.db.query<AssetRow>(`SELECT * FROM assets WHERE project_id=$1 AND deleted_at IS NULL ORDER BY created_at`, [projectId]);
 }
 
@@ -486,6 +487,8 @@ const storyboard: StageExecutor = async (ec) => {
     ...(s.render ? { render: s.render } : {}),
     ...(s.shot ? { shot: s.shot } : {}),
     ...(typeof s.energy === 'number' ? { energy: s.energy } : {}),
+    // Always given when the film has pictures: an empty list takes one away from the film brief.
+    ...(c.pictures?.length ? { pictures: knownPictures(s.pictures, c.pictures) } : {}),
   }));
   return {
     outputs: { scenes },
@@ -1018,7 +1021,7 @@ export async function scoreTake(ec: ExecCtx, take: number): Promise<StageOutcome
 }
 
 /** What the project's productions made: a run must not take it for the person's uploads. Stock they picked themselves is theirs. */
-async function madeByStages(ctx: Ctx, projectId: string): Promise<Set<string>> {
+export async function madeByStages(ctx: Ctx, projectId: string): Promise<Set<string>> {
   const rows = await ctx.db.query<{ asset_id: string }>(
     `SELECT m.asset_id FROM production_assets m JOIN productions p ON p.id=m.production_id WHERE p.project_id=$1 AND m.stage_key<>'stock' AND m.asset_id IS NOT NULL`, [projectId]);
   return new Set(rows.map((r) => r.asset_id));

@@ -140,7 +140,7 @@ export function runStudio(ctl: ClaudeController, cfg: Config, job: StudioJob): P
     const rules = fs.readFileSync(path.join(jobDir, 'CLAUDE.md'), 'utf8');
     const res = await ctl.runAgent(`${PROMPT}\n\n${rules}`, {
       cwd: jobDir, tools: STUDIO_TOOLS, allowedTools: STUDIO_ALLOWED, maxTurns: job.maxTurns, model: job.model, timeoutMs: job.timeoutMs, signal: job.signal,
-    }).catch((e) => { fs.rmSync(jobDir, { recursive: true, force: true }); throw e; }); // the caller only cleans up a result
+    }).catch(async (e) => { await fs.promises.rm(jobDir, { recursive: true, force: true }).catch(() => {}); throw e; }); // the caller only cleans up a result
     const done = (r: Pick<StudioResult, 'ok' | 'shot' | 'reason'>): StudioResult => ({ ...r, jobDir, costUsd: res.costUsd });
     const stopped = res.ok ? '' : `The worker stopped early (${res.error ?? 'no detail'}).`;
     let raw: unknown;

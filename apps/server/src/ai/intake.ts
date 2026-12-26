@@ -149,7 +149,7 @@ export function classifyIntake(input: IntakeInput): IntakeResult {
   let confidence = 0.9;
 
   if (!videos.length && !audios.length) {
-    if (idea) { scenario = 'idea_only'; reasons.push('No media uploaded; a text idea/brief is present.'); }
+    if (idea) { scenario = 'idea_only'; reasons.push(images.length ? `A text idea/brief is present, with ${images.length} picture(s) for the film.` : 'No media uploaded; a text idea/brief is present.'); }
     else { scenario = 'empty'; reasons.push('No media and no idea provided yet.'); }
   } else if (videos.length && cleanSpeechAudio.length) {
     scenario = 'video_plus_audio';

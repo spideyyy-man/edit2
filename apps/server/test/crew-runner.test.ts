@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -124,6 +124,17 @@ describe('runRole in the fake runner', () => {
     expect(briefs[0]!.critique).toBeUndefined();
     expect(briefs[1]!.critique).toBe('Seam 1 is a crossfade.\nCaption 3 is held 0.4 s.');
     expect(fs.readFileSync(path.join(film(), 'index.html'), 'utf8')).toBe('<html>good</html>');
+  });
+
+  it('goes on to the second take when the first one\'s folder is still locked', async () => {
+    const rm = vi.spyOn(fs.promises, 'rm').mockRejectedValueOnce(new Error('EBUSY: resource busy or locked, rmdir'));
+    try {
+      const { ec, logs } = execCtx();
+      const check: RoleCheck = async (_dir, m) => (m.summary === 'bad' ? { ok: false, problems: ['Too slow.'] } : { ok: true, problems: [] });
+      expect(await runRole(ec, EDITOR, check, { where: 'fake', fixtures: fixtures({ ...take(1, 'bad'), ...take(2, 'good') }) })).toMatchObject({ ok: true, takes: 2 });
+      expect(logs.join('\n')).toMatch(/warn: editor: its temporary folder could not be removed yet \(EBUSY/);
+    } finally { rm.mockRestore(); }
+    for (const d of jobDirs()) fs.rmSync(path.join(cfg.tmpDir, d), { recursive: true, force: true });
   });
 
   it('fails after two failed takes and keeps the film as it was', async () => {
