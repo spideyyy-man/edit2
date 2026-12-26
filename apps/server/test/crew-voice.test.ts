@@ -232,7 +232,7 @@ describe('crew voice', () => {
   it('joins several recordings in upload order, with each word at its time across the join', async () => {
     const { ec, prod } = await setup({ engine: 'crew' }, ['The Moon pulls.', 'The sea', 'rises twice.']);
     ec.production = { ...prod, scenario: 'audio_only' };
-    ec.signal = AbortSignal.timeout(90_000); // a stuck ffmpeg fails with its own error
+    ec.signal = AbortSignal.timeout(90_000); // a wait that never ends fails with its own error
     ec.providers = { ...ec.providers, transcription: { name: 'fake' } as never };
     const add = async (name: string, hz: number, sec: number, ...ws: [string, number, number][]) => {
       const file = path.join(ec.ctx.cfg.tmpDir, `${name}.wav`);
@@ -267,6 +267,8 @@ describe('crew voice', () => {
     expect(crossings[1]!).toBeLessThan(800);
     expect(Math.abs(crossings[2]! - 880)).toBeLessThan(30);
 
+    // The joined file is not taken for another recording, even with no production listing it.
+    expect((await filmRecording(ec))!.durationSec).toBe(7);
     // Words the storyboard does not have (a recording added later) stop the stage; none is dropped quietly.
     ec.upstream = { storyboard: { scenes: [{ index: 0, narration: 'The Moon pulls.' }] } };
     await expect(voiceoverExecutor()(ec)).rejects.toThrow(/not what your recordings say/);

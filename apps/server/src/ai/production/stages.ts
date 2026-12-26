@@ -300,12 +300,14 @@ const sync: StageExecutor = async (ec) => {
 
 /** The longest recording the crew films. shortcut: 3 min keeps it to about 20 scenes; raise it when longer crew films are worth their cost. */
 const CREW_RECORDING_MAX_SEC = 180;
-const spokenAudio = (list: AssetRow[]) => list.filter((a) => a.kind === 'audio' && a.status === 'ready' && a.role !== 'sfx' && !isMusicAsset(a));
+/** A sound the crew made; one left by a stage that failed is in no production's list, and must not pass for the person's. */
+const fromCrew = (a: AssetRow) => !!a.role?.startsWith('crew-');
+const spokenAudio = (list: AssetRow[]) => list.filter((a) => a.kind === 'audio' && !fromCrew(a) && a.status === 'ready' && a.role !== 'sfx' && !isMusicAsset(a));
 
 /** Why the crew cannot make the film of this project's audio; null when it can: spoken recordings, no track of the person's own to score them, and a transcriber. */
 export async function crewCannotFilm(ctx: Ctx, providers: Providers, projectId: string): Promise<string | null> {
   const made = await madeByStages(ctx, projectId);
-  const audio = (await assets(ctx, projectId)).filter((a) => a.kind === 'audio' && !made.has(a.id));
+  const audio = (await assets(ctx, projectId)).filter((a) => a.kind === 'audio' && !made.has(a.id) && !fromCrew(a));
   const spoken = spokenAudio(audio), seconds = spoken.map((a) => Number(a.metadata?.duration) || 0);
   const total = seconds.reduce((n, x) => n + x, 0), several = spoken.length > 1;
   if (audio.some((a) => a.role === 'sfx' || isMusicAsset(a))) return 'it makes its own music and effects, and there are some of yours';
@@ -855,16 +857,10 @@ async function linesToVoice(ec: ExecCtx, say = (t: string) => t): Promise<{ scen
 
 /** Writes the recordings one after the other into `out`, each exactly as long as its part, so the words' times hold across the joins. */
 async function joinRecordings(ec: ExecCtx, parts: { asset: AssetRow; durationSec: number }[], out: string): Promise<void> {
-  const opts = { signal: ec.signal, timeoutMs: 600_000 };
-  const files = parts.map((_, i) => `${out}.${i}.wav`);
-  try {
-    // Each to its length first: padding inside the joining graph hung ffmpeg.
-    for (const [i, p] of parts.entries())
-      await ffmpeg(ec.ctx.cfg, [...SAFE_INPUT, '-i', await ec.ctx.storage.ensureLocal(p.asset.storage_key!), '-map', '0:a:0', '-af', `aresample=48000,apad=whole_dur=${p.durationSec},atrim=end=${p.durationSec}`, '-ac', '1', '-c:a', 'pcm_s16le', files[i]!], opts);
-    await ffmpeg(ec.ctx.cfg, [...files.flatMap((f) => [...SAFE_INPUT, '-i', f]), '-filter_complex', `${files.map((_, i) => `[${i}:a]`).join('')}concat=n=${files.length}:v=0:a=1[a]`, '-map', '[a]', '-c:a', 'pcm_s16le', out], opts);
-  } finally {
-    await Promise.all(files.map((f) => fsp.rm(f, { force: true })));
-  }
+  const files = await Promise.all(parts.map((p) => ec.ctx.storage.ensureLocal(p.asset.storage_key!)));
+  const graph = parts.map((p, i) => `[${i}:a:0]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=s16:channel_layouts=mono,apad=whole_dur=${p.durationSec},atrim=end=${p.durationSec}[a${i}]`);
+  await ffmpeg(ec.ctx.cfg, [...files.flatMap((f) => [...SAFE_INPUT, '-i', f]), '-filter_complex', `${graph.join(';')};${parts.map((_, i) => `[a${i}]`).join('')}concat=n=${parts.length}:v=0:a=1[a]`,
+    '-map', '[a]', '-c:a', 'pcm_s16le', out], { signal: ec.signal, timeoutMs: 600_000 });
 }
 
 /** A crew film in the person's own voice: each narration line is cut out of their recordings, joined in upload order, where it is said, with its words' times. */
@@ -902,7 +898,7 @@ async function voiceRecording(ec: ExecCtx, recordings: AssetRow[]): Promise<Stag
       words.lines.push({ line: k, scene: todo[k]!.scene, durationSec: c.end - c.start, text: todo[k]!.text, words: c.words });
     }
     const files = await finishVoice(film, words);
-    const assetId = joined ? (await ingestGenerated(ec.ctx, ec.production.project_id, joined, 'Your recordings, joined', 'voiceover')).assetId : parts[0]!.asset.id;
+    const assetId = joined ? (await ingestGenerated(ec.ctx, ec.production.project_id, joined, 'Your recordings, joined', 'crew-voice')).assetId : parts[0]!.asset.id;
     const silent = recordings.filter((a) => !parts.some((p) => p.asset.id === a.id));
     return {
       outputs: { assetId, source: 'uploaded', lines: cuts.map((c, k) => ({ scene: todo[k]!.scene, offset: c.start, duration: c.end - c.start, text: todo[k]!.text })), wordsFile: 'timing/words.json', files },
