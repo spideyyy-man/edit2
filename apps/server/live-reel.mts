@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { buildApp, type App } from './src/app';
+import { ensureSetupCode } from './src/auth';
 import { loadConfig } from './src/config';
 import { ingestGenerated } from './src/ai/production/compose';
 import { getProduction, getStages, decideStage } from './src/ai/production/engine';
@@ -32,7 +33,7 @@ async function main() {
   A = await buildApp(loadConfig({ env: 'development', databaseUrl: '', dataDir, storageDir: path.join(dataDir, 'storage'), tmpDir: path.join(dataDir, 'tmp') }), { startWorker: true });
   console.log('providers:', JSON.stringify({ claude: A.providers.status.claude.available, transcription: A.providers.status.transcription.name, captionScript: A.ctx.cfg.captionScript }));
 
-  const u = await inject('POST', '/api/auth/register', { email: `reel-${Date.now()}@example.com`, password: 'correct horse battery' });
+  const u = await inject('POST', '/api/auth/register', { email: `reel-${Date.now()}@example.com`, password: 'correct horse battery', setupCode: await ensureSetupCode(A.ctx) });
   const cookie = `sid=${/sid=([^;]+)/.exec(u.setCookie)?.[1]}`;
   const userId = (u.body as { id: string }).id;
   // Deliberately start at 16:9 so auto-aspect must switch the vertical reel to 9:16.

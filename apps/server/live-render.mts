@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { buildApp, type App } from './src/app';
+import { ensureSetupCode } from './src/auth';
 import { loadConfig } from './src/config';
 import { ingestGenerated } from './src/ai/production/compose';
 import { getProduction, getStages, decideStage } from './src/ai/production/engine';
@@ -62,7 +63,7 @@ async function exportInfo(productionId: string) {
 
 async function run(label: string, scenario: string, setup: (projectId: string) => Promise<void>, brief = '') {
   console.log(`\n=== ${label.toUpperCase()} (${scenario}) ===`);
-  const u = await inject('POST', '/api/auth/register', { email: `live-${label}-${Date.now()}@example.com`, password: 'correct horse battery' });
+  const u = await inject('POST', '/api/auth/register', { email: `live-${label}-${Date.now()}@example.com`, password: 'correct horse battery', setupCode: await ensureSetupCode(A.ctx) });
   const cookie = `sid=${/sid=([^;]+)/.exec(u.setCookie)?.[1]}`;
   const userId = (u.body as { id: string }).id;
   const p = await inject('POST', '/api/projects', { name: `LIVE ${label}`, settings: { aspect: '16:9', resolution: '720p', fps: 30, targetDurationSec: 12, brief } }, cookie);
