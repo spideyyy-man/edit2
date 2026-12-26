@@ -252,7 +252,7 @@ describe('crew voice', () => {
     expect(o.producedAssets).toEqual([{ assetId: o.outputs.assetId, provider: 'joined-recordings', source: 'real' }]);
     const film = filmDir(ec.ctx.cfg, prod.id);
     const { lines } = JSON.parse(fs.readFileSync(path.join(film, 'timing/words.json'), 'utf8')) as WordsFile;
-    const at = lines.flatMap((l, k) => l.words.map((w) => [w.text, Number((o.outputs.lines[k].offset + w.start).toFixed(2))]));
+    const at = lines.flatMap((l, k) => l.words.map((w) => [w.text, Number(((o.outputs.lines as { offset: number }[])[k]!.offset + w.start).toFixed(2))]));
     expect(at).toEqual([['The', 0.5], ['Moon', 0.8], ['pulls.', 1.2], ['The', 2.4], ['sea', 3.2], ['rises', 5], ['twice.', 5.5]]);
     // The sound under the words is the recording that says them: 220 Hz, then both, then 880 Hz.
     const crossings = lines.map((l) => {
