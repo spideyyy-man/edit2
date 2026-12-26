@@ -304,14 +304,14 @@ const CREW_RECORDING_MAX_SEC = 180;
 const fromCrew = (a: AssetRow) => !!a.role?.startsWith('crew-');
 const spokenAudio = (list: AssetRow[]) => list.filter((a) => a.kind === 'audio' && !fromCrew(a) && a.status === 'ready' && a.role !== 'sfx' && !isMusicAsset(a));
 
-/** Why the crew cannot make the film of this project's audio; null when it can: spoken recordings, no track of the person's own to score them, and a transcriber. */
+/** Why the crew cannot make the film of this project's audio; null when it can: spoken recordings, with or without the person's own music, and a transcriber. */
 export async function crewCannotFilm(ctx: Ctx, providers: Providers, projectId: string): Promise<string | null> {
   const made = await madeByStages(ctx, projectId);
   const audio = (await assets(ctx, projectId)).filter((a) => a.kind === 'audio' && !made.has(a.id) && !fromCrew(a));
   const spoken = spokenAudio(audio), seconds = spoken.map((a) => Number(a.metadata?.duration) || 0);
   const total = seconds.reduce((n, x) => n + x, 0), several = spoken.length > 1;
-  if (audio.some((a) => a.role === 'sfx' || isMusicAsset(a))) return 'it makes its own music and effects, and there are some of yours';
-  if (!spoken.length || spoken.length < audio.length || seconds.some((x) => !(x > 0))) return 'an audio file is not a finished spoken recording';
+  if (audio.some((a) => a.role === 'sfx')) return 'it makes its own sound effects, and there are some of yours';
+  if (!spoken.length || audio.some((a) => a.status !== 'ready') || seconds.some((x) => !(x > 0))) return 'an audio file is not a finished recording';
   // Music taken for speech would put words in the narration that nobody says.
   const unsure = several && spoken.find((a) => a.metadata?.audioClass?.kind === 'uncertain' && a.role !== 'voiceover' && a.role !== 'aroll');
   if (unsure) return `it cannot tell whether "${unsure.name}" is speech or music (set its role under Media)`;
@@ -323,6 +323,13 @@ export async function crewCannotFilm(ctx: Ctx, providers: Providers, projectId: 
 async function filmRecordings(ec: ExecCtx): Promise<AssetRow[]> {
   const made = await madeByStages(ec.ctx, ec.production.project_id);
   return spokenAudio(await assets(ec.ctx, ec.production.project_id)).filter((a) => !made.has(a.id));
+}
+
+/** The person's own track under a film made from their recordings (the first, as in the music stage); null when the crew scores the film. */
+export async function filmMusic(ec: ExecCtx): Promise<AssetRow | null> {
+  if (ec.production.scenario !== 'audio_only') return null;
+  const made = await madeByStages(ec.ctx, ec.production.project_id);
+  return (await assets(ec.ctx, ec.production.project_id)).find((a) => a.kind === 'audio' && a.status === 'ready' && !fromCrew(a) && isMusicAsset(a) && !made.has(a.id)) ?? null;
 }
 
 /** Recordings end to end as one narration: where each starts in it, and its transcript in the narration's time. One in which nothing is said is left out. */

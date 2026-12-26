@@ -62,7 +62,7 @@ describe('recipes', () => {
     expect(RECIPES.idea_only.engines).toEqual(['studio', 'card']);
   });
 
-  it('gives spoken recordings to the crew, and leaves long ones, or ones with their own music, to the editable timeline', async () => {
+  it('gives spoken recordings to the crew, with or without their own music, and leaves long ones to the editable timeline', async () => {
     const { cfg } = A.ctx, { transcription } = A.providers;
     Object.assign(cfg, { whisperPython: 'python' });
     A.providers.transcription = { name: 'fake' } as never;
@@ -87,7 +87,8 @@ describe('recipes', () => {
       expect(together.engine).toBeUndefined();
       expect(together.why).toContain('the recordings are together 6 minutes long');
       expect((await start(['voiceover', 60], ['other', 60])).why).toContain('speech or music');
-      expect((await start(['voiceover', 60], ['music', 60])).engine).toBeUndefined();
+      expect((await start(['voiceover', 60], ['music', 600])).engine).toBe('crew'); // the track's length is not the film's
+      expect((await start(['voiceover', 60], ['sfx', 2])).why).toContain('sound effects');
     } finally {
       Object.assign(cfg, { whisperPython: '' });
       A.providers.transcription = transcription;

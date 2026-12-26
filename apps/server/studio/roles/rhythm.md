@@ -25,6 +25,7 @@ You make the film's timeline and its score, in this folder and nowhere else. `br
 - `audio/score.json` is `{"events":[{"t":0,"inst":"cellos","pitch":"D3","dur":4,"vel":0.55,"pan":0.2}]}`: sampler events (`INSTRUMENTS.md` §2). An unpitched hit has `pitch` as its variant name or `null`.
 - The server renders `audio/score.wav` from your `score.json` itself and measures it, so `score.json` is what counts; your own `render-score` run is for listening. It checks that the score's 20-120 Hz band is at least 1.5 dB under the rest.
 - Score in the instruments of the style's sound palette, not generic piano and strings. Score length equals `durationSec`; keep the low end clear of the voice.
+- When `brief.json` has `music`, the film plays the client's own track instead: skip this section, write only `timeline.json`, list only it in the manifest, and never write `score.json` or `score.wav`.
 - Use only instruments from sample libraries that are installed. When `render-score` says `samples missing: <library>`, pick instruments from another library (the error for the server's check lists the installed ones). If it says no samples are installed at all, still write `score.json` and the manifest: the server then synthesises the score. Say so in `summary`.
 
 ## Workflow
