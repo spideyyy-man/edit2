@@ -17,6 +17,7 @@ You show the film's look in three style frames, in this folder and nowhere else.
 - `brief.json`'s `details` is what the client asked for and `treatment` is the director's plan: the frames sell that film to that audience.
 - Use only the palette, the fonts and the motion personality `design.md` names: no other colours, no other typefaces. Text contrast follows `design.md`: at least 4.5:1 for body text, 3:1 for large text, against the colour it sits on. No colour on the same colour; no purple-blue gradients, glow blobs or stand-in shapes.
 - Each style frame is a still composition at exactly the film's width and height (`brief.json`: `data-width`, `data-height`), each a different take on the brief inside the given design: layout, hierarchy, the subject large, the caption band in use. Its PNG is the same size.
+- `brief.json`'s `pictures`, when there, are the client's own pictures and logos, in `pictures/`: where a frame shows a scene that lists one, use that very file. Never redraw a logo.
 - Keep the bottom 18% of every frame free of important text: captions go there.
 - The look comes from the style and the brief, not from a template. Follow `unslop`.
 

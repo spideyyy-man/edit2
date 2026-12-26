@@ -9,6 +9,7 @@ import type { ExecCtx, StageOutcome } from '../production/engine';
 import { projectFrame } from '../production/compose';
 import { filmRecording, ideaCapabilities, stageFeedback } from '../production/stages';
 import { filmDir, type FileRef } from './film';
+import { gatherPictures, pictureProblems, PICTURES_DIR, type FilmPicture } from './pictures';
 import { ROLES } from './roles';
 import { runRole, type RoleCheck, type RunnerDeps } from './runner';
 import { plain } from './voice';
@@ -31,7 +32,7 @@ function benchmarkOf(treatment: string): Benchmark {
 }
 
 /** The director's two files in `dir` (a job folder or the film), with what is wrong with them. Never throws: a bad file is a problem. */
-function readDirection(dir: string, target: number, caps: Capabilities, spoken?: string): { concept: CreativeConcept | null; treatment: string; benchmark: Benchmark; problems: string[] } {
+function readDirection(dir: string, target: number, caps: Capabilities, spoken: string | undefined, pictures: FilmPicture[]): { concept: CreativeConcept | null; treatment: string; benchmark: Benchmark; problems: string[] } {
   const problems: string[] = [];
   const read = (rel: string) => { try { return fs.readFileSync(path.join(dir, rel), 'utf8'); } catch { return ''; } };
   let concept: CreativeConcept | null = null;
@@ -46,6 +47,7 @@ function readDirection(dir: string, target: number, caps: Capabilities, spoken?:
       // Stock phrases the person really says are theirs, spoken or shown; any other text on screen is still checked for them.
       const quoted = !!spoken && !concept.scenes.some((s) => isPlaceholderCopy(s.onScreenText) && !plain(spoken).includes(plain(s.onScreenText!)));
       problems.push(...blueprintProblems(concept, target, caps).filter((p) => !(shortFilm && p.startsWith('Only ')) && !(spoken && p.includes('cannot be spoken')) && !(quoted && p.startsWith('Placeholder copy'))));
+      if (pictures.length) problems.push(...pictureProblems(data.scenes, pictures));
       if (spoken) problems.push(...wordForWord(concept.scenes, spoken));
       // The crew cuts on the voiced words (timing/words.json), so a film with no narration cannot be timed; a silent scene is fine.
       if (!concept.scenes.some((s) => String(s.narration ?? '').trim())) problems.push('No scene has narration: a crew film is cut on its voiced lines, so give at least one scene a narration line.');
@@ -90,25 +92,29 @@ export async function crewConcept(ec: ExecCtx, deps: RunnerDeps = {}): Promise<S
   const brand = await brandFor(ec.ctx, ec.production);
   const target = recording?.durationSec ?? targetOf(settings);
   const details = briefBlock(settings, brand);
+  const film = filmDir(ec.ctx.cfg, ec.production.id);
+  const pictures = await gatherPictures(ec, film);
   const brief = {
     settings: { aspect: settings.aspect, resolution: settings.resolution, fps: settings.fps, language: settings.language },
     targetDurationSec: target, durationRangeSec: [Math.round(target * 0.7), Math.round(target * 1.3)],
     brief: details, capabilities: caps, brand, feedback: await stageFeedback(ec),
     presets: presetMenu(), shape: SHAPE,
     ...(recording ? { recording: { ...recording, rule: RECORDING_RULE } } : {}),
+    ...(pictures.length ? { pictures } : {}),
   };
   const check: RoleCheck = async (jobDir) => {
-    const { problems } = readDirection(jobDir, target, caps, recording?.text);
+    const { problems } = readDirection(jobDir, target, caps, recording?.text, pictures);
     return { ok: !problems.length, problems };
   };
-  const res = await runRole(ec, { role: 'director', brief, inputs: [], width, height }, check, deps);
+  const res = await runRole(ec, { role: 'director', brief, inputs: pictures.length ? [PICTURES_DIR] : [], width, height }, check, deps);
   if (!res.ok) throw new Error(res.reason ?? 'The director failed.');
   // The check passed on the job folder's copy; the outputs come from the film folder the files were copied into.
-  const { concept, treatment, benchmark } = readDirection(filmDir(ec.ctx.cfg, ec.production.id), target, caps, recording?.text);
+  const { concept, treatment, benchmark } = readDirection(film, target, caps, recording?.text, pictures);
   if (!concept) throw new Error(`The director's ${BLUEPRINT} is not in the film folder.`);
   const files: FileRef[] = res.files;
+  const unused = pictures.filter((p) => !concept.scenes.some((s) => s.pictures?.includes(p.file)));
   return {
-    outputs: { ...concept, capabilities: caps, problems: [], model: ROLES.director.model, costUsd: res.costUsd, treatment, benchmark, details, files },
-    reasoning: `Director: ${res.manifest?.summary ?? 'blueprint written'} (${res.takes} take${res.takes === 1 ? '' : 's'}).`,
+    outputs: { ...concept, capabilities: caps, problems: [], model: ROLES.director.model, costUsd: res.costUsd, treatment, benchmark, details, files, ...(pictures.length ? { pictures } : {}) },
+    reasoning: `Director: ${res.manifest?.summary ?? 'blueprint written'} (${res.takes} take${res.takes === 1 ? '' : 's'}).${unused.length ? ` Your pictures not in the film: ${unused.map((p) => `"${p.name}"`).join(', ')}.` : ''}`,
   };
 }

@@ -2,6 +2,7 @@
 
 ## 0.10.0 (unreleased): a studio that delivers
 - **Footage gets its graphics.** For filmed videos, the Motion graphics stage plans an opening title, name strap, key points, figures and a call to action from the brief and what is said, each at its moment. Names, figures and addresses that are in neither the brief nor the recording are left out, and the stage says so. They land on the timeline in the film's look, clear of the captions, and can be edited.
+- **Your pictures and logos are in the film.** Films from an idea or a recording use the pictures uploaded to the project: the director looks at them and places them in scenes, a logo in the ending, and says which were left out.
 - **Every spoken word is seen.** In crew films, from a recording or an idea, each scene must show every word as it is said. A scene with a word nothing expresses, an event off its word, or a frozen picture under a word is sent back; if its second take still misses one, the scene is kept and the log names the word.
 - **A dip in free memory no longer fails a film.** A crew worker waits up to 20 minutes for room (`STUDIO_MEMORY_WAIT_MIN`) before its stage fails.
 - **The whole crew knows the brief.** Every role after the director, not only the director, is given what you asked for and the director's plan; scene workers also see the approved style frames. The final check reports a must-include that is missing, or something to avoid that is there.

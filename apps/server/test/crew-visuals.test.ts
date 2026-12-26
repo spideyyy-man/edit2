@@ -342,6 +342,43 @@ describe('researcher', () => {
     expect(fs.readFileSync(path.join(film(), 'assets/scene-1/found/credits.txt'), 'utf8')).toMatch(/^still\.png: fake-image, generated, /);
   }, 120_000);
 
+  it('gives a scene the pictures it names, and only those; one that never appears earns a retake, then a warning', async () => {
+    const LOGO = 'logo-aaaaaaaa.png';
+    const src = path.join(root, 'logo.png');
+    fs.writeFileSync(src, png);
+    const ec = (logs: string[] = []) => {
+      const c = execCtx({ logs });
+      const db = c.ctx.db as unknown as { query: (sql: string, p?: unknown[]) => Promise<unknown[]> }, before = db.query;
+      db.query = async (sql, p) => sql.startsWith('SELECT * FROM assets') ? [{ id: 'aaaaaaaa-0000-4000-8000-000000000000', kind: 'image', role: 'logo', status: 'ready', name: 'Acme', storage_key: 'x/original.png', metadata: { width: 1, height: 1 } }] : before(sql, p);
+      Object.assign(c.ctx.storage, { ensureLocal: async () => src });
+      return c;
+    };
+    const b = blueprint();
+    b.scenes[0].pictures = ['../../../secret.png']; // not one of the project's
+    b.scenes[1].pictures = [LOGO];
+    fs.writeFileSync(path.join(film(), 'brief/blueprint.json'), JSON.stringify(b));
+    await crewVisuals(ec(), { where: 'fake', lint: noLint, onlyScenes: [0] });
+    expect(briefs[0]!.brief).not.toHaveProperty('pictures');
+    expect(fs.existsSync(path.join(film(), 'assets/scene-0/found'))).toBe(false);
+
+    briefs.length = 0;
+    const logo = `assets/scene-1/found/${LOGO}`;
+    const show = (d: string) => { const f = path.join(d, 'compositions/scene-1.html'); fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('<script>', `<img src="${logo}" alt=""><script>`)); };
+    const r = await crewVisuals(ec(), { where: 'fake', lint: noLint, onlyScenes: [1], fixtures: takes(1, null, show) });
+    expect(briefs).toHaveLength(2);
+    expect(briefs[0]!.files).toContain(logo);
+    expect(briefs[0]!.brief.pictures).toEqual([{ file: logo, name: 'Acme', role: 'logo', width: 1, height: 1 }]);
+    expect(briefs[1]!.brief.critique).toContain(`does not show the client's own picture ${logo}`);
+    expect((r.outputs as any).items[1]).toMatchObject({ fallback: false, attempts: 2 });
+    expect((r.outputs as any).files.map((f: any) => f.path)).toContain(logo); // stored with the scene, so the edit and a restored version have it
+    expect(fs.readFileSync(path.join(film(), 'assets/scene-1/found/credits.txt'), 'utf8')).toBe(`${LOGO}: "Acme", the client's own logo\n`);
+
+    const logs: string[] = [];
+    const kept = await crewVisuals(ec(logs), { where: 'fake', lint: noLint, onlyScenes: [1], fixtures: takes(1, null, null) });
+    expect((kept.outputs as any).items[1]).toMatchObject({ fallback: false });
+    expect(logs.join('\n')).toMatch(/warn: Scene 2 is kept, but not every picture is shown/);
+  }, 120_000);
+
   it('leaves no found/ files, warns, and still runs the designer when nothing is found', async () => {
     render('stock', 'still');
     const logs: string[] = [];

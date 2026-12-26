@@ -20,6 +20,7 @@ import { runRole, type RoleCheck, type RoleManifest, type RunnerDeps } from './r
 import { parseTimeline, type FilmTimeline, type WordsFile } from './timeline';
 import { filmIntent } from './director';
 import { FRAMES } from './design';
+import { projectPictures, putPicture } from './pictures';
 
 /**
  * The visuals stage (film-crew spec §6): per scene, in order, a picture researcher (deterministic: stock footage or a
@@ -98,11 +99,11 @@ const words = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu,
 const visibleWords = (html: string) => words(html.replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, ' ').replace(/<!--[\s\S]*?-->/g, ' ').replace(/<[^>]*>/g, ' ').replace(/&(?:#x?[0-9a-f]+|[a-z]+);/gi, ' '));
 
 /** The scene designer's check (spec §6). Problems are plain sentences, since they become the retake's critique; bad worker data is a problem, never a throw. */
-function sceneCheck(ec: ExecCtx, o: { n: number; start: number; length: number; last: boolean; width: number; height: number; tl: FilmTimeline; words: WordsFile; lint: NonNullable<VisualsDeps['lint']> }): RoleCheck {
+function sceneCheck(ec: ExecCtx, o: { n: number; start: number; length: number; last: boolean; width: number; height: number; tl: FilmTimeline; words: WordsFile; pictures: string[]; lint: NonNullable<VisualsDeps['lint']> }): RoleCheck {
   const cfg = ec.ctx.cfg;
   const [comp, preview] = sceneFiles(o.n) as [string, string];
   return async (dir, manifest: RoleManifest, take) => {
-    const problems: string[] = [], unseen: string[] = [];
+    const problems: string[] = [], unseen: string[] = [], unshown: string[] = [];
     const listed = new Set(manifest.files.map((f) => path.posix.normalize(f.replace(/\\/g, '/'))));
     for (const rel of [comp, preview]) {
       if (!listed.has(rel)) problems.push(`The manifest does not list ${rel}.`);
@@ -132,13 +133,17 @@ function sceneCheck(ec: ExecCtx, o: { n: number; start: number; length: number; 
     const compFile = path.join(dir, comp);
     if (fs.existsSync(compFile)) {
       const said = new Set((Array.isArray(manifest.text) ? manifest.text : []).flatMap((t) => (typeof t?.text === 'string' ? words(t.text) : [])));
-      const missing = [...new Set(visibleWords(fs.readFileSync(compFile, 'utf8')))].filter((w) => !said.has(w));
+      const html = fs.readFileSync(compFile, 'utf8');
+      unshown.push(...o.pictures.filter((f) => !html.includes(path.posix.basename(f))).map((f) => `The scene does not show the client's own picture ${f}. Show that file.`));
+      const missing = [...new Set(visibleWords(html))].filter((w) => !said.has(w));
       if (missing.length) problems.push(`These on-screen words are not listed in the manifest's text: ${missing.map((w) => `"${w}"`).join(', ')}. List every word that appears on screen.`);
       problems.push(...await o.lint(dir, ec.signal));
     }
-    // Unseen words earn a retake, but a scene whose only fault they are beats the plain card a second failure would leave.
-    if (unseen.length && !problems.length && take > 1) await ec.log(`Scene ${o.n + 1} is kept, but not every word is shown: ${unseen.join(' ').slice(0, 600)}`, 'warn');
-    else problems.push(...unseen);
+    // Unseen words or pictures earn a retake, but a scene whose only fault they are beats the plain card a second failure would leave.
+    if (!problems.length && take > 1) {
+      if (unseen.length) await ec.log(`Scene ${o.n + 1} is kept, but not every word is shown: ${unseen.join(' ').slice(0, 600)}`, 'warn');
+      if (unshown.length) await ec.log(`Scene ${o.n + 1} is kept, but not every picture is shown: ${unshown.join(' ').slice(0, 600)}`, 'warn');
+    } else problems.push(...unseen, ...unshown);
     return { ok: !problems.length, problems, measures };
   };
 }
@@ -180,6 +185,9 @@ export async function crewVisuals(ec: ExecCtx, deps: VisualsDeps = {}): Promise<
   const runLint = lint ?? ((dir, signal) => hyperframesErrors(cfg, dir, signal));
   const stockOn = (stock ?? stockProviders(cfg)).filter((p) => p.kinds.includes('video') || p.kinds.includes('image'));
   const still = stillProvider !== undefined ? stillProvider : resolveImageChoice(cfg) === 'local' ? null : selectImageProvider(cfg);
+  /** The files a scene names; the storyboard is worker-written, so only names of the project's own pictures count. */
+  const named = (n: number): unknown[] => (Array.isArray(scenes[n]?.pictures) ? scenes[n].pictures : []);
+  const uploaded = scenes.some((_, n) => named(n).length) ? await projectPictures(ec) : [];
   await fs.promises.mkdir(cfg.tmpDir, { recursive: true });
   const tmp = await fs.promises.mkdtemp(path.join(cfg.tmpDir, 'visuals-'));
   const cacheKey = (hash: string) => [ec.production.id, ec.stage.stage_key, hash];
@@ -202,7 +210,7 @@ export async function crewVisuals(ec: ExecCtx, deps: VisualsDeps = {}): Promise<
     return hit && !hit.made.item.fallback && hit.made.files.every((f) => fs.existsSync(path.join(film, f))) ? hit.made : null;
   };
 
-  /** Stock footage or a generated still for the scene, with its credits (spec §6: the researcher owns `found/`). */
+  /** The scene's own pictures, and stock footage or a generated still for it, with their credits (spec §6: the researcher owns `found/`). */
   async function research(n: number, s: any): Promise<void> {
     const dir = path.join(film, `assets/scene-${n}/found`);
     // A QC re-make keeps what was found: a second search would find the same clip.
@@ -235,6 +243,8 @@ export async function crewVisuals(ec: ExecCtx, deps: VisualsDeps = {}): Promise<
         await ec.log(`Scene ${n + 1}: still from ${still.name} failed (${(e as Error).message}).`, 'warn');
       }
     }
+    for (const f of named(n)) if (!uploaded.some((p) => p.file === f)) await ec.log(`Scene ${n + 1}: its picture ${JSON.stringify(f)} is not in the project any more.`, 'warn');
+    for (const p of uploaded.filter((x) => named(n).includes(x.file))) if (await putPicture(ec, p, dir)) credits.push(`${p.file}: "${p.name}", the client's own ${p.role === 'logo' ? 'logo' : 'picture'}`);
     if (credits.length) await fs.promises.writeFile(path.join(dir, 'credits.txt'), `${credits.join('\n')}\n`);
     await storeFiles(film, await ownedFiles(film, 'researcher', n));
   }
@@ -263,13 +273,15 @@ export async function crewVisuals(ec: ExecCtx, deps: VisualsDeps = {}): Promise<
     const found = `assets/scene-${n}/found`;
     const prev = n ? [sceneFiles(n - 1)[0]!, `previews/scene-${n - 1}-last.png`] : [];
     const inputs = ['design.md', 'fonts.css', 'assets/fonts', 'timeline.json', 'timing/words.json', 'brief/blueprint.json', ...FRAMES.filter((f) => fs.existsSync(path.join(film, f))), ...[found, ...prev].filter((f) => fs.existsSync(path.join(film, f)) && (f !== found || hasFiles(path.join(film, f))))];
+    const pictures = uploaded.filter((p) => named(n).includes(p.file) && fs.existsSync(path.join(film, found, p.file))).map(({ key: _key, ...p }) => ({ ...p, file: `${found}/${p.file}` }));
     const brief = {
       ...filmIntent(ec.upstream.concept), entry: s, previous: scenes[n - 1] ?? null, next: scenes[n + 1] ?? null, sceneCount: scenes.length, last: n === scenes.length - 1,
       start, durationSec: length, fps: tl.fps, section: tl.sections.filter((x) => x.scene === n), hits: tl.hits.filter((h) => h.scene === n),
       words: voiced.lines.filter((l) => l.scene === n), wordTimes: sceneWords(tl, voiced, start, start + length), found: hasFiles(path.join(film, found)) ? fs.readdirSync(path.join(film, found)) : [],
+      ...(pictures.length ? { pictures } : {}),
     };
     const res = await runRole(ec, { role: 'scene', scene: n, kit: kitOf(s), brief, inputs, ...(notes[n] ? { critique: notes[n] } : {}), width, height },
-      sceneCheck(ec, { n, start, length, last: n === scenes.length - 1, width, height, tl, words: voiced, lint: runLint }), runner);
+      sceneCheck(ec, { n, start, length, last: n === scenes.length - 1, width, height, tl, words: voiced, pictures: pictures.map((p) => p.file), lint: runLint }), runner);
     // No take ran (no local Claude, a refused preflight, a cancelled run): that is the environment, not the scene, so the stage fails and can be retried.
     if (!res.ok && res.takes === 0) throw new Error(`Scene ${n + 1} could not be designed: ${res.reason ?? 'the designer did not run'}`);
     const fallback = !res.ok;
