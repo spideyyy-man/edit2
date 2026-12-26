@@ -162,6 +162,8 @@ export interface Config {
   claudeEnabled: boolean;
   /** Free RAM (MB) the HyperFrames studio worker needs before a shot starts (spike: renders crawl below ~1.2 GB). */
   studioMinFreeMb: number;
+  /** How long a crew worker waits for that much free RAM before its stage fails. */
+  studioMemoryWaitMs: number;
   /** Free RAM a heavy production stage (visuals, qc, compose, export) needs before it starts. */
   stageMinFreeMb: number;
   /** Cap on one studio worker run, in ms (spike: 8 min was too tight at low RAM). */
@@ -256,6 +258,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     claudeCliPath: process.env.CLAUDE_CLI_PATH ?? '',
     claudeModel: process.env.CLAUDE_MODEL ?? '',
     studioMinFreeMb: num('STUDIO_MIN_FREE_MB', 1200),
+    studioMemoryWaitMs: num('STUDIO_MEMORY_WAIT_MIN', env === 'test' ? 0 : 20) * 60_000,
     stageMinFreeMb: num('STAGE_MIN_FREE_MB', 1200),
     studioTimeoutMs: num('STUDIO_TIMEOUT_MS', 540_000),
     // Off by default under NODE_ENV=test so the suite is deterministic and never spends

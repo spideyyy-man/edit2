@@ -181,6 +181,22 @@ describe('runRole with a local worker', () => {
     expect(none).toMatchObject({ ok: false, takes: 0 });
     expect(ran).toBe(0);
   });
+
+  it('waits for free memory instead of failing on a dip, and gives up when the wait is over', async () => {
+    let ran = 0;
+    const ctl = { runAgent: async () => { ran++; return { ok: false, error: 'stub', text: '', isError: true, model: null, costUsd: null, durationMs: 1, notes: [] }; } } as unknown as ClaudeController;
+    const low = { ok: false, reason: 'Only 800 MB of RAM is free' };
+    const waiting = (ms: number) => { const x = execCtx(ctl); x.ec.ctx = { ...x.ec.ctx, cfg: { ...cfg, studioMemoryWaitMs: ms } }; return x; };
+    let looks = 0;
+    const a = waiting(60_000);
+    const r = await runRole(a.ec, EDITOR, PASS, { preflight: () => (++looks < 3 ? low : { ok: true }), memoryPollMs: 1 });
+    expect(looks).toBe(3);
+    expect(r.takes).toBeGreaterThan(0);
+    expect(a.logs.filter((l) => l.includes('waiting for free memory'))).toHaveLength(1);
+    ran = 0;
+    expect(await runRole(waiting(20).ec, EDITOR, PASS, { preflight: () => low, memoryPollMs: 1 })).toMatchObject({ ok: false, takes: 0, reason: low.reason });
+    expect(ran).toBe(0);
+  });
 });
 
 describe('the helper in a role job', () => {

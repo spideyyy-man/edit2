@@ -39,7 +39,7 @@ export interface RoleManifest { files: string[]; summary: string; requests?: Rol
 export interface CheckResult { ok: boolean; problems: string[]; measures?: Record<string, unknown> }
 export type RoleCheck = (jobDir: string, m: RoleManifest, take: number) => Promise<CheckResult>;
 export interface RoleResult { ok: boolean; manifest: RoleManifest | null; files: FileRef[]; takes: number; costUsd: number | null; check: CheckResult | null; reason?: string }
-export interface RunnerDeps { where?: 'local' | 'fake'; fixtures?: string; preflight?: typeof studioPreflight }
+export interface RunnerDeps { where?: 'local' | 'fake'; fixtures?: string; preflight?: typeof studioPreflight; memoryPollMs?: number }
 
 /** The skills a job gets, whole: the role's, or for a scene its kit's; a promo director gets `ad-promo` in place of `explainer-producer`. */
 function jobSkills(job: RoleJob): string[] {
@@ -127,6 +127,22 @@ function playFixture(jobDir: string, job: RoleJob, take: number, root: string): 
   return null;
 }
 
+/**
+ * The RAM preflight, given time: other apps' use comes and goes, and one dip should not fail a stage that already has
+ * scenes made. Waits up to `studioMemoryWaitMs` for room, then says what the preflight said.
+ */
+async function roomForWorker(ec: ExecCtx, label: string, deps: RunnerDeps): Promise<ReturnType<typeof studioPreflight>> {
+  const check = () => (deps.preflight ?? studioPreflight)(ec.ctx.cfg);
+  const until = Date.now() + (ec.ctx.cfg.studioMemoryWaitMs ?? 0);
+  let pre = check();
+  if (!pre.ok && Date.now() < until) await ec.log(`${label}: waiting for free memory. ${pre.reason ?? ''}`.trim(), 'warn');
+  while (!pre.ok && Date.now() < until && !ec.signal.aborted) {
+    await new Promise((r) => setTimeout(r, deps.memoryPollMs ?? 10_000));
+    pre = check();
+  }
+  return pre;
+}
+
 const PROMPT = 'Do the job that brief.json describes, in this folder, following the job rules below (they are also in CLAUDE.md). When out/manifest.json is written, reply with one line.';
 
 /**
@@ -143,7 +159,7 @@ export async function runRole(ec: ExecCtx, job: RoleJob, check: RoleCheck, deps:
   const ctl = ec.providers.claude;
   if (where === 'local') {
     if (!ctl) return result({ ok: false, reason: 'Local Claude Code is not available.' });
-    const pre = (deps.preflight ?? studioPreflight)(cfg);
+    const pre = await roomForWorker(ec, label, deps);
     if (!pre.ok) return result({ ok: false, reason: pre.reason ?? 'The preflight refused.' });
   }
   let critique = job.critique;
