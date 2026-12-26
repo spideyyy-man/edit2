@@ -18,6 +18,12 @@ const STORE = '.store';
 
 export const filmDir = (cfg: Config, productionId: string) => path.join(cfg.storageDir, 'productions', productionId, 'film');
 
+/**
+ * How long one take of a role that works on the whole film may run. Up to 3 min of film it is the usual limit; past that it
+ * grows with the film, because the editor renders it all inside its take (about 3 s of work per second of film, measured blank).
+ */
+export const filmTakeMs = (cfg: Config, durationSec: number) => cfg.studioTimeoutMs + (durationSec > 180 ? Math.round(durationSec * 4000) : 0);
+
 /** The real path of `abs`, or, when it does not exist yet, of its nearest existing ancestor plus the rest. */
 function realOrAncestor(abs: string): string {
   try {

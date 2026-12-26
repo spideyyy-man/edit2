@@ -7,7 +7,7 @@ import { classify, ffmpeg, probe, SAFE_INPUT } from '../../media/ffmpeg';
 import { assetKey } from '../../storage';
 import { copyToTmp, ingestGenerated, projectFrame } from '../production/compose';
 import { stageFeedback, type ExecCtx, type StageOutcome } from '../production/engine';
-import { filmDir, ownedFiles, storeFiles } from './film';
+import { filmDir, filmTakeMs, ownedFiles, storeFiles } from './film';
 import { runRole, type RoleCheck, type RoleManifest, type RoleRequest } from './runner';
 import { parseTimeline, type FilmTimeline } from './timeline';
 import { crewVisuals, hyperframesErrors, STILL_MAX_SEC, worstStill, type VisualsDeps } from './visuals';
@@ -128,7 +128,7 @@ export async function crewEdit(ec: ExecCtx, deps: EditDeps = {}): Promise<StageO
     const inputs = ['design.md', 'fonts.css', 'assets/fonts', 'timeline.json', 'timing/words.json', 'brief/blueprint.json', ...Array.from({ length: sceneCount }, (_, n) => [`compositions/scene-${n}.html`, `assets/scene-${n}`]).flat()]
       .filter((f) => fs.existsSync(path.join(film, f)));
     const brief = { ...filmIntent(ec.upstream.concept), sceneCount, durationSec: tl.durationSec, fps: tl.fps, cuts: tl.hits.filter((h) => h.kind === 'cut').map((h) => ({ scene: h.scene, t: h.t })) };
-    const res = await runRole(ec, { role: 'editor', brief, inputs, ...(critique ? { critique } : {}), width, height }, check, deps);
+    const res = await runRole(ec, { role: 'editor', brief, inputs, ...(critique ? { critique } : {}), width, height, timeoutMs: filmTakeMs(cfg, tl.durationSec) }, check, deps);
     costUsd += res.costUsd ?? 0;
     // No take ran (no local Claude, a refused preflight, a cancelled run): the environment, not the edit, so the stage fails and can be retried.
     if (!res.ok && res.takes === 0) throw new Error(`The film could not be edited: ${res.reason ?? 'the editor did not run'}`);

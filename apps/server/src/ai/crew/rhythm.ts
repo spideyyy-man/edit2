@@ -2,13 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Config } from '../../config';
-import { ffmpeg, run, SAFE_INPUT, tail } from '../../media/ffmpeg';
+import { ffmpeg, measureLoudnessR128, run, SAFE_INPUT, tail } from '../../media/ffmpeg';
 import { renderScore, sanitizeScore } from '../../media/scoreSynth';
 import { cueCheck } from '../../../studio/checks.mjs';
 import type { ExecCtx, StageOutcome } from '../production/engine';
 import { projectFrame } from '../production/compose';
-import { stageFeedback } from '../production/stages';
-import { filmDir, ownedFiles, storeFiles } from './film';
+import { filmMusic, stageFeedback } from '../production/stages';
+import { filmDir, filmTakeMs, ownedFiles, storeFiles } from './film';
 import { runRole, type RoleCheck, type RunnerDeps } from './runner';
 import { parseTimeline, type FilmTimeline, type WordsFile } from './timeline';
 import { filmIntent } from './director';
@@ -17,6 +17,7 @@ import { filmIntent } from './director';
  * The rhythm stage (film-crew spec §6): the rhythm role writes `timeline.json`, `audio/score.json` and a sampled
  * `audio/score.wav`. The check renders the authoritative score itself from `score.json` (the worker's own render is
  * for listening), so `score.wav` always matches `score.json`. Without instrument samples the score is synthesised.
+ * A person's own track is the score instead when they gave one with their recordings; the role then writes only the timeline.
  */
 
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../scripts/render_score.py');
@@ -28,6 +29,8 @@ const LENGTH_TOLERANCE = 0.1; // s
 const LOW_BAND_MAX_DB = -3 + 1.5; // the 20-120 Hz band against the rest: at least 1.5 dB under, to leave the voice room
 /** How far before the film's end the score's last note may end. */
 const SHORT_SCORE_SEC = 1;
+/** The person's track is brought to this level first, so the mixer's fader can always place it under the voice. */
+const OWN_MUSIC_LUFS = -20;
 export const SYNTH_REASON = 'score synthesised: instrument samples not installed';
 
 const hasSamples = (cfg: Config) => fs.existsSync(path.join(cfg.samplesDir, 'index.json'));
@@ -95,11 +98,12 @@ function fitProblems(tl: FilmTimeline, fit: Fit): string[] {
 }
 
 /** The role's check: the timeline against the voice's words and the film's fit, the manifest's files, and (with samples) the rendered score's length and low end. */
-function rhythmCheck(cfg: Config, signal: AbortSignal, fit: Fit): RoleCheck {
+function rhythmCheck(cfg: Config, signal: AbortSignal, fit: Fit, ownMusic: boolean): RoleCheck {
   return async (dir, manifest) => {
     const problems: string[] = [];
     const listed = new Set(manifest.files.map((f) => path.posix.normalize(f.replace(/\\/g, '/'))));
-    for (const f of [TIMELINE, SCORE, WAV]) if (!listed.has(f)) problems.push(`The manifest does not list ${f}; it must list ${TIMELINE}, ${SCORE} and ${WAV}.`);
+    const due = ownMusic ? [TIMELINE] : [TIMELINE, SCORE, WAV];
+    for (const f of due) if (!listed.has(f)) problems.push(`The manifest does not list ${f}; it must list ${ownMusic ? TIMELINE : `${TIMELINE}, ${SCORE} and ${WAV}`}.`);
 
     const raw = readJson(dir, TIMELINE, problems);
     const { timeline, problems: shape } = raw === undefined ? { timeline: null, problems: [] } : parseTimeline(raw);
@@ -110,6 +114,7 @@ function rhythmCheck(cfg: Config, signal: AbortSignal, fit: Fit): RoleCheck {
     const voiced = (words as WordsFile | undefined)?.lines;
     const voicedSec = (Array.isArray(voiced) ? voiced : []).reduce((n, l) => n + (Number(l.durationSec) || 0), 0);
     if (timeline) problems.push(...fitProblems(timeline, { ...fit, plannedSec: fit.plannedSec && Math.max(fit.plannedSec, voicedSec) }));
+    if (ownMusic) return { ok: !problems.length, problems };
 
     const score = readJson(dir, SCORE, problems);
     const events = Array.isArray(score) ? score : (score as { events?: unknown } | null)?.events;
@@ -150,26 +155,42 @@ async function synthesise(ec: ExecCtx, film: string, timeline: FilmTimeline): Pr
   }
 }
 
+/** The person's track as `film/audio/score.wav`: as long as the film (repeated when shorter), at an even level, faded out at the end. */
+async function layMusic(ec: ExecCtx, film: string, storageKey: string, durationSec: number): Promise<void> {
+  const cfg = ec.ctx.cfg;
+  const file = await ec.ctx.storage.ensureLocal(storageKey);
+  const { lufs } = await measureLoudnessR128(cfg, file, ec.signal);
+  if (lufs === null) throw new Error('Your music is silent. Remove it from the project to have the film scored, or upload another track.');
+  const fade = Math.min(2, durationSec / 4);
+  await fs.promises.mkdir(path.join(film, 'audio'), { recursive: true });
+  await ffmpeg(cfg, [...SAFE_INPUT, '-stream_loop', '-1', '-i', file, '-map', '0:a:0', '-t', String(durationSec),
+    '-af', `volume=${(OWN_MUSIC_LUFS - lufs).toFixed(1)}dB,alimiter=limit=0.9:level=false,afade=t=out:st=${durationSec - fade}:d=${fade}`,
+    '-ar', '48000', '-ac', '2', '-c:a', 'pcm_s16le', path.join(film, WAV)], { signal: ec.signal, timeoutMs: 600_000 });
+}
+
 /** Runs the rhythm role. A failed role (after its one retake) fails the stage; a usage limit propagates. */
 export async function crewRhythm(ec: ExecCtx, deps: RunnerDeps = {}): Promise<StageOutcome> {
   const cfg = ec.ctx.cfg;
   const { settings, width, height } = await projectFrame(ec.ctx, ec.production.project_id);
   const concept = ec.upstream.concept ?? {};
-  const brief = { ...filmIntent(ec.upstream.concept), fps: settings.fps, musicDirection: concept.musicDirection ?? '', score: concept.score ?? null, feedback: await stageFeedback(ec) };
+  const music = await filmMusic(ec);
+  const brief = { ...filmIntent(ec.upstream.concept), fps: settings.fps, musicDirection: concept.musicDirection ?? '', score: concept.score ?? null, feedback: await stageFeedback(ec),
+    ...(music ? { music: { name: music.name, durationSec: Number(music.metadata?.duration) || null, rule: `The film plays the person's own track, laid under it by the server. Write only ${TIMELINE}: no ${SCORE}, no ${WAV}.` } } : {}) };
   const film = filmDir(cfg, ec.production.id);
   const scenes = (JSON.parse(fs.readFileSync(path.join(film, 'brief/blueprint.json'), 'utf8')) as { scenes?: { durationSec?: unknown }[] }).scenes ?? [];
   const fit: Fit = { fps: settings.fps, scenes: scenes.length, plannedSec: scenes.reduce((a, s) => a + (Number(s?.durationSec) || 0), 0) };
-  const res = await runRole(ec, { role: 'rhythm', brief, inputs: ['brief/blueprint.json', WORDS], width, height }, rhythmCheck(cfg, ec.signal, fit), deps);
+  const res = await runRole(ec, { role: 'rhythm', brief, inputs: ['brief/blueprint.json', WORDS], width, height, timeoutMs: filmTakeMs(cfg, fit.plannedSec) }, rhythmCheck(cfg, ec.signal, fit, !!music), deps);
   if (!res.ok) throw new Error(res.reason ?? 'The rhythm role failed.');
   // The check passed on the job folder's copy; the outputs come from the film folder the files were copied into.
   const { timeline, problems } = parseTimeline(JSON.parse(fs.readFileSync(path.join(film, TIMELINE), 'utf8')));
   if (!timeline) throw new Error(`The rhythm's ${TIMELINE} is not in the film folder: ${problems.join(' ')}`);
-  const synth = !hasSamples(cfg);
+  const synth = !music && !hasSamples(cfg);
+  if (music) await layMusic(ec, film, music.storage_key!, timeline.durationSec);
   if (synth) await synthesise(ec, film, timeline);
-  const files = await ownedFiles(film, 'rhythm'); // after the synth render, so the WAV is among them
+  const files = await ownedFiles(film, 'rhythm'); // after the WAV is made here, so it is among them
   await storeFiles(film, files);
   return {
-    outputs: { timeline, scoreSource: synth ? 'synth' : 'samples', bpm: timeline.bpm, files, costUsd: res.costUsd, ...(synth ? { reason: SYNTH_REASON } : {}) },
-    reasoning: `Rhythm: ${res.manifest?.summary ?? 'timeline and score written'} (${res.takes} take${res.takes === 1 ? '' : 's'}${synth ? '; score synthesised' : ''}).`,
+    outputs: { timeline, scoreSource: music ? 'uploaded' : synth ? 'synth' : 'samples', bpm: timeline.bpm, files, costUsd: res.costUsd, ...(synth ? { reason: SYNTH_REASON } : {}) },
+    reasoning: `Rhythm: ${res.manifest?.summary ?? (music ? 'timeline written' : 'timeline and score written')} (${res.takes} take${res.takes === 1 ? '' : 's'}${synth ? '; score synthesised' : ''}).${music ? ` The film plays your music "${music.name}".` : ''}`,
   };
 }

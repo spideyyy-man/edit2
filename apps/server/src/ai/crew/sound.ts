@@ -10,7 +10,7 @@ import { composeCrewTimeline, ingestGenerated, projectFrame } from '../productio
 import type { ExecCtx, ProductionRow, StageOutcome } from '../production/engine';
 import { decidedItems, mergeItems, openSlots, type StageItem } from '@cutroom/shared';
 import { stageFeedback } from '../production/stages';
-import { filmDir, ownedFiles, storeFiles } from './film';
+import { filmDir, filmTakeMs, ownedFiles, storeFiles } from './film';
 import { mixStems, SFX_DIR, sfxFile, type Mix, type SoundTable } from './mixer';
 import { runRole, type RoleCheck, type RunnerDeps } from './runner';
 import { parseTimeline, type FilmTimeline } from './timeline';
@@ -230,7 +230,7 @@ export async function crewSound(ec: ExecCtx, deps: SoundDeps = {}): Promise<Stag
     } } : {}) };
   const check = soundCheck(ec, { tl, stock: (stock ?? stockProviders(cfg)).filter((p) => p.kinds.includes('sfx')), download });
 
-  const res = await runRole(ec, { role: 'sound', brief, inputs, ...(critique ? { critique } : {}), width, height }, check, runner);
+  const res = await runRole(ec, { role: 'sound', brief, inputs, ...(critique ? { critique } : {}), width, height, timeoutMs: filmTakeMs(cfg, tl.durationSec) }, check, runner);
   // No take ran (no local Claude, a refused preflight, a cancelled run): the environment, not the sound, so the stage fails and can be retried.
   if (!res.ok && res.takes === 0) throw new Error(`The sound could not be designed: ${res.reason ?? 'the sound designer did not run'}`);
   if (!res.ok) throw new Error(res.reason ?? 'The sound designer failed its checks.');

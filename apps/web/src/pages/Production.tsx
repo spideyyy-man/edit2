@@ -997,7 +997,7 @@ function StageOutputsBody({ stage, busy, onRegenerate, items: itemEditing }:
   if (stage.stage_key === 'rhythm' && o.scoreSource) {
     return (
       <div className="mt-3 flex flex-col gap-1 text-[13px]">
-        <p className="text-dim">{o.bpm ? `${o.bpm} BPM · ` : ''}{o.scoreSource === 'synth' ? 'synthesised score' : 'score from instrument samples'}</p>
+        <p className="text-dim">{o.bpm ? `${o.bpm} BPM · ` : ''}{o.scoreSource === 'uploaded' ? 'your own music' : o.scoreSource === 'synth' ? 'synthesised score' : 'score from instrument samples'}</p>
         {o.scoreSource === 'synth' && (
           <p className="text-warn text-[12px]">
             {o.reason}

@@ -8,6 +8,7 @@ import type { Config } from '../src/config';
 import { UsageLimitError, type ClaudeController, type ClaudeRunResult } from '../src/claude/controller';
 import type { StudioJob, StudioResult } from '../src/claude/studio';
 import { createProductionRecord, enqueueStage, getStages, type ExecCtx } from '../src/ai/production/engine';
+import { MAX_REMAKES } from '../src/ai/production/recipes';
 import { shotMaker } from '../src/ai/production/ideaVisuals';
 import { studioShot } from '../src/ai/production/studioShot';
 
@@ -146,6 +147,27 @@ describe('studio shot engine', () => {
     expect(await timeout('qc')).toBeGreaterThanOrEqual(A.ctx.cfg.jobTimeoutMs + 3 * 2 * take); // up to three re-made shots
     expect(await timeout('visuals')).toBeGreaterThanOrEqual(8 * 2 * take);                    // two takes for each motion shot
     expect(await timeout('storyboard')).toBe(A.ctx.cfg.jobTimeoutMs);                          // other stages keep the default
+  }, 120_000);
+
+  it('gives a crew stage of a long film more time, and one of up to 3 minutes what it had', async () => {
+    const r = await call('POST', '/api/projects', { name: 'Long', settings: {} });
+    const st = (key: string, dependsOn: string[]) => ({ key, title: key, kind: 'creative' as const, requiresApproval: true, applies: true, dependsOn });
+    const timeouts = async (scenes: number) => {
+      const prod = await createProductionRecord(A.ctx, { projectId: r.body.id, title: 'T', scenario: 'audio_only', config: { engine: 'crew' }, inputs: {}, userId: null,
+        stages: [st('storyboard', []), st('rhythm', ['storyboard']), st('edit', ['storyboard']), st('qc', ['storyboard'])] });
+      const [board] = await getStages(A.ctx, prod.id);
+      await A.ctx.db.query(`UPDATE production_stages SET status='APPROVED', outputs=$2 WHERE id=$1`, [board!.id, JSON.stringify({ scenes: [...Array(scenes)].map((_, index) => ({ index, durationSec: 5 })) })]);
+      const out: number[] = [];
+      for (const key of ['rhythm', 'edit', 'qc']) {
+        const q = await enqueueStage(A.ctx, prod, key);
+        const [j] = await A.ctx.db.query<{ timeout_ms: number }>('SELECT timeout_ms FROM jobs WHERE id = $1', [q.jobId]);
+        out.push(Number(j!.timeout_ms) - A.ctx.cfg.jobTimeoutMs);
+      }
+      return out;
+    };
+    const shot = 2 * A.ctx.cfg.studioTimeoutMs, extra = 2 * 1_200_000;
+    expect(await timeouts(36)).toEqual([0, 38 * shot, (MAX_REMAKES + 4) * shot]);
+    expect(await timeouts(60)).toEqual([extra, 62 * shot + 2 * extra, (MAX_REMAKES + 4) * shot + 4 * extra]);
   }, 120_000);
 
   it('a shot frozen past the bar is re-made once with the measurement as critique, and the less frozen take wins', async () => {

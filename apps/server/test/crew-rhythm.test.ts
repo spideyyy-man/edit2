@@ -18,6 +18,7 @@ vi.mock('../src/ai/crew/runner', async (orig) => { // snapshot each take's brief
     return check(dir, mf);
   }, deps) };
 });
+import { measureLoudnessR128 } from '../src/media/ffmpeg';
 import { crewRhythm } from '../src/ai/crew/rhythm';
 import { filmDir } from '../src/ai/crew/film';
 
@@ -125,6 +126,38 @@ describe('crewRhythm without instrument samples', () => {
     expect(p.streams[0]).toMatchObject({ codec_name: 'pcm_s16le', sample_rate: '48000', channels: 2 });
     expect(Math.abs(Number(p.format.duration) - 8)).toBeLessThan(0.1);
     expect(fs.existsSync(path.join(filmDir(cfg, 'p1'), '.store', o.files.find((f: any) => f.path === 'audio/score.wav').sha256))).toBe(true);
+  });
+
+  it('plays the person\'s own music under a film made from their recording, and asks the role for the timeline only', async () => {
+    noSamples();
+    const track = path.join(root, 'track.wav'); // shorter than the film and loud
+    execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=330:duration=3', '-af', 'volume=6', track]);
+    const ec = execCtx();
+    const db = ec.ctx.db as unknown as { query: (sql: string) => Promise<unknown[]> }, before = db.query;
+    db.query = async (sql) => (sql.includes('* FROM assets') ? [
+      { id: 'v', kind: 'audio', role: 'voiceover', status: 'ready', name: 'talk', storage_key: 'v', metadata: { duration: 8 } },
+      { id: 'm', kind: 'audio', role: 'music', status: 'ready', name: 'My song', storage_key: 'm', metadata: { duration: 3 } }] : before(sql));
+    Object.assign(ec.ctx, { storage: { ensureLocal: async (key: string) => (key === 'm' ? track : 'wrong file') } });
+    ec.production = { ...ec.production, scenario: 'audio_only' };
+    const timelineOnly = (d: string) => {
+      fs.rmSync(path.join(d, 'audio'), { recursive: true });
+      fs.writeFileSync(path.join(d, 'out/manifest.json'), JSON.stringify({ files: ['timeline.json'], summary: 'timed' }));
+    };
+    const r = await crewRhythm(ec, { where: 'fake', fixtures: takes(timelineOnly) });
+    expect(briefs).toHaveLength(1);
+    expect(briefs[0]!.music).toMatchObject({ name: 'My song', durationSec: 3 });
+    expect(r.outputs).toMatchObject({ scoreSource: 'uploaded' });
+    expect(r.outputs.reason).toBeUndefined();
+    expect(r.reasoning).toContain('My song');
+    expect((r.outputs.files as { path: string }[]).map((f) => f.path).sort()).toEqual(['audio/score.wav', 'timeline.json']);
+    const wav = path.join(filmDir(cfg, 'p1'), 'audio/score.wav');
+    expect(probe(wav).streams[0]).toMatchObject({ codec_name: 'pcm_s16le', sample_rate: '48000', channels: 2 });
+    expect(Math.abs(Number(probe(wav).format.duration) - 8)).toBeLessThan(0.1);
+    expect(Math.abs((await measureLoudnessR128(cfg, wav)).lufs! + 20)).toBeLessThan(1.5);
+    // It plays on past the track's own 3 s.
+    const later = path.join(root, 'later.wav');
+    execFileSync('ffmpeg', ['-v', 'error', '-y', '-ss', '4', '-t', '1.5', '-i', wav, later]);
+    expect((await measureLoudnessR128(cfg, later)).lufs!).toBeGreaterThan(-25);
   });
 
   it('turns unreadable or invalid worker files and a short manifest into problems, not throws', async () => {

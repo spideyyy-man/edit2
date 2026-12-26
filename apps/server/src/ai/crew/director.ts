@@ -8,7 +8,7 @@ import { brandFor } from '../production/brand';
 import type { ExecCtx, StageOutcome } from '../production/engine';
 import { projectFrame } from '../production/compose';
 import { filmRecording, ideaCapabilities, stageFeedback } from '../production/stages';
-import { filmDir, type FileRef } from './film';
+import { filmDir, filmTakeMs, type FileRef } from './film';
 import { gatherPictures, pictureProblems, PICTURES_DIR, type FilmPicture } from './pictures';
 import { ROLES } from './roles';
 import { runRole, type RoleCheck, type RunnerDeps } from './runner';
@@ -99,14 +99,14 @@ export async function crewConcept(ec: ExecCtx, deps: RunnerDeps = {}): Promise<S
     targetDurationSec: target, durationRangeSec: [Math.round(target * 0.7), Math.round(target * 1.3)],
     brief: details, capabilities: caps, brand, feedback: await stageFeedback(ec),
     presets: presetMenu(), shape: SHAPE,
-    ...(recording ? { recording: { ...recording, rule: RECORDING_RULE } } : {}),
+    ...(recording ? { recording: { ...recording, rule: target > 180 ? `${RECORDING_RULE} Use at most 60 scenes.` : RECORDING_RULE } } : {}),
     ...(pictures.length ? { pictures } : {}),
   };
   const check: RoleCheck = async (jobDir) => {
     const { problems } = readDirection(jobDir, target, caps, recording?.text, pictures);
     return { ok: !problems.length, problems };
   };
-  const res = await runRole(ec, { role: 'director', brief, inputs: pictures.length ? [PICTURES_DIR] : [], width, height }, check, deps);
+  const res = await runRole(ec, { role: 'director', brief, inputs: pictures.length ? [PICTURES_DIR] : [], width, height, timeoutMs: filmTakeMs(ec.ctx.cfg, target) }, check, deps);
   if (!res.ok) throw new Error(res.reason ?? 'The director failed.');
   // The check passed on the job folder's copy; the outputs come from the film folder the files were copied into.
   const { concept, treatment, benchmark } = readDirection(film, target, caps, recording?.text, pictures);
