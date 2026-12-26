@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { buildApp, type App } from './src/app';
+import { ensureSetupCode } from './src/auth';
 import { loadConfig } from './src/config';
 import { getProduction, getStages, decideStage } from './src/ai/production/engine';
 import { ffmpeg } from './src/media/ffmpeg';
@@ -41,7 +42,7 @@ async function main() {
   A = await buildApp(loadConfig({ env: 'development', databaseUrl: '', dataDir, storageDir: path.join(dataDir, 'storage'), tmpDir: path.join(dataDir, 'tmp'), visualEngine: 'auto' }), { startWorker: true });
   console.log('providers:', JSON.stringify({ claude: A.providers.status.claude.available, vision: A.providers.status.vision.name }));
 
-  const u = await inject('POST', '/api/auth/register', { email: `world-${Date.now()}@example.com`, password: 'correct horse battery' });
+  const u = await inject('POST', '/api/auth/register', { email: `world-${Date.now()}@example.com`, password: 'correct horse battery', setupCode: await ensureSetupCode(A.ctx) });
   const cookie = `sid=${/sid=([^;]+)/.exec(u.setCookie)?.[1]}`;
   const userId = (u.body as { id: string }).id;
   const p = await inject('POST', '/api/projects', { name: 'GENESIS immersive world', settings: { aspect: '16:9', resolution: '720p', fps: 30, targetDurationSec: 15, style: 'cinematic', brief: BRIEF } }, cookie);
