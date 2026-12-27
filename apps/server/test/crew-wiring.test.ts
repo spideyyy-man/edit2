@@ -81,12 +81,14 @@ describe('recipes', () => {
       expect(await start(['voiceover', 60])).toEqual({ engine: 'crew', stages: ['transcribe', ...IDEA_ONLY.filter((k) => k !== 'script')] });
       expect((await start(['voiceover', 60], ['voiceover', 90])).engine).toBe('crew');
       expect((await start(['voiceover', 290])).engine).toBe('crew');
+      expect((await start(['voiceover', 300.4])).engine).toBe('crew'); // encoder padding
+      expect((await start(['voiceover', 301])).why).toContain('the recording is 5:01 minutes long, and it films up to 5:00');
       const long = await start(['voiceover', 600]);
       expect(long.engine).toBeUndefined();
-      expect(long.why).toContain('the recording is 10 minutes long');
+      expect(long.why).toContain('the recording is 10:00 minutes long');
       const together = await start(['voiceover', 170], ['voiceover', 170]);
       expect(together.engine).toBeUndefined();
-      expect(together.why).toContain('the recordings are together 6 minutes long');
+      expect(together.why).toContain('the recordings are together 5:40 minutes long');
       expect((await start(['voiceover', 60], ['other', 60])).why).toContain('speech or music');
       expect((await start(['voiceover', 60], ['music', 600])).engine).toBe('crew'); // the track's length is not the film's
       expect((await start(['voiceover', 60], ['sfx', 2])).why).toContain('sound effects');

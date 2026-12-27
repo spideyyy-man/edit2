@@ -120,7 +120,7 @@ export function Workspace() {
     <div className="h-full flex flex-col">
       <TopBar>
         <span className="text-faint hidden sm:inline" aria-hidden>/</span>
-        <span className="font-medium truncate">{project.data?.name ?? '…'}</span>
+        <span className="font-medium truncate hidden sm:inline">{project.data?.name ?? '…'}</span>
         {project.data?.production_id && (
           <Link to={`/ai/${project.data.production_id}`} className="text-dim hover:text-fg text-[12px] whitespace-nowrap hidden sm:inline">AI production →</Link>
         )}
@@ -132,6 +132,8 @@ export function Workspace() {
           {!!failed && <Badge tone="bad">{failed} failed</Badge>}
         </Button>
       </TopBar>
+      {/* A phone's top bar has room for one letter of the name. */}
+      <p className="sm:hidden shrink-0 px-4 py-1.5 truncate font-medium text-[12px] bg-panel border-b border-line">{project.data?.name ?? '…'}</p>
       <div className="flex-1 flex flex-col lg:flex-row min-h-0">
         <StepPicker label="Editing stages" steps={STAGES.map((s) => ({ key: s.id, title: s.label, icon: <s.icon size={15} aria-hidden className="shrink-0" /> }))} current={current} onPick={(id) => nav(`/p/${projectId}/${id}`)} />
         <nav aria-label="Editing stages" className="hidden lg:block w-52 shrink-0 border-r border-line bg-panel overflow-y-auto py-2">
@@ -166,7 +168,7 @@ export function Workspace() {
 export function StageHeader({ title, children, description }: { title: string; description?: React.ReactNode; children?: React.ReactNode }) {
   return (
     <div className="flex flex-wrap items-end gap-3 px-4 sm:px-6 pt-5 pb-4">
-      <div className="flex-1 min-w-60">
+      <div className="flex-1 min-w-full sm:min-w-60">
         <h1 className="text-lg font-semibold tracking-tight">{title}</h1>
         {description && <p className="text-dim max-w-3xl">{description}</p>}
       </div>

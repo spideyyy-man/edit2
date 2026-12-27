@@ -1,6 +1,12 @@
 # Changelog
 
 ## 0.10.0 (unreleased): a studio that delivers
+- **A failed re-make never makes the film worse.** When one scene is made again (by you, the editor or the final check) and both takes fail, the film keeps the scene it has instead of getting a placeholder card, and says so.
+- **The final check does not overclaim.** Scenes made again are listed as fixed only once the film has been cut again with them.
+- **The call to action keeps its place.** A graphic that would leave the closing line no room to be read is dropped, not the closing line.
+- **A five-minute recording is a five-minute recording.** A fraction of a second of padding no longer keeps it from the film crew, and a recording that is too long is named with its real length.
+- **Captions read better.** A long sentence no longer leaves one word to flash by in a caption of its own, and sentences in Hindi and other scripts, or ending in a quote, start a new caption. The film crew's editor is told the same.
+- **The editor fits a phone.** The seek bar and the timeline's zoom buttons are no longer off the screen, the project's name can be read, each page's text has the full width, and the mixer's Mute and Solo stay together.
 - **Footage gets its graphics.** For filmed videos, the Motion graphics stage plans an opening title, name strap, key points, figures and a call to action from the brief and what is said, each at its moment. Names, figures and addresses that are in neither the brief nor the recording are left out, and the stage says so. They land on the timeline in the film's look, clear of the captions, and can be edited.
 - **Your pictures and logos are in the film.** Films from an idea or a recording use the pictures uploaded to the project: the director looks at them and places them in scenes, a logo in the ending, and says which were left out.
 - **Every spoken word is seen.** In crew films, from a recording or an idea, each scene must show every word as it is said. A scene with a word nothing expresses, an event off its word, or a frozen picture under a word is sent back; if its second take still misses one, the scene is kept and the log names the word.

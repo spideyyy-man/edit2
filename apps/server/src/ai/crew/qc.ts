@@ -171,6 +171,7 @@ export async function crewQc(ec: ExecCtx, deps: QcDeps): Promise<StageOutcome> {
     const critique = [...(remade.length ? [`Scenes were made again after the final check: ${remade.map((n) => `scene ${n}`).join(', ')}. Check the seams, captions and titles against the new scenes and render again.`] : []), ...editorFindings.map((f) => f.note)].join('\n');
     const out = await attempt(editorFindings, 'editing the film again', () => edit(ec, critique ? { critique } : {}));
     if (out) { upstream = { ...upstream, edit: out.outputs }; await keep('edit', out.outputs); }
+    else remaining.push(...fixed.splice(0)); // the film was not cut again, so the scenes made again are not in it
   }
 
   const soundFindings = todo.filter((x) => x.owner === 'sound');

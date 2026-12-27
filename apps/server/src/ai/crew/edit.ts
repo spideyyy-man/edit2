@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { toSrt } from '@cutroom/shared';
 import { captionBand, textHolds, transitionGrammar } from '../../../studio/checks.mjs';
+import { rethrowIfLimit } from '../../claude/controller';
 import { classify, ffmpeg, probe, SAFE_INPUT } from '../../media/ffmpeg';
 import { assetKey } from '../../storage';
 import { copyToTmp, ingestGenerated, projectFrame } from '../production/compose';
@@ -154,7 +155,15 @@ export async function crewEdit(ec: ExecCtx, deps: EditDeps = {}): Promise<StageO
   const remade: { scene: number; note: string; assetId: string | null; item: { sceneIndex: number; assetId: string | null; fallback?: boolean } | null }[] = [];
   for (const [scene, list] of [...notes].sort((a, b) => a[0] - b[0])) {
     const note = list.join('\n');
-    const made = await crewVisuals(ec, { ...deps, onlyScenes: [scene], notes: { [scene]: note } });
+    let made: StageOutcome;
+    try {
+      made = await crewVisuals(ec, { ...deps, onlyScenes: [scene], notes: { [scene]: note } });
+    } catch (e) { // the film already edited still has the old scene, and stands
+      rethrowIfLimit(e);
+      if (ec.signal.aborted) throw e;
+      await ec.log(`The editor's request for scene ${scene + 1} was not met: ${(e as Error).message.slice(0, 400)}`, 'warn');
+      continue;
+    }
     const outputs = made.outputs as { costUsd?: unknown; items?: { sceneIndex: number; assetId: string | null; fallback?: boolean }[] };
     if (typeof outputs.costUsd === 'number') costUsd += outputs.costUsd;
     const item = outputs.items?.find((i) => i.sceneIndex === scene);

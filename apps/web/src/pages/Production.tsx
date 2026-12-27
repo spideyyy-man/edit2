@@ -107,7 +107,7 @@ export function ProductionsDashboard() {
       <main className="flex-1 overflow-auto">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6">
           <div className="flex flex-wrap items-end gap-3 mb-5">
-            <div className="flex-1 min-w-48">
+            <div className="flex-1 min-w-full sm:min-w-48">
               <h1 className="text-xl font-semibold tracking-tight flex items-center gap-2"><Sparkles size={20} className="text-accent" />Productions</h1>
               <p className="text-dim">Give EDIT2 an idea, audio, footage, or footage with separate audio. It plans the production, does the work, and pauses for your approval at each creative decision.</p>
             </div>

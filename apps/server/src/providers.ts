@@ -245,7 +245,7 @@ export async function detectProviders(cfg: Config): Promise<Providers> {
   const ttsReason = tts
     ? (tts.remote
       ? `Narration via ${tts.name} (uses your OpenAI key; audio is synthesized remotely).`
-      : `Narration via ${tts.name} (local Piper voice; offline, no API key).`)
+      : `Narration via ${tts.name} (made on this computer; no API key).`)
     : 'No voiceover provider. Add a local Piper voice under .piper/ (keyless), set an OpenAI key, or upload a voiceover. Until then narration stays a written script.';
 
   return {

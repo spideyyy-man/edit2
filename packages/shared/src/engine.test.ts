@@ -140,6 +140,17 @@ describe('captions', () => {
     const cues = segmentWords(words, { maxChars: 8, maxDuration: 99, maxGap: 99 });
     expect(cues.every((c) => c.text.length <= 8)).toBe(true);
   });
+  const say = (text: string) => text.split(' ').map((t, i) => ({ text: t, start: i * 0.3, end: i * 0.3 + 0.25 }));
+  it('shares words with a sentence\'s last cue instead of leaving one word to flash by', () => {
+    const cues = segmentWords(say('It takes nine hours from flour to loaf, worth it. Yes.'), { maxChars: 42, maxDuration: 5, maxGap: 0.6 });
+    expect(cues.map((c) => c.text)).toEqual(['It takes nine hours from', 'flour to loaf, worth it.', 'Yes.']);
+    expect(cues[1]).toMatchObject({ start: 1.5, end: expect.closeTo(2.95) });
+    expect(cues.flatMap((c) => c.words!.map((w) => w.text)).join(' ')).toBe('It takes nine hours from flour to loaf, worth it. Yes.');
+  });
+  it('ends a cue with the sentence in other scripts and inside quotes', () => {
+    expect(segmentWords(say('हम उठते हैं। फिर काम।')).map((c) => c.text)).toEqual(['हम उठते हैं।', 'फिर काम।']);
+    expect(segmentWords(say('She said "go." Then left.')).map((c) => c.text)).toEqual(['She said "go."', 'Then left.']);
+  });
   it('splits long sentence cues by time', () => {
     const parts = splitLongCue({ start: 0, end: 10, text: 'one two three four five six seven eight nine ten eleven twelve thirteen' }, 20);
     expect(parts.length).toBeGreaterThan(1);

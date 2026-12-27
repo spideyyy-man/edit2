@@ -100,7 +100,7 @@ export function Dashboard() {
       <main className="flex-1 overflow-auto">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6">
           <div className="flex flex-wrap items-end gap-3 mb-5">
-            <div className="flex-1 min-w-48">
+            <div className="flex-1 min-w-full sm:min-w-48">
               <h1 className="text-xl font-semibold tracking-tight">Projects</h1>
               <p className="text-dim">Pick up where you left off, or start a new edit.</p>
             </div>

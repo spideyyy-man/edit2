@@ -49,9 +49,9 @@ export default function Sound() {
                 return (
                   <li key={track.id} className="p-3 flex flex-col gap-2">
                     <div className="flex flex-wrap items-center gap-3">
-                      <span className="font-medium w-32">{track.name}{track.kind === 'video' && <span className="block text-[11px] text-faint font-normal">camera audio</span>}</span>
-                      <label className="flex items-center gap-2 text-[12px] text-dim">Volume
-                        <input type="range" min={0} max={2} step={0.01} value={track.volume} onChange={(e) => setTrack(track.id, { volume: Number(e.target.value) })} className="w-32 accent-[var(--color-accent)]" aria-label={`${track.name} volume`} />
+                      <span className="font-medium w-full sm:w-32">{track.name}{track.kind === 'video' && <span className="block text-[11px] text-faint font-normal">camera audio</span>}</span>
+                      <label className="flex items-center gap-2 text-[12px] text-dim w-full sm:w-auto">Volume
+                        <input type="range" min={0} max={2} step={0.01} value={track.volume} onChange={(e) => setTrack(track.id, { volume: Number(e.target.value) })} className="flex-1 min-w-0 sm:flex-none sm:w-32 accent-[var(--color-accent)]" aria-label={`${track.name} volume`} />
                         <span className="tc w-14">{Number.isFinite(db) ? `${db >= 0 ? '+' : ''}${db.toFixed(1)} dB` : '−∞'}</span>
                       </label>
                       <Button size="sm" variant={track.muted ? 'primary' : 'default'} onClick={() => setTrack(track.id, { muted: !track.muted })} aria-pressed={track.muted}>Mute</Button>

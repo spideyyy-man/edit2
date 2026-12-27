@@ -218,6 +218,7 @@ describe('crewVisuals', () => {
   it('turns a scene that fails twice into a labelled card: fallback item, card, preview and composition, nothing cached', async () => {
     const fixtures = takes(0, (_d, m) => { m.files = []; }, (_d, m) => { m.files = []; });
     const logs: string[] = [];
+    fs.rmSync(path.join(film(), 'previews/scene-0.mp4')); // no earlier scene to keep
     const r = await crewVisuals(execCtx({ logs }), { where: 'fake', fixtures, lint: noLint, onlyScenes: [0] });
     const item = (r.outputs as any).items[0];
     expect(item).toMatchObject({ sceneIndex: 0, fallback: true, provider: 'crew-scene', attempts: 2 });
@@ -227,6 +228,19 @@ describe('crewVisuals', () => {
     expect(cache.size).toBe(0);
     expect(logs.join('\n')).toMatch(/warn: Scene 1: the designer failed \(.*manifest lists no files/);
     expect((r.outputs as any).fallbacks).toBe(1);
+  }, 120_000);
+
+  it('keeps the scene the film has, with its found files, when making it again fails twice', async () => {
+    const found = path.join(film(), 'assets/scene-0/found');
+    fs.mkdirSync(found, { recursive: true });
+    fs.writeFileSync(path.join(found, 'stock.mp4'), 'old clip');
+    const files = ['compositions/scene-0.html', 'previews/scene-0.mp4', 'assets/scene-0/found/stock.mp4'];
+    const before = files.map(sha);
+    const bad = (_d: string, m: any) => { m.files = []; };
+    for (const notes of [undefined, { 0: 'bigger title' }])
+      await expect(crewVisuals(execCtx(), { where: 'fake', fixtures: takes(0, bad, bad), lint: noLint, onlyScenes: [0], stock: [], stillProvider: null, notes })).rejects.toThrow(/Scene 1 could not be made again, so the film keeps the one it has: .*lists no files/);
+    expect(files.map(sha)).toEqual(before);
+    expect(fs.existsSync(path.join(film(), 'assets/scene-0/card.mp4'))).toBe(false);
   }, 120_000);
 
   it('fails the stage, with the reason and no card, when the designer cannot run at all (a refused preflight)', async () => {
@@ -266,6 +280,7 @@ describe('crewVisuals', () => {
     const r = await crewVisuals(execCtx({ logs }), { where: 'fake', lint: noLint, onlyScenes: [0], fixtures: takes(0, miss, miss) });
     expect((r.outputs as any).items[0]).toMatchObject({ fallback: false, attempts: 2 });
     expect(logs.join('\n')).toMatch(/warn: Scene 1 is kept, but not every word is shown: .*"Twice"/);
+    fs.rmSync(path.join(film(), 'previews/scene-0.mp4')); // no earlier scene to keep
     const both = (d: string, m: any) => { miss(d, m); m.files = ['compositions/scene-0.html']; };
     expect(((await crewVisuals(execCtx(), { where: 'fake', lint: noLint, onlyScenes: [0], fixtures: takes(0, both, both) })).outputs as any).items[0]).toMatchObject({ fallback: true });
   }, 120_000);

@@ -15,7 +15,7 @@ import { ingestGenerated, projectFrame, type VisualItem } from '../production/co
 import { END_CARD_SEC, longestStaticSpan } from '../production/engagement';
 import { sceneRequest, stageFeedback, type ExecCtx, type StageOutcome } from '../production/engine';
 import { shotHash } from '../production/ideaVisuals';
-import { filmDir, ownedFiles, storeFiles } from './film';
+import { filmDir, ownedFiles, restoreFiles, storeFiles } from './film';
 import { runRole, type RoleCheck, type RoleManifest, type RunnerDeps } from './runner';
 import { parseTimeline, type FilmTimeline, type WordsFile } from './timeline';
 import { filmIntent } from './director';
@@ -269,6 +269,10 @@ export async function crewVisuals(ec: ExecCtx, deps: VisualsDeps = {}): Promise<
   async function makeScene(n: number, hash: string): Promise<{ made: Made; costUsd: number }> {
     const s = scenes[n];
     const { start, length } = sceneSpan(tl, scenes, n);
+    // A real scene being made again is only ever replaced by a better one, never by the card.
+    const keepsOld = !!onlyScenes && sceneFiles(n).every((f) => fs.existsSync(path.join(film, f))) && !fs.existsSync(path.join(film, `assets/scene-${n}/card.mp4`));
+    const oldFound = keepsOld ? await ownedFiles(film, 'researcher', n) : [];
+    await storeFiles(film, oldFound);
     await research(n, s);
     const found = `assets/scene-${n}/found`;
     const prev = n ? [sceneFiles(n - 1)[0]!, `previews/scene-${n - 1}-last.png`] : [];
@@ -285,6 +289,10 @@ export async function crewVisuals(ec: ExecCtx, deps: VisualsDeps = {}): Promise<
     // No take ran (no local Claude, a refused preflight, a cancelled run): that is the environment, not the scene, so the stage fails and can be retried.
     if (!res.ok && res.takes === 0) throw new Error(`Scene ${n + 1} could not be designed: ${res.reason ?? 'the designer did not run'}`);
     const fallback = !res.ok;
+    if (fallback && keepsOld) {
+      await restoreFiles(film, oldFound); // the old scene plays the files found for it
+      throw new Error(`Scene ${n + 1} could not be made again, so the film keeps the one it has: ${(res.reason ?? 'no reason given').slice(0, 300)}`);
+    }
     if (fallback) {
       await ec.log(`Scene ${n + 1}: the designer failed (${(res.reason ?? 'no reason given').slice(0, 300)}); using a labelled local card.`, 'warn');
       await cardFallback(n, s, length);

@@ -201,6 +201,15 @@ describe('crewEdit', () => {
     expect(logs.join('\n')).toMatch(/second editor run.*not acted on/is);
   }, 180_000);
 
+  it('keeps the film it edited when the scene it asked for cannot be made again', async () => {
+    const logs: string[] = [];
+    visuals.mockRejectedValue(new Error('Scene 2 could not be made again'));
+    const r = await crewEdit(execCtx({ logs }), { where: 'fake', fixtures: editorRoot({ manifest: (m) => { m.requests = [{ owner: 'scene', scene: 1, target: 'x', note: 'slower reveal' }]; } }), lint: noLint });
+    expect(runs.map((x) => x.role)).toEqual(['editor']);
+    expect((r.outputs as any).remade).toEqual([]);
+    expect(logs.join('\n')).toMatch(/warn: .*request for scene 2 was not met/);
+  }, 120_000);
+
   it('lets a usage limit from a scene re-make through', async () => {
     visuals.mockRejectedValue(new UsageLimitError(new Date()));
     const fixtures = editorRoot({ manifest: (m) => { m.requests = [{ owner: 'scene', scene: 0, target: 'compositions/scene-0.html', note: 'x' }]; } });

@@ -22,33 +22,39 @@ export interface SegmentOptions {
 
 export const DEFAULT_SEGMENT: SegmentOptions = { maxChars: 42, maxDuration: 5, maxGap: 0.6 };
 
-/** Groups timed words into caption cues. Breaks on length, duration, pauses and sentence ends. */
+/** The last word of a sentence, in Latin, Indic, Arabic and CJK punctuation, with any closing quote or bracket. */
+export const SENTENCE_END = /[.!?\u2026\u0964\u0965\u06d4\u061f\u3002\uff01\uff1f]["'\u201d\u2019\u00bb)\]]*$/;
+
+/** Groups timed words into caption cues. Breaks on length, duration, pauses and sentence ends; a sentence's last cue is never a leftover word when the cue before can share. */
 export function segmentWords(words: Word[], opts: SegmentOptions = DEFAULT_SEGMENT): Cue[] {
-  const cues: Cue[] = [];
+  const groups: Word[][] = [];
   let cur: Word[] = [];
-  const flush = () => {
+  let split = false; // the cue before this one is the same sentence, cut only for its length
+  const chars = (ws: Word[]) => ws.reduce((n, w) => n + w.text.trim().length + 1, -1);
+  const flush = (forLength = false) => {
     if (!cur.length) return;
-    cues.push({ start: cur[0]!.start, end: cur[cur.length - 1]!.end, text: cur.map((w) => w.text.trim()).join(' '), words: cur });
+    const prev = groups.at(-1);
+    while (split && !forLength && prev && prev.length > 1) {
+      const more = [prev.at(-1)!, ...cur];
+      if (chars(more) > opts.maxChars || chars(more) > chars(prev.slice(0, -1)) || more.at(-1)!.end - more[0]!.start > opts.maxDuration) break;
+      prev.pop();
+      cur = more;
+    }
+    groups.push(cur);
+    split = forLength;
     cur = [];
   };
   for (const w of words) {
     if (!w.text.trim()) continue;
     if (cur.length) {
-      const first = cur[0]!;
       const last = cur[cur.length - 1]!;
-      const text = cur.map((x) => x.text.trim()).join(' ');
-      if (
-        text.length + 1 + w.text.trim().length > opts.maxChars ||
-        w.end - first.start > opts.maxDuration ||
-        w.start - last.end > opts.maxGap ||
-        /[.!?]$/.test(last.text.trim())
-      )
-        flush();
+      if (w.start - last.end > opts.maxGap || SENTENCE_END.test(last.text.trim())) flush();
+      else if (chars([...cur, w]) > opts.maxChars || w.end - cur[0]!.start > opts.maxDuration) flush(true);
     }
     cur.push(w);
   }
   flush();
-  return cues;
+  return groups.map((g) => ({ start: g[0]!.start, end: g.at(-1)!.end, text: g.map((w) => w.text.trim()).join(' '), words: g }));
 }
 
 /** Splits a plain sentence-level cue into length-limited cues, distributing time by character count. */

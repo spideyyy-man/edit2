@@ -38,6 +38,12 @@ describe('graphics over footage', () => {
     expect(r.dropped.join(' ')).toContain('"Terra" (not a usable graphic)');
   });
 
+  it('drops the graphic that would push the closing line out, not the closing line', () => {
+    const r = tidyGraphics({ graphics: [g('point', 'We fire every cup twice', 16.5), g('cta', 'Order at terracups.in, 20% off until 5 March', 17.2)] }, 20, FACTS)!;
+    expect(r.items.map((i) => i.kind)).toEqual(['cta']);
+    expect(r.dropped.join(' ')).toMatch(/We fire every cup twice.*no room/);
+  });
+
   it('keeps a readable, ordered list inside the cut and says what it left out', () => {
     const r = tidyGraphics({ graphics: [g('cta', 'Order at terracups.in', 19.8), g('hook', 'Fired twice. Built to last.', 0.2, 0.3), g('number', '50% off', 8), g('name', 'Asha Rao, founder', 3), g('point', 'Late', 40)] }, 20, FACTS)!;
     expect(r.items.map((i) => i.kind)).toEqual(['hook', 'name', 'cta']);

@@ -319,7 +319,7 @@ export async function crewCannotFilm(ctx: Ctx, providers: Providers, projectId: 
   // Music taken for speech would put words in the narration that nobody says.
   const unsure = several && spoken.find((a) => a.metadata?.audioClass?.kind === 'uncertain' && a.role !== 'voiceover' && a.role !== 'aroll');
   if (unsure) return `it cannot tell whether "${unsure.name}" is speech or music (set its role under Media)`;
-  if (total > CREW_RECORDING_MAX_SEC) return `the recording${several ? 's are together' : ' is'} ${Math.ceil(total / 60)} minutes long, and it films up to ${CREW_RECORDING_MAX_SEC / 60}${several ? ' (only the first one spoken is used)' : ''}`;
+  if (Math.floor(total) > CREW_RECORDING_MAX_SEC) return `the recording${several ? 's are together' : ' is'} ${Math.floor(total / 60)}:${String(Math.floor(total % 60)).padStart(2, '0')} minutes long, and it films up to ${CREW_RECORDING_MAX_SEC / 60}:00${several ? ' (only the first one spoken is used)' : ''}`;
   return providers.transcription && ctx.cfg.whisperPython ? null : 'it needs Whisper transcription, which is not set up';
 }
 

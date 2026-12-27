@@ -69,10 +69,12 @@ export function tidyGraphics(raw: unknown, cutSec: number, facts: string): { ite
   wanted.sort((x, y) => x.atSec - y.atSec);
   const items: GraphicItem[] = [];
   let free = 0;
+  // The latest the graphics before the closing line may end, for it to start within a second of its moment and still be read.
+  const closing = last ? Math.min(last.atSec + 1, cutSec - readSec(last.text)) - GAP_SEC : cutSec;
   for (const [i, g] of wanted.entries()) {
     const need = readSec(g.text);
     const start = Math.max(free, g.atSec);
-    const room = Math.min(cutSec, wanted[i + 1] ? Math.max(wanted[i + 1]!.atSec - GAP_SEC, start + need) : cutSec) - start;
+    const room = Math.min(g === last ? cutSec : closing, wanted[i + 1] ? Math.max(wanted[i + 1]!.atSec - GAP_SEC, start + need) : cutSec) - start;
     if (room < need - 1e-6 || start - g.atSec > 1) { dropped.push(`"${g.text}" (no room to read it)`); continue; }
     const durationSec = Math.min(room, MAX_SEC, Math.max(need, g.durationSec));
     items.push({ kind: g.kind, text: g.text, atSec: start, durationSec });

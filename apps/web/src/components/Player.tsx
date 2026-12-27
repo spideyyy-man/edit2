@@ -181,15 +181,15 @@ export function Player({ tl, assets, className, compact }: { tl: Timeline; asset
         {overlays}
         {duration === 0 && <div className="absolute inset-0 grid place-items-center text-faint text-[12px]">Timeline is empty</div>}
       </div>
-      <div className="flex items-center gap-1 mt-1.5">
+      <div className="flex flex-wrap items-center gap-1 mt-1.5">
         <IconButton label="Go to start" onClick={() => setFrame(0)}><SkipBack size={14} /></IconButton>
         <IconButton label={playing ? 'Pause (Space)' : 'Play (Space)'} onClick={() => setPlaying(!playing)} disabled={duration === 0}>
           {playing ? <Pause size={15} /> : <Play size={15} />}
         </IconButton>
         <IconButton label="Go to end" onClick={() => setFrame(duration)}><SkipForward size={14} /></IconButton>
         <span className="tc text-[12px] ml-2">{formatTimecode(frame, tl.fps)}</span>
-        <span className="tc text-[12px] text-faint">/ {formatTimecode(duration, tl.fps)}</span>
-        <input type="range" aria-label="Scrub" className="flex-1 ml-3 accent-[var(--color-accent)]" min={0} max={Math.max(1, duration)} value={Math.min(frame, duration)}
+        <span className="tc text-[12px] text-faint whitespace-nowrap">/ {formatTimecode(duration, tl.fps)}</span>
+        <input type="range" aria-label="Scrub" className="grow basis-full min-w-0 sm:basis-24 sm:ml-3 accent-[var(--color-accent)]" min={0} max={Math.max(1, duration)} value={Math.min(frame, duration)}
           onChange={(e) => { setPlaying(false); setFrame(Number(e.target.value)); }} />
       </div>
     </div>

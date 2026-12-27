@@ -188,6 +188,14 @@ describe('crewQc', () => {
     expect(logs.some((l) => l.startsWith('warn:') && l.includes('the scene would not render'))).toBe(true);
   });
 
+  it('does not call a re-made scene fixed when the film could not be cut again with it', async () => {
+    const d = deps({ fixtures: rounds([scene(1)], []), edit: vi.fn(async () => { throw new Error('no edit'); }) });
+    const o = (await crewQc(execCtx(), d)).outputs as any;
+    expect(o.fixed).toEqual([]);
+    expect(o.remaining.map((f: any) => f.target)).toEqual(['scene 1']);
+    expect(d.sound).not.toHaveBeenCalled();
+  });
+
   it('lets a usage limit from a fix-round stage through', async () => {
     const limit = vi.fn(async () => { throw new UsageLimitError(new Date()); });
     await expect(crewQc(execCtx(), deps({ fixtures: reviews([seam()]), edit: limit as any }))).rejects.toBeInstanceOf(UsageLimitError);

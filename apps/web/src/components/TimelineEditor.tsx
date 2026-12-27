@@ -155,7 +155,7 @@ export function TimelineEditor({ tl, assets, className }: { tl: Timeline; assets
 
   return (
     <div className={cx('flex flex-col bg-panel border border-line rounded-[var(--radius-md)] min-h-0', className)}>
-      <div className="flex items-center gap-1 h-9 px-2 border-b border-line shrink-0">
+      <div className="flex items-center gap-1 min-h-9 px-2 border-b border-line shrink-0">
         <IconButton label="Undo (Ctrl+Z)" onClick={undo} disabled={!past}><Undo2 size={15} /></IconButton>
         <IconButton label="Redo (Ctrl+Shift+Z)" onClick={redo} disabled={!future}><Redo2 size={15} /></IconButton>
         <span className="w-px h-4 bg-line mx-1" />
@@ -163,9 +163,9 @@ export function TimelineEditor({ tl, assets, className }: { tl: Timeline; assets
         <IconButton label="Delete selected (Del)" onClick={del} disabled={!selected}><Trash2 size={15} /></IconButton>
         <IconButton label="Snapping" active={snapping} onClick={() => setSnapping(!snapping)}><Magnet size={15} /></IconButton>
         <span className="flex-1" />
-        <span className="tc text-[11px] text-faint mr-2">Duration {formatTimecode(duration, fps)}</span>
+        <span className="tc text-[11px] text-faint mr-2 hidden sm:inline">Duration {formatTimecode(duration, fps)}</span>
         <IconButton label="Zoom out (-)" onClick={() => setPps((p) => Math.max(4, p / 1.4))}><Minus size={15} /></IconButton>
-        <input type="range" aria-label="Zoom" min={4} max={400} value={pps} onChange={(e) => setPps(Number(e.target.value))} className="w-24 accent-[var(--color-accent)]" />
+        <input type="range" aria-label="Zoom" min={4} max={400} value={pps} onChange={(e) => setPps(Number(e.target.value))} className="w-24 hidden sm:block accent-[var(--color-accent)]" />
         <IconButton label="Zoom in (+)" onClick={() => setPps((p) => Math.min(400, p * 1.4))}><Plus size={15} /></IconButton>
       </div>
       <div ref={scroller} className="relative overflow-auto min-h-0 flex-1 select-none">

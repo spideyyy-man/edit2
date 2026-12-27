@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import {
-  addClip, clipEnd, EditError, ExportSettingsSchema, makeClip, ManualSyncSchema, parseSubtitles, ProjectSettingsSchema, RoughCutRequestSchema, secondsToFrames,
+  addClip, clipEnd, EditError, ExportSettingsSchema, makeClip, ManualSyncSchema, parseSubtitles, ProjectSettingsSchema, RoughCutRequestSchema, secondsToFrames, SENTENCE_END,
   SyncRequestSchema, toSrt, toVtt, type Timeline, type Word,
 } from '@cutroom/shared';
 import { audit, HttpError, parse, requireAsset, requireProject, requireUser, uuidParam, type AssetRow, type Ctx } from '../http';
@@ -274,7 +274,7 @@ export function registerEditingRoutes(app: FastifyInstance, ctx: Ctx, providers:
     let cur: Word[] = [];
     for (const w of words) {
       cur.push(w);
-      if (/[.!?]$/.test(w.text.trim()) || cur.length >= 25) {
+      if (SENTENCE_END.test(w.text.trim()) || cur.length >= 25) {
         moments.push({ start: cur[0]!.start, end: cur[cur.length - 1]!.end, text: cur.map((x) => x.text).join(' ') });
         cur = [];
       }
