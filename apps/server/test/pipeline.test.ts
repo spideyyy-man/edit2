@@ -206,10 +206,10 @@ describe('full editing pipeline on real media', () => {
     const probe = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_streams', '-show_format', out]).toString());
     expect(probe.streams.map((s: { codec_name: string }) => s.codec_name).sort()).toEqual(['aac', 'h264']);
 
-    // The lower third is actually drawn: the bottom-left region at 1.5 s holds its white text, unlike the same region
+    // The lower third is actually drawn: the bottom-left region (left of any centred caption) at 1.5 s holds its white text, unlike the same region
     // without graphics (its brightest pixel, since a dark box with white text can average out to the b-roll's own level).
     const stats = (t: number) => Number(/YMAX=([\d.]+)/.exec(execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-ss', String(t), '-i', out, '-frames:v', '1',
-      '-vf', 'crop=iw*0.5:ih*0.12:iw*0.05:ih*0.78,signalstats,metadata=print:key=lavfi.signalstats.YMAX:file=-', '-f', 'null', '-']).toString())?.[1]);
+      '-vf', 'crop=iw*0.2:ih*0.12:iw*0.05:ih*0.78,signalstats,metadata=print:key=lavfi.signalstats.YMAX:file=-', '-f', 'null', '-']).toString())?.[1]);
     const withGraphic = stats(1.5);
     const without = stats(3.5);
     // The two frames, for a look when this check fails (CI uploads e2e-artifacts on failure).

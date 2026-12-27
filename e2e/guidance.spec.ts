@@ -121,6 +121,7 @@ test('a new account and a stopped film both say what to do next, at 1440x900 and
   down = false;
   await page.getByRole('button', { name: 'Try again' }).click();
   await expect(page.getByRole('heading', { name: 'Concept' })).toBeVisible();
+  await page.unrouteAll({ behavior: 'ignoreErrors' }); // a provider check still in flight must not fail the finished test
 });
 
 test('on a phone: steps have names, big actions ask first, and a finished film stays when a later render fails', async ({ page }) => {
